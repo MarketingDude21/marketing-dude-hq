@@ -583,9 +583,57 @@ function normalizeHeader(header: string): string {
     .trim();
 }
 
+// Fix, 2026-12-01 - Mike uploaded a real export (ClientID, First Name,
+// ..., "Home Street", "Home City", "Home State", "Home Postal Code", ...)
+// where every one of those is obviously an address/city/state/zip column
+// to a person looking at it, but none of them exact-matched MAPPING_ALIASES
+// above, so they were silently dropped. His own words: "we don't know
+// where people are going to export their contacts from... it's going to
+// be very hard for us to get every single upload to have the proper
+// fields... the system needs to be able to read the data regardless of
+// what the header says." Hand-adding "home street" as a one-off alias
+// would "fix" this one file and nothing else - the next CRM's "Work
+// Address" or "Mailing City" would hit the exact same wall. These two
+// helpers are the general fix instead of another one-off: one strips a
+// common qualifier word off either end of a header before re-trying the
+// exact match (catches almost any "<Qualifier> <Field>" export), the
+// other looks at the actual VALUES in a still-unmatched column, for only
+// the fields where real data has a distinctive, checkable shape.
+const HEADER_QUALIFIER_WORDS = [
+  "home",
+  "work",
+  "business",
+  "mailing",
+  "primary",
+  "secondary",
+  "main",
+  "personal",
+  "office",
+  "other",
+  "billing",
+  "shipping",
+  "current",
+  "preferred",
+];
+
+// "home city" -> try "home city" first (unchanged behavior), then "city".
+// Only strips ONE qualifier word, and only from an edge, so this stays a
+// narrow, predictable rule rather than a fuzzy one that could match the
+// wrong thing - "city" alone or "home" alone are left as nothing-to-strip.
+function headerMatchCandidates(normalized: string): string[] {
+  const words = normalized.split(" ").filter(Boolean);
+  if (words.length < 2) return [normalized];
+  const candidates = [normalized];
+  if (HEADER_QUALIFIER_WORDS.includes(words[0]!)) candidates.push(words.slice(1).join(" "));
+  if (HEADER_QUALIFIER_WORDS.includes(words[words.length - 1]!)) candidates.push(words.slice(0, -1).join(" "));
+  return candidates;
+}
+
 function guessColumnMapping(headers: string[]): Record<string, string> {
   const guessed: Record<string, string> = {};
   const claimed = new Set<string>();
+  // Pass 1 - exact alias match, unchanged from before this fix. Any file
+  // that already mapped correctly keeps mapping exactly the same way.
   for (const field of MAPPING_FIELDS) {
     const aliases = MAPPING_ALIASES[field.key] ?? [];
     const match = headers.find((h) => !claimed.has(h) && aliases.includes(normalizeHeader(h)));
@@ -594,7 +642,171 @@ function guessColumnMapping(headers: string[]): Record<string, string> {
       claimed.add(match);
     }
   }
+  // Pass 2 - qualifier-stripped match, only for fields pass 1 left empty
+  // and headers pass 1 didn't already use. This is what catches "Home
+  // Street"/"Home City"/"Home State"/"Home Postal Code" and the same
+  // pattern from any other export.
+  for (const field of MAPPING_FIELDS) {
+    if (guessed[field.key]) continue;
+    const aliases = MAPPING_ALIASES[field.key] ?? [];
+    const match = headers.find(
+      (h) => !claimed.has(h) && headerMatchCandidates(normalizeHeader(h)).some((c) => aliases.includes(c)),
+    );
+    if (match) {
+      guessed[field.key] = match;
+      claimed.add(match);
+    }
+  }
   return guessed;
+}
+
+const US_STATE_ABBREVIATIONS = new Set([
+  "al",
+  "ak",
+  "az",
+  "ar",
+  "ca",
+  "co",
+  "ct",
+  "de",
+  "fl",
+  "ga",
+  "hi",
+  "id",
+  "il",
+  "in",
+  "ia",
+  "ks",
+  "ky",
+  "la",
+  "me",
+  "md",
+  "ma",
+  "mi",
+  "mn",
+  "ms",
+  "mo",
+  "mt",
+  "ne",
+  "nv",
+  "nh",
+  "nj",
+  "nm",
+  "ny",
+  "nc",
+  "nd",
+  "oh",
+  "ok",
+  "or",
+  "pa",
+  "ri",
+  "sc",
+  "sd",
+  "tn",
+  "tx",
+  "ut",
+  "vt",
+  "va",
+  "wa",
+  "wv",
+  "wi",
+  "wy",
+  "dc",
+]);
+
+// Second safety net, for a header with no recognizable name at all (a
+// generic export tool's own made-up label, a truncated column, etc.).
+// Looks at a sample of the ACTUAL VALUES in any column neither pass above
+// claimed, and checks whether they look like a real email / phone / zip /
+// state. Deliberately restricted to these 4 fields - their values have a
+// distinctive, checkable shape. Name/address/city are free text with no
+// reliable shape to detect from content alone, and guessing wrong there
+// would silently put the WRONG data in a field, which is worse than
+// leaving it unmapped - so this never touches those.
+const CONTENT_DETECTORS: Record<string, (v: string) => boolean> = {
+  email: (v) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v),
+  phone: (v) => /\d/.test(v) && v.replace(/\D/g, "").length >= 7 && v.replace(/\D/g, "").length <= 15,
+  zip: (v) => /^\d{5}(-\d{4})?$/.test(v.trim()),
+  state: (v) => US_STATE_ABBREVIATIONS.has(v.trim().toLowerCase()),
+};
+
+function sampleNonBlank(rows: Record<string, string>[], header: string, max = 25): string[] {
+  const out: string[] = [];
+  for (const row of rows) {
+    const v = (row[header] ?? "").trim();
+    if (v) out.push(v);
+    if (out.length >= max) break;
+  }
+  return out;
+}
+
+function fillUnmappedFieldsByContent(
+  mapping: Record<string, string>,
+  headers: string[],
+  rows: Record<string, string>[],
+): Record<string, string> {
+  const claimed = new Set(Object.values(mapping));
+  const next = { ...mapping };
+  for (const field of Object.keys(CONTENT_DETECTORS)) {
+    if (next[field]) continue;
+    const detector = CONTENT_DETECTORS[field]!;
+    let bestHeader: string | null = null;
+    let bestRatio = 0;
+    for (const h of headers) {
+      if (claimed.has(h)) continue;
+      const samples = sampleNonBlank(rows, h);
+      if (samples.length < 3) continue;
+      const matchCount = samples.filter(detector).length;
+      const ratio = matchCount / samples.length;
+      if (ratio > bestRatio) {
+        bestRatio = ratio;
+        bestHeader = h;
+      }
+    }
+    // Requires a strong majority (at least 4 of 5 sampled values), not
+    // just a coincidental couple - a column that's actually something
+    // else essentially never clears this bar by accident.
+    if (bestHeader && bestRatio >= 0.8) {
+      next[field] = bestHeader;
+      claimed.add(bestHeader);
+    }
+  }
+  return next;
+}
+
+// Visibility fix, 2026-12-01 - per Mike: "a lot of oversight, a lot of
+// mismanagement" is his worry about header names he can't control. This
+// upload has never had any screen showing what got mapped to what (see
+// uploadOneFile's own comment where guessColumnMapping is called: no
+// manual mapping step exists), so there was no way to even notice a miss
+// without opening the imported contacts by hand. This turns the mapping
+// result into one short, honest line added to the per-file summary -
+// what WAS recognized, and, just as importantly, which core field (name,
+// email, phone, address) came up with nothing, so a miss is visible right
+// under the file name instead of silent.
+const CORE_FIELD_LABELS: Record<string, string> = {
+  email: "email",
+  phone: "phone",
+  address: "address",
+  city: "city",
+  state: "state",
+  zip: "zip",
+};
+
+function summarizeFieldMapping(mapping: Record<string, string>): string | null {
+  const found: string[] = [];
+  const hasName = Boolean(mapping["first_name"] || mapping["last_name"] || mapping["full_name"]);
+  if (hasName) found.push("name");
+  for (const key of ["email", "phone", "address", "city", "state", "zip"]) {
+    if (mapping[key]) found.push(CORE_FIELD_LABELS[key]!);
+  }
+  const missing: string[] = [];
+  if (!hasName) missing.push("name");
+  if (!mapping["email"]) missing.push("email");
+  if (!mapping["phone"]) missing.push("phone");
+  if (!mapping["address"]) missing.push("address");
+  if (!missing.length) return null;
+  return `Heads up: couldn't find a ${missing.join("/")} column in this file (recognized: ${found.join(", ") || "nothing standard"})`;
 }
 
 // Bug fix, 2026-10-15 - Mike uploaded a real contacts export with "Phone 1,
@@ -1047,6 +1259,10 @@ function UploadTab({
     // recognizable. No manual mapping step; this is what lets a batch go
     // straight through without stopping for each file.
     let mapping = guessColumnMapping(headers);
+    // Second safety net for a header with no recognizable name at all —
+    // see fillUnmappedFieldsByContent's own comment above for exactly
+    // what this does and doesn't touch.
+    mapping = fillUnmappedFieldsByContent(mapping, headers, preview.rows);
     let rows = preview.rows;
     let cleanupSummary: string | null = null;
     // Clean & Standardize — splits a combined name/address field and fixes
@@ -1073,7 +1289,12 @@ function UploadTab({
         content: JSON.stringify({ mapping, rows }),
       },
     });
-    return cleanupSummary;
+    // Mapping-visibility note — see summarizeFieldMapping's own comment
+    // above. Only shows up when something core is actually missing, so a
+    // normal file that mapped cleanly doesn't get an extra line of noise.
+    const mappingNote = summarizeFieldMapping(mapping);
+    if (!mappingNote) return cleanupSummary;
+    return cleanupSummary ? `${cleanupSummary} ${mappingNote}` : mappingNote;
   }
 
   async function handleFilesPicked(files: File[]) {

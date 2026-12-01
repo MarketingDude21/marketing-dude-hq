@@ -5950,6 +5950,22 @@ export const generateMonthlyBatch = createServerFn({ method: "POST" })
             .split("\n")
             .filter((s) => s.trim() && /^\d/.test(s.trim()))
             .map((s) => s.replace(/^\d+\.\s*/, "").trim());
+          // Added 2026-12-01 per Mike: a real account (mike@sweetassist.com)
+          // got two email cards for December ("The Local Letter(tm) |
+          // December Edition", "Your Home's 2026 Wrapped") that both saved
+          // with a title and nothing else — no body at all. Root cause:
+          // unlike the post loop just above (which already has its own
+          // `if (!rewritten) return null`) and unlike captionPhotoInVoice
+          // (fixed this same day for the identical reason — see that
+          // function's comment), this email path had NO check at all that
+          // `body` actually has anything in it before saving the row. A
+          // response where Claude's "EMAIL BODY:" section came back blank or
+          // whitespace-only (whatever caused that for Claude that one time)
+          // sailed straight into `rows` as a real email with real-looking
+          // metadata and just... no content. Same fix as the other two
+          // places: treat an empty body as a real failure (skip it, same as
+          // a thrown error) instead of silently saving a blank email.
+          if (!body.trim()) return null;
           return {
             agent_id: data.agentId,
             content:
@@ -6031,6 +6047,10 @@ export const generateMonthlyBatch = createServerFn({ method: "POST" })
           // keeps everything from there on, colon or no colon.
           const hookLineMatch = videoRaw.match(/^[ \t]*HOOK\b.*$/im);
           const vraw = cleanCopy((hookLineMatch ? videoRaw.slice(hookLineMatch.index!) : videoRaw).trim());
+          // Same empty-content guard as the email loop just above, added
+          // 2026-12-01 for the same reason — nothing here ever checked that
+          // a script actually came back with something in it before saving.
+          if (!vraw.trim()) return null;
           return {
             agent_id: data.agentId,
             content: vraw,
@@ -6715,6 +6735,22 @@ async function captionPhotoInVoice(
     .join("")
     .trim();
   const parsed = parseVoiceCaptionResponse(raw);
+  // Added 2026-12-01 per Mike: a real photo on Sean O'Donnell's account came
+  // back as a post titled "Photo" (parseVoiceCaptionResponse's own fallback
+  // when DESCRIPTION didn't parse) with NO caption text at all. Root cause:
+  // every caller of this function already guards on `if (!caption)`, but
+  // parseVoiceCaptionResponse never actually returns null — a genuinely
+  // empty or malformed response from Claude (whatever caused it that one
+  // time — a one-off format miss, the image tripping some caution) still
+  // comes back as a real object with safe-looking fallback values, which
+  // sailed right past every one of those `!caption` checks and got saved as
+  // a post anyway. The one field every caller actually needs is
+  // suggestedPost — an empty one means there is no usable caption, full
+  // stop, so that's now treated exactly like a parse failure (returns null,
+  // same as a thrown error) instead of silently becoming a blank post. This
+  // can't regress a working caption: a response that actually names a POST:
+  // section with real content, by definition, is not empty here.
+  if (!parsed.suggestedPost.trim()) return null;
   if (!reNodTracked) return parsed;
   // Self-reported, not inferred — parsed here rather than inside the shared
   // parser below since the video-captioning path (captionVideoFrames) never
@@ -6829,7 +6865,13 @@ async function captionVideoFramesInVoice(
     .map((b) => b.text ?? "")
     .join("")
     .trim();
-  return parseVoiceCaptionResponse(raw);
+  const parsed = parseVoiceCaptionResponse(raw);
+  // Same empty-caption guard as captionPhotoInVoice just above, and for the
+  // identical reason — every caller here already checks `if (!caption)`,
+  // but parseVoiceCaptionResponse's safe fallbacks mean that check alone
+  // never actually catches a blank POST: section.
+  if (!parsed.suggestedPost.trim()) return null;
+  return parsed;
 }
 
 export const scanAgentDrivePhotos = createServerFn({ method: "POST" })

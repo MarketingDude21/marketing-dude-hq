@@ -394,6 +394,24 @@ async function loadSheetJs(): Promise<any> {
   return sheetJsPromise;
 }
 
+// Fixed 2026-12-01 off Mike's real "Alex Tuccio full DB" export: that file
+// has a title row ("Alex Tuccio full DB (3)," blank everywhere else) sitting
+// ABOVE its real column headers (ClientID, First Name, ..., Address, City,
+// State, Zip Code, ...), which is a real shape a spreadsheet export can have
+// (a sheet title merged across row 1, headers starting on row 2). The old
+// code below always called sheet_to_json with no header option, which
+// unconditionally treats row 1 as the header row with no way to tell it
+// otherwise — on a file shaped like this, every real header ends up as a
+// stray VALUE sitting under a meaningless "__EMPTY_5"-style placeholder
+// name instead of becoming a usable column name, so guessColumnMapping
+// below never finds an "Address" (or City/State/Zip/Phone/anything) header
+// to match against — not "doesn't recognize the spelling," genuinely
+// invisible. That's exactly why "direct mail addresses are not appearing":
+// the data was always in the file, the upload tool just never found the
+// column it was sitting in. Fixed by reading the sheet as plain rows-of-
+// cells first, scoring each of the first few rows against the same alias
+// lists guessColumnMapping already uses, and using whichever row actually
+// looks like a real header row — see findHeaderRowIndex below.
 async function parseSpreadsheet(file: File): Promise<{ headers: string[]; rows: Record<string, string>[] }> {
   const XLSX = await loadSheetJs();
   const buffer = await file.arrayBuffer();
@@ -401,18 +419,66 @@ async function parseSpreadsheet(file: File): Promise<{ headers: string[]; rows: 
   const firstSheetName: string | undefined = workbook.SheetNames[0];
   if (!firstSheetName) return { headers: [], rows: [] };
   const sheet = workbook.Sheets[firstSheetName];
-  const rawRows: Record<string, unknown>[] = XLSX.utils.sheet_to_json(sheet, { defval: "" });
-  const firstRow = rawRows[0];
-  const headers = firstRow ? Object.keys(firstRow) : [];
-  const rows = rawRows.map((row) => {
+  const rawRows: unknown[][] = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: "" });
+  if (!rawRows.length) return { headers: [], rows: [] };
+  const headerIdx = findHeaderRowIndex(rawRows);
+  const headers = uniqueHeaderNames((rawRows[headerIdx] ?? []).map((h) => String(h ?? "").trim()));
+  const rows = rawRows.slice(headerIdx + 1).map((rawRow) => {
     const out: Record<string, string> = {};
-    for (const h of headers) {
-      const v = row[h];
+    headers.forEach((h, i) => {
+      const v = rawRow[i];
       out[h] = v === null || v === undefined ? "" : String(v);
-    }
+    });
     return out;
   });
   return { headers, rows };
+}
+
+// Scores each of a sheet's first few rows against the SAME alias lists
+// guessColumnMapping (below) already matches real headers against, and
+// returns whichever row looks most like a genuine header row — a real
+// header row like "ClientID, First Name, Last Name, ..., Address, City,
+// State, Zip Code, ..." matches several aliases at once, while a title row
+// (one cell of free text, everything else blank) matches none. Needs at
+// least 2 recognized headers AND a strictly better score than row 1 before
+// overriding it, so every file that already worked (header already on row
+// 1, the normal case) is never second-guessed — this only kicks in for a
+// file that scores worse on row 1 than some row below it.
+function findHeaderRowIndex(rawRows: unknown[][]): number {
+  const scoreRow = (row: unknown[]): number => {
+    let score = 0;
+    for (const cell of row) {
+      const normalized = normalizeHeader(String(cell ?? ""));
+      if (!normalized) continue;
+      if (Object.values(MAPPING_ALIASES).some((aliases) => aliases.includes(normalized))) score++;
+    }
+    return score;
+  };
+  const limit = Math.min(rawRows.length, 10);
+  let bestIdx = 0;
+  let bestScore = scoreRow(rawRows[0] ?? []);
+  for (let i = 1; i < limit; i++) {
+    const score = scoreRow(rawRows[i] ?? []);
+    if (score >= 2 && score > bestScore) {
+      bestScore = score;
+      bestIdx = i;
+    }
+  }
+  return bestIdx;
+}
+
+// A blank header cell (common past the last real column, or a merged title
+// row's empty neighbors) or two columns sharing the same name would
+// otherwise collide into the same object key and silently drop data — gives
+// every column a distinct, non-empty name instead.
+function uniqueHeaderNames(raw: string[]): string[] {
+  const seen = new Map<string, number>();
+  return raw.map((h, i) => {
+    const base = h || `Column ${i + 1}`;
+    const count = seen.get(base) ?? 0;
+    seen.set(base, count + 1);
+    return count === 0 ? base : `${base} (${count + 1})`;
+  });
 }
 
 function parseCsv(text: string): { headers: string[]; rows: Record<string, string>[] } {

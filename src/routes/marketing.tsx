@@ -4776,11 +4776,16 @@ async function resizeImage(file: File, maxEdge = 2000, quality = 0.85): Promise<
   return new File([blob], file.name.replace(/\.\w+$/, ".jpg"), { type: "image/jpeg" });
 }
 
-// Two overlay looks — matching exactly what Mike flagged from @adley's
-// Reels ("some's just white text over screen, some's black text with a
-// white box so it pops") and what the text-overlay scoping research
-// converged on independently.
-type TextOverlayStyle = "white" | "box";
+// Overlay looks — started as the 2 Mike flagged from @adley's Reels
+// ("some's just white text over screen, some's black text with a white box
+// so it pops"). WIDENED 2026-12-01 per Mike's "more than 2 looks" ask: added
+// "yellow" (same boxed layout as "box," bright yellow instead of white — the
+// bold caption-card look most short-form apps default to) and "outline"
+// (big white text with a black outline, no background box at all — the
+// "meme text" look). Kept as 4 named presets rather than free color/font
+// pickers, same reasoning as the original 2 — a handful of real choices,
+// not another settings panel.
+type TextOverlayStyle = "white" | "box" | "yellow" | "outline";
 
 // Draws simple, bold text onto a photo, entirely client-side via canvas —
 // same no-library approach as resizeImage above. Originally (2026-11-06)
@@ -4856,7 +4861,7 @@ async function compositeTextOnPhoto(
     const totalTextHeight = lines.length * lineHeight;
     const startY = centerY - totalTextHeight / 2 + lineHeight / 2;
 
-    if (style === "box") {
+    if (style === "box" || style === "yellow") {
       const maxMeasured = Math.max(...lines.map((l) => ctx.measureText(l).width));
       const padX = fontSize * 0.55;
       const padY = fontSize * 0.35;
@@ -4864,7 +4869,7 @@ async function compositeTextOnPhoto(
       const boxH = totalTextHeight + padY * 2;
       const boxX = centerX - boxW / 2;
       const boxY = startY - lineHeight / 2 - padY;
-      ctx.fillStyle = "rgba(255,255,255,0.95)";
+      ctx.fillStyle = style === "yellow" ? "#ffd400" : "rgba(255,255,255,0.95)";
       if (typeof ctx.roundRect === "function") {
         ctx.beginPath();
         ctx.roundRect(boxX, boxY, boxW, boxH, fontSize * 0.2);
@@ -4874,6 +4879,17 @@ async function compositeTextOnPhoto(
       }
       ctx.fillStyle = "#15171c";
       lines.forEach((l, i) => ctx.fillText(l, centerX, startY + i * lineHeight));
+    } else if (style === "outline") {
+      ctx.save();
+      ctx.lineWidth = fontSize * 0.16;
+      ctx.strokeStyle = "#000000";
+      ctx.fillStyle = "#ffffff";
+      ctx.lineJoin = "round";
+      lines.forEach((l, i) => {
+        ctx.strokeText(l, centerX, startY + i * lineHeight);
+        ctx.fillText(l, centerX, startY + i * lineHeight);
+      });
+      ctx.restore();
     } else {
       ctx.save();
       ctx.shadowColor = "rgba(0,0,0,0.85)";
@@ -4927,19 +4943,31 @@ function dragHandlers(
   };
 }
 
-type OverlayStyle = "white" | "box";
+// Matches TextOverlayStyle's 4 presets (marketing.ts's shotstackTextAsset and
+// this file's compositeTextOnPhoto both mirror the same 4 looks so what's
+// previewed here matches what actually renders).
+type OverlayStyle = "white" | "box" | "yellow" | "outline";
 
 function overlayTextStyle(style: OverlayStyle, fontScale: number): React.CSSProperties {
   const fontSize = `${Math.round(20 * Math.min(3, Math.max(0.4, fontScale || 1)))}px`;
-  return style === "white"
-    ? { color: "#fff", textShadow: "0 2px 6px rgba(0,0,0,0.85)", fontSize }
-    : {
-        color: "#15171c",
-        background: "rgba(255,255,255,0.95)",
-        borderRadius: "6px",
-        padding: "0.25em 0.5em",
-        fontSize,
-      };
+  if (style === "box" || style === "yellow") {
+    return {
+      color: "#15171c",
+      background: style === "yellow" ? "#ffd400" : "rgba(255,255,255,0.95)",
+      borderRadius: "6px",
+      padding: "0.25em 0.5em",
+      fontSize,
+    };
+  }
+  if (style === "outline") {
+    return {
+      color: "#fff",
+      WebkitTextStroke: "1.5px #000",
+      textShadow: "0 0 4px rgba(0,0,0,0.5)",
+      fontSize,
+    };
+  }
+  return { color: "#fff", textShadow: "0 2px 6px rgba(0,0,0,0.85)", fontSize };
 }
 
 // A small "–"/"+" font-size control shared by the photo and video editors —
@@ -5101,6 +5129,15 @@ function TextOverlayEditor({
 }) {
   const [style, setStyle] = useState<OverlayStyle>("white");
   const [error, setError] = useState<string | null>(null);
+
+  // ---- Background music — added 2026-12-01 per Mike: "we're going to
+  // need music too." An empty musicPrompt means no music, same render as
+  // before this existed. Describing the mood in plain words and letting
+  // Shotstack's own AI generate a brand-new track from it (see
+  // submitReelRender in marketing.ts) means there's no song library to
+  // host or license ourselves — every track is original to that one Reel.
+  const [musicPrompt, setMusicPrompt] = useState("");
+  const [musicVolume, setMusicVolume] = useState(0.5);
 
   // ---- The clip sequence --------------------------------------------------
   // Seeded with whatever the pencil icon was clicked on; "+ Add clip" below
@@ -5365,6 +5402,65 @@ function TextOverlayEditor({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeClipId]);
 
+  // ---- "Preview full Reel" — added 2026-12-01 per Mike's "see it before
+  // you render" ask. A single clip already previews live (the drag canvas
+  // IS the real photo/video, with text already overlaid on top of it) —
+  // this is specifically for a multi-clip Reel, where normally only
+  // whichever clip is currently active is visible at all. Plays straight
+  // through the filmstrip in order — switches the active clip, plays its
+  // video (or just waits out a photo's own display length), then advances
+  // — so what you see here is the same sequence/timing Shotstack will
+  // render, just assembled live in the browser instead of actually
+  // rendering. Doesn't touch Shotstack or cost anything to run.
+  const [previewPlaying, setPreviewPlaying] = useState(false);
+  const previewTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const previewStoppedRef = useRef(false);
+
+  function stopFullPreview() {
+    previewStoppedRef.current = true;
+    if (previewTimerRef.current) clearTimeout(previewTimerRef.current);
+    videoRef.current?.pause();
+    setPreviewPlaying(false);
+  }
+
+  function playFullPreview() {
+    previewStoppedRef.current = false;
+    setPreviewPlaying(true);
+    const playFrom = (idx: number) => {
+      if (previewStoppedRef.current) return;
+      if (idx >= clips.length) {
+        setPreviewPlaying(false);
+        return;
+      }
+      const c = clips[idx]!;
+      setActiveClipId(c.id);
+      const durationMs =
+        c.kind === "photo"
+          ? c.photoDurationSec * 1000
+          : Math.max(MIN_SEGMENT_SECONDS, c.trimEndSec - c.trimStartSec) * 1000;
+      if (c.kind === "video") {
+        // The activeClipId effect above already seeks to trimStartSec on
+        // the next render — give it a tick to land before hitting play, or
+        // a fast clip switch can start playing from wherever the <video>
+        // element happened to be left.
+        requestAnimationFrame(() => {
+          if (previewStoppedRef.current || !videoRef.current) return;
+          videoRef.current.currentTime = c.trimStartSec;
+          void videoRef.current.play().catch(() => {});
+        });
+      }
+      previewTimerRef.current = setTimeout(() => playFrom(idx + 1), durationMs);
+    };
+    playFrom(0);
+  }
+
+  useEffect(() => {
+    return () => {
+      previewStoppedRef.current = true;
+      if (previewTimerRef.current) clearTimeout(previewTimerRef.current);
+    };
+  }, []);
+
   function addVideoSegment() {
     if (activeClip.kind !== "video" || activeClip.texts.length >= MAX_TEXTS_PER_CLIP) return;
     const clip = activeClip;
@@ -5550,9 +5646,11 @@ function TextOverlayEditor({
   }, []);
 
   // The ONE case that still skips Shotstack entirely — exactly one clip,
-  // and it's a photo. Everything else (any video, or 2+ clips) needs a
-  // real render.
-  const isSinglePhotoOnly = clips.length === 1 && clips[0]!.kind === "photo";
+  // it's a photo, and there's no music. Everything else (any video, 2+
+  // clips, or music on top of a single photo) needs a real render — added
+  // the music condition 2026-12-01, since the free client-side canvas path
+  // has no concept of audio at all.
+  const isSinglePhotoOnly = clips.length === 1 && clips[0]!.kind === "photo" && !musicPrompt.trim();
 
   async function saveSinglePhoto() {
     const clip = clips[0];
@@ -5607,6 +5705,8 @@ function TextOverlayEditor({
           style,
           outputWidthPx: firstVideoClip?.sourceWidthPx ?? 0,
           outputHeightPx: firstVideoClip?.sourceHeightPx ?? 0,
+          musicPrompt: musicPrompt.trim() || undefined,
+          musicVolume,
           clips: clips.map((c) =>
             c.kind === "photo"
               ? {
@@ -5680,6 +5780,22 @@ function TextOverlayEditor({
           <DialogTitle>{clips.length > 1 ? "Build this Reel" : `Add text to this ${mediaType}`}</DialogTitle>
         </DialogHeader>
 
+        {/* Added 2026-12-01 per Mike's "animated text" ask — a quick pop-in
+            instead of text just appearing flat. Applied to the live preview
+            divs below (both the photo canvas and the video frame); the
+            actual Shotstack render gets its own matching fade (see
+            submitReelRender's transition: {in:"fade",out:"fade"} in
+            marketing.ts) so what previews here and what renders look like
+            the same idea, even though a CSS pop and Shotstack's own fade
+            aren't pixel-identical. */}
+        <style>{`
+          @keyframes ymdTextPop {
+            0% { opacity: 0; transform: translate(-50%, -50%) scale(0.85); }
+            60% { opacity: 1; transform: translate(-50%, -50%) scale(1.05); }
+            100% { opacity: 1; transform: translate(-50%, -50%) scale(1); }
+          }
+        `}</style>
+
         {/* Filmstrip — one clip at a time is edited below; click a
             thumbnail to switch. Start with one photo or video, then add
             more of either to tell a longer story in one Reel. */}
@@ -5726,6 +5842,22 @@ function TextOverlayEditor({
           )}
         </div>
 
+        {/* Added 2026-12-01 — see the comment above playFullPreview. Only
+            shown once there's actually a sequence to play through; a
+            single clip already previews live without this. */}
+        {clips.length > 1 && (
+          <button
+            onClick={() => (previewPlaying ? stopFullPreview() : playFullPreview())}
+            className={`mt-2 flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors ${
+              previewPlaying
+                ? "border-destructive text-destructive hover:bg-destructive/10"
+                : "border-primary text-primary hover:bg-primary/10"
+            }`}
+          >
+            {previewPlaying ? "■ Stop preview" : "▶ Preview full Reel"}
+          </button>
+        )}
+
         {pickerOpen && (
           <div className="mt-2 rounded-xl border border-border bg-background/60 p-3">
             <div className="mb-2 flex items-center justify-between">
@@ -5766,24 +5898,94 @@ function TextOverlayEditor({
           </div>
         )}
 
-        <div className="mt-3 flex items-center gap-2">
+        {/* WIDENED 2026-12-01 per Mike's "more than 2 looks" ask — from 2
+            hardcoded buttons to 4 presets in one list, each previewing its
+            own actual look right on the pill instead of a plain label, so
+            picking a style doesn't require already knowing what "outline"
+            means. */}
+        <div className="mt-3 flex flex-wrap items-center gap-2">
           <span className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">Style</span>
-          <button
-            onClick={() => setStyle("white")}
-            className={`rounded-full border px-3 py-1 text-xs transition-colors ${
-              style === "white" ? "border-primary bg-primary/10 text-primary" : "border-border text-muted-foreground"
-            }`}
-          >
-            White text
-          </button>
-          <button
-            onClick={() => setStyle("box")}
-            className={`rounded-full border px-3 py-1 text-xs transition-colors ${
-              style === "box" ? "border-primary bg-primary/10 text-primary" : "border-border text-muted-foreground"
-            }`}
-          >
-            Dark on box
-          </button>
+          {(
+            [
+              { id: "white", label: "White" },
+              { id: "box", label: "White box" },
+              { id: "yellow", label: "Yellow box" },
+              { id: "outline", label: "Outline" },
+            ] as { id: OverlayStyle; label: string }[]
+          ).map((opt) => (
+            <button
+              key={opt.id}
+              onClick={() => setStyle(opt.id)}
+              className={`flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs transition-colors ${
+                style === opt.id ? "border-primary bg-primary/10 text-primary" : "border-border text-muted-foreground"
+              }`}
+            >
+              <span className="flex h-5 items-center rounded bg-neutral-800 px-1.5">
+                <span className="text-[10px] font-extrabold leading-none" style={overlayTextStyle(opt.id, 1)}>
+                  Aa
+                </span>
+              </span>
+              {opt.label}
+            </button>
+          ))}
+        </div>
+
+        {/* Added 2026-12-01 per Mike: "we're going to need music too."
+            Describe the vibe in plain words (or tap a quick preset) and
+            Shotstack generates a brand-new AI track from it when you hit
+            Render — nothing to preview separately here, since the track
+            doesn't exist yet until the render actually runs. Leave it
+            blank for no music, same as every Reel before this existed. */}
+        <div className="mt-3 rounded-xl border border-border bg-background/40 p-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+              Background music (optional)
+            </span>
+            {musicPrompt.trim() && (
+              <button
+                onClick={() => setMusicPrompt("")}
+                className="text-[11px] font-semibold text-muted-foreground hover:text-destructive hover:underline"
+              >
+                Remove
+              </button>
+            )}
+          </div>
+          <div className="mt-1.5 flex flex-wrap gap-1.5">
+            {["Upbeat & modern", "Warm & inspiring", "Fun & playful", "Calm & elegant"].map((preset) => (
+              <button
+                key={preset}
+                onClick={() => setMusicPrompt(preset)}
+                className={`rounded-full border px-2.5 py-0.5 text-[11px] transition-colors ${
+                  musicPrompt === preset
+                    ? "border-primary bg-primary/10 text-primary"
+                    : "border-border bg-glass text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                {preset}
+              </button>
+            ))}
+          </div>
+          <input
+            value={musicPrompt}
+            onChange={(e) => setMusicPrompt(e.target.value)}
+            placeholder="Describe the music, e.g. upbeat and modern…"
+            className="mt-1.5 w-full rounded-lg border border-border bg-glass px-2 py-1.5 text-sm outline-none"
+          />
+          {musicPrompt.trim() && (
+            <div className="mt-2 flex items-center gap-2">
+              <span className="text-[11px] text-muted-foreground">Volume</span>
+              <input
+                type="range"
+                min={0}
+                max={1}
+                step={0.05}
+                value={musicVolume}
+                onChange={(e) => setMusicVolume(Number(e.target.value))}
+                className="h-1.5 flex-1 accent-primary"
+              />
+              <span className="w-9 text-right text-[11px] text-muted-foreground">{Math.round(musicVolume * 100)}%</span>
+            </div>
+          )}
         </div>
 
         {photoClip ? (
@@ -5795,7 +5997,12 @@ function TextOverlayEditor({
                   key={t.id}
                   {...dragHandlers(photoBoxRef, (x, y) => updatePhotoText(photoClip.id, t.id, { xPct: x, yPct: y }))}
                   className="absolute cursor-grab px-4 text-center active:cursor-grabbing"
-                  style={{ left: `${t.xPct}%`, top: `${t.yPct}%`, transform: "translate(-50%, -50%)" }}
+                  style={{
+                    left: `${t.xPct}%`,
+                    top: `${t.yPct}%`,
+                    transform: "translate(-50%, -50%)",
+                    animation: "ymdTextPop 0.35s ease-out",
+                  }}
                 >
                   <span
                     className="whitespace-pre-wrap text-lg font-extrabold leading-tight"
@@ -5952,7 +6159,12 @@ function TextOverlayEditor({
                       updateVideoSegment(videoClip.id, s.id, { xPct: x, yPct: y }),
                     )}
                     className="pointer-events-auto absolute cursor-grab px-3 text-center active:cursor-grabbing"
-                    style={{ left: `${s.xPct}%`, top: `${s.yPct}%`, transform: "translate(-50%, -50%)" }}
+                    style={{
+                      left: `${s.xPct}%`,
+                      top: `${s.yPct}%`,
+                      transform: "translate(-50%, -50%)",
+                      animation: "ymdTextPop 0.35s ease-out",
+                    }}
                     title={`Text block ${i + 1}`}
                   >
                     <span
@@ -5976,7 +6188,13 @@ function TextOverlayEditor({
                   Trim this clip ({(videoClip.trimEndSec - videoClip.trimStartSec).toFixed(1)}s of{" "}
                   {videoClip.sourceDurationSec.toFixed(1)}s)
                 </p>
-                <div ref={trimRef} className="relative mt-1 h-6 w-full touch-none select-none rounded-md bg-border/60">
+                {/* WIDENED 2026-12-01 per Mike's "bigger/easier trim
+                    handles, especially on a phone" ask — the track itself
+                    is taller (h-6 -> h-10) and each handle is twice as wide
+                    (w-3/12px -> w-6/24px) with a small grip mark so it
+                    reads as something to grab, not just a stripe at the
+                    edge of the colored range. */}
+                <div ref={trimRef} className="relative mt-1 h-10 w-full touch-none select-none rounded-md bg-border/60">
                   <div
                     className="absolute top-0 h-full rounded-md bg-primary/30"
                     style={{
@@ -5986,14 +6204,18 @@ function TextOverlayEditor({
                   />
                   <div
                     {...trimDragHandlers(videoClip, "start")}
-                    className="absolute top-0 h-full w-3 cursor-ew-resize rounded-l-md bg-primary"
+                    className="absolute top-0 flex h-full w-6 cursor-ew-resize items-center justify-center rounded-l-md bg-primary"
                     style={{ left: `${(videoClip.trimStartSec / videoClip.sourceDurationSec) * 100}%` }}
-                  />
+                  >
+                    <span className="h-4 w-[3px] rounded-full bg-primary-foreground/70" />
+                  </div>
                   <div
                     {...trimDragHandlers(videoClip, "end")}
-                    className="absolute top-0 h-full w-3 cursor-ew-resize rounded-r-md bg-primary"
-                    style={{ left: `calc(${(videoClip.trimEndSec / videoClip.sourceDurationSec) * 100}% - 12px)` }}
-                  />
+                    className="absolute top-0 flex h-full w-6 cursor-ew-resize items-center justify-center rounded-r-md bg-primary"
+                    style={{ left: `calc(${(videoClip.trimEndSec / videoClip.sourceDurationSec) * 100}% - 24px)` }}
+                  >
+                    <span className="h-4 w-[3px] rounded-full bg-primary-foreground/70" />
+                  </div>
                 </div>
 
                 <p className="mt-2 text-[11px] text-muted-foreground">
@@ -6042,7 +6264,7 @@ function TextOverlayEditor({
                         >
                           <div
                             {...segmentDragHandlers(videoClip, s, "start")}
-                            className="w-2 shrink-0 cursor-ew-resize bg-primary/50"
+                            className="w-3 shrink-0 cursor-ew-resize bg-primary/50"
                           />
                           <div
                             {...segmentDragHandlers(videoClip, s, "move")}
@@ -6052,7 +6274,7 @@ function TextOverlayEditor({
                           </div>
                           <div
                             {...segmentDragHandlers(videoClip, s, "end")}
-                            className="w-2 shrink-0 cursor-ew-resize bg-primary/50"
+                            className="w-3 shrink-0 cursor-ew-resize bg-primary/50"
                           />
                         </div>
                       );

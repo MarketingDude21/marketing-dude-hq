@@ -8177,22 +8177,36 @@ function toShotstackPosition(xPct: number, yPct: number): { position: string; of
 // (outputWidthPx/outputHeightPx, same values passed to shotstackOutputSize
 // for this render) so the box can never be wider or taller than the video
 // it's being burned into, at any resolution.
+// Added 2026-12-01 per Mike: "more than 2 looks... a handful of real style
+// presets." "yellow" matches the bold caption-card look most short-form
+// video apps default to; "outline" matches the thick-white-text-with-
+// black-outline "meme text" look that needs no background box at all.
+// Every style still renders through the same <p> + css html-asset shape so
+// nothing else about how a text block is built/positioned/timed changes.
 function shotstackTextAsset(
   text: string,
-  style: "white" | "box",
+  style: "white" | "box" | "yellow" | "outline",
   scale: number,
   outputWidthPx: number,
   outputHeightPx: number,
 ) {
   const escaped = text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
   const fontSize = Math.round(54 * Math.min(3, Math.max(0.4, scale || 1)));
-  const css =
-    style === "box"
-      ? `p { font-family: Arial, sans-serif; font-weight: 800; font-size: ${fontSize}px; color: #15171c; background: rgba(255,255,255,0.95); border-radius: 10px; padding: 0.3em 0.6em; display: inline-block; text-align: center; }`
-      : `p { font-family: Arial, sans-serif; font-weight: 800; font-size: ${fontSize}px; color: #ffffff; text-shadow: 0 2px 10px rgba(0,0,0,0.85); text-align: center; }`;
+  const cssByStyle: Record<"white" | "box" | "yellow" | "outline", string> = {
+    white: `p { font-family: Arial, sans-serif; font-weight: 800; font-size: ${fontSize}px; color: #ffffff; text-shadow: 0 2px 10px rgba(0,0,0,0.85); text-align: center; }`,
+    box: `p { font-family: Arial, sans-serif; font-weight: 800; font-size: ${fontSize}px; color: #15171c; background: rgba(255,255,255,0.95); border-radius: 10px; padding: 0.3em 0.6em; display: inline-block; text-align: center; }`,
+    yellow: `p { font-family: Arial, sans-serif; font-weight: 800; font-size: ${fontSize}px; color: #15171c; background: #ffd400; border-radius: 10px; padding: 0.3em 0.6em; display: inline-block; text-align: center; }`,
+    outline: `p { font-family: Arial, sans-serif; font-weight: 900; font-size: ${fontSize}px; color: #ffffff; -webkit-text-stroke: 2px #000000; text-shadow: 0 0 6px rgba(0,0,0,0.6); text-align: center; }`,
+  };
   const frameWidth = Math.max(100, Math.round((outputWidthPx || 1280) * 0.9));
   const frameHeight = Math.max(80, Math.round((outputHeightPx || 720) * 0.6));
-  return { type: "html" as const, html: `<p>${escaped}</p>`, css, width: frameWidth, height: frameHeight };
+  return {
+    type: "html" as const,
+    html: `<p>${escaped}</p>`,
+    css: cssByStyle[style],
+    width: frameWidth,
+    height: frameHeight,
+  };
 }
 
 // Step 1: submits the render job and returns immediately with Shotstack's
@@ -8213,10 +8227,19 @@ export const submitReelRender = createServerFn({ method: "POST" })
   .inputValidator(
     (data: {
       agentId: string;
-      style: "white" | "box";
+      style: "white" | "box" | "yellow" | "outline";
       outputWidthPx: number;
       outputHeightPx: number;
       clips: ReelClipInput[];
+      // Added 2026-12-01 per Mike: "we're going to need music too." Optional
+      // — an empty/missing musicPrompt means no music track at all, same
+      // render as before this round. When set, Shotstack generates a brand
+      // new AI track from this description directly inside the render
+      // itself (AudioAsset's own prompt/model fields, confirmed against
+      // Shotstack's published Edit API schema — no separate call needed),
+      // so there's nothing to host or license ourselves.
+      musicPrompt?: string | undefined;
+      musicVolume?: number | undefined;
     }) => data,
   )
   .handler(async ({ data, context }): Promise<{ renderId: string }> => {
@@ -8280,6 +8303,12 @@ export const submitReelRender = createServerFn({ method: "POST" })
                 length: Math.round((seg.endSec - seg.startSec) * 100) / 100,
                 position,
                 offset,
+                // Added 2026-12-01 per Mike's "animated text" ask — a plain
+                // fade in/out instead of each block just hard-cutting on
+                // and off screen. Confirmed against Shotstack's own Edit
+                // API schema (Clip.transition.{in,out}); their own examples
+                // use exactly this "fade" value.
+                transition: { in: "fade", out: "fade" },
               },
             ],
           });
@@ -8304,6 +8333,7 @@ export const submitReelRender = createServerFn({ method: "POST" })
                 length: Math.round(length * 100) / 100,
                 position,
                 offset,
+                transition: { in: "fade", out: "fade" },
               },
             ],
           });
@@ -8314,9 +8344,35 @@ export const submitReelRender = createServerFn({ method: "POST" })
 
     if (!totalTexts) throw new Error("Add at least one text block before rendering.");
 
+    // Added 2026-12-01 per Mike: "we're going to need music too." One
+    // AI-generated track, on its own track so it never competes with the
+    // text/background tracks' layering — audio has no "on top of" the way
+    // video/html layers do. "length: end" keeps it covering the whole Reel
+    // regardless of how many clips are in it, no duration math needed here.
+    const musicPrompt = data.musicPrompt?.trim();
+    const musicTracks = musicPrompt
+      ? [
+          {
+            clips: [
+              {
+                asset: {
+                  type: "audio" as const,
+                  prompt: musicPrompt,
+                  model: "elevenlabs-music" as const,
+                  volume: Math.min(1, Math.max(0, data.musicVolume ?? 0.5)),
+                  effect: "fadeInFadeOut" as const,
+                },
+                start: 0,
+                length: "end" as const,
+              },
+            ],
+          },
+        ]
+      : [];
+
     const body = {
       timeline: {
-        tracks: [...textTracks, { clips: backgroundClips }],
+        tracks: [...textTracks, ...musicTracks, { clips: backgroundClips }],
       },
       // An explicit size, not a resolution/aspectRatio preset — Shotstack's
       // render-time validator rejects a bare {format:"mp4"} output

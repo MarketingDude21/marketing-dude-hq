@@ -4078,6 +4078,39 @@ export const setAgentDriveFolder = createServerFn({ method: "POST" })
 // generateMonthlyBatch content type, the My Marketing Dude chat hub, both
 // AI-rewrite flows, and all 3 photo-captioning functions via the Optional
 // variant — picks this up automatically with no call-site changes.
+// Profession (2026-12-02) — per Mike: "we have some attorneys that this can
+// work for, we also have lenders... how do we toggle it so it speaks like an
+// attorney, a lender/mortgage broker, a realtor." This app has always
+// hardcoded "real estate" directly into its content-generation prompts
+// (first flagged as a known gap back in round 29, never built). Rather than
+// Mike maintaining a hand-written lookup table of real-estate-equivalent
+// concepts for every profession someone might eventually sign up as — per
+// his own framing, "Claude can ask what a [profession] would use to market
+// their business behind the scenes" — this reads a free-text profession an
+// agent sets on My Brand (see `profession` on VoiceDnaAnswers in
+// voice-dna.ts, picked via quick buttons for Realtor/Attorney/Lender &
+// Mortgage Broker, or typed in as anything else) and, for anyone who ISN'T a
+// real estate agent, tells Claude to work out that profession's own natural
+// equivalent of a real-estate concept itself, case by case, rather than
+// hardcoding one. Nothing changes for an agent with no profession set, or
+// who's explicitly a realtor/real estate agent — they keep the exact
+// hardcoded real-estate wording this app has always used, word for word.
+function isRealEstateProfession(profession: string | undefined): boolean {
+  const p = (profession ?? "").trim().toLowerCase();
+  return p === "" || p === "realtor" || p === "real estate agent" || p === "real estate" || p === "agent";
+}
+
+// Reads the agent's saved profession out of voice_answers — same flexible
+// jsonb-bag pattern every other optional per-agent field in this file
+// already uses (contentTone, writingSamples, etc.), no migration needed.
+function getAgentProfession(voiceAnswers: unknown): string | undefined {
+  if (voiceAnswers && typeof voiceAnswers === "object") {
+    const p = (voiceAnswers as { profession?: unknown }).profession;
+    if (typeof p === "string" && p.trim()) return p.trim();
+  }
+  return undefined;
+}
+
 function brandContextAddendum(voiceAnswers: unknown): string | null {
   if (!voiceAnswers || typeof voiceAnswers !== "object") return null;
   const va = voiceAnswers as {
@@ -4085,8 +4118,21 @@ function brandContextAddendum(voiceAnswers: unknown): string | null {
     serviceAreas?: unknown;
     websiteScan?: { title?: unknown; description?: unknown } | null;
     writingSamples?: unknown;
+    profession?: unknown;
   };
   const parts: string[] = [];
+
+  // Placed first, same reasoning as writingSamples above: this needs to
+  // reframe everything that follows, including the Voice DNA write-up
+  // itself (which was generated with no profession concept at all and may
+  // freely use real-estate language), so it reads before anything it needs
+  // to override.
+  const profession = typeof va.profession === "string" ? va.profession.trim() : "";
+  if (profession && !isRealEstateProfession(profession)) {
+    parts.push(
+      `IMPORTANT — THIS PERSON IS NOT A REAL ESTATE AGENT, THEY ARE A ${profession.toUpperCase()}: everything else in this prompt (including the Voice DNA write-up below) may have been written with a real estate agent in mind — phrases like "real estate," "listing," "closing," "showing," or a "real estate nod." Wherever you see a real-estate-specific concept or instruction, translate it to its natural equivalent for a ${profession} instead of using it literally — figure out what a ${profession}'s real version of that concept actually is (a real estate agent's "closing" might become a ${profession}'s own version of a big win — a case resolved, a deal signed, a loan funded, a client landed, whatever is actually true to that work). Never force a literal real estate concept onto someone who isn't a real estate agent.`,
+    );
+  }
 
   // Added 2026-12-02 per Mike, reviewing Dino Schultz's live captions —
   // close, but "he wouldn't normally talk like that," still reading a little
@@ -4238,13 +4284,22 @@ function buildContentPrompt(
   agentCity: string,
   voiceDna: string,
   learnedFeedback: string,
+  // Added 2026-12-02 — see isRealEstateProfession
+  // above for why. Optional and defaulted so every existing caller that
+  // hasn't been updated to pass this yet keeps today's real-estate wording
+  // exactly as it was, byte for byte.
+  profession?: string,
 ): string {
   const extra =
     (input.instructions?.trim() ? `\n\nADDITIONAL DIRECTION:\n${input.instructions.trim()}` : "") + learnedFeedback;
+  const isRE = isRealEstateProfession(profession);
+  const prof = profession?.trim() || "real estate agent";
 
   if (input.contentType === "post") {
     return (
-      "You are the best real estate social media copywriter in the country. Your specialty: writing posts that remind people someone is in real estate without ever preaching about it. Every post tells a small story. Every post has a clear point. Every post sounds like a real person.\n\n" +
+      (isRE
+        ? "You are the best real estate social media copywriter in the country. Your specialty: writing posts that remind people someone is in real estate without ever preaching about it. Every post tells a small story. Every post has a clear point. Every post sounds like a real person.\n\n"
+        : `You are the best social media copywriter for a ${prof}. Your specialty: writing posts that remind people what this person does for a living without ever preaching about it. Every post tells a small story. Every post has a clear point. Every post sounds like a real person.\n\n`) +
       `You are writing for ${agentName} in ${agentCity}.\n\n` +
       `VOICE DNA:\n${voiceDna}\n\n` +
       `WHAT THIS POST IS ABOUT:\n${input.goal}${extra}\n\n` +
@@ -4255,11 +4310,14 @@ function buildContentPrompt(
       "- Tell a story or make a single clear point.\n" +
       "- 2 to 4 sentences max. Short. Punchy. Human.\n" +
       "- No hyphens used as dashes anywhere, and no hyphens in compound modifiers either (write well known, not well-known)\n" +
-      '- No "As a real estate professional" or any version of that\n' +
-      '- No "Navigating the market" — never\n' +
+      (isRE
+        ? '- No "As a real estate professional" or any version of that\n- No "Navigating the market" — never\n'
+        : `- No "As a ${prof}" or any version of that\n`) +
       "- No corporate language. No buzzwords. No filler.\n" +
       "- Standard capitalization always.\n" +
-      "- Real estate should feel like a casual aside, not the whole point\n" +
+      (isRE
+        ? "- Real estate should feel like a casual aside, not the whole point\n"
+        : `- Being a ${prof} should feel like a casual aside, not the whole point\n`) +
       "- AUTHENTICITY CHECK: read it out loud — if a real person would never say this, rewrite it.\n" +
       (input.useHashtags ? "- Add 2-3 relevant hashtags at the very end\n" : "- NO hashtags\n") +
       EMOTIONAL_INTELLIGENCE_CHECK +
@@ -4269,7 +4327,9 @@ function buildContentPrompt(
 
   if (input.contentType === "email") {
     return (
-      `You are writing a real estate email for ${agentName} in ${agentCity}.\n\n` +
+      (isRE
+        ? `You are writing a real estate email for ${agentName} in ${agentCity}.\n\n`
+        : `You are writing an email for ${agentName}, a ${prof} in ${agentCity}.\n\n`) +
       `VOICE DNA:\n${voiceDna}\n\n` +
       `EMAIL GOAL:\n${input.goal}${extra}\n\n` +
       "Write this email in the voice above, to ONE person, not an audience — like a personal note, not a newsletter blast. Open with a scene or a pain point, never a summary. NO hyphens, including in compound modifiers (well known, not well-known). NO corporate language. NO AI-tell phrases. Standard capitalization always." +
@@ -4279,7 +4339,9 @@ function buildContentPrompt(
   }
 
   return (
-    `You are writing a short real estate video script for ${agentName} in ${agentCity}.\n\n` +
+    (isRE
+      ? `You are writing a short real estate video script for ${agentName} in ${agentCity}.\n\n`
+      : `You are writing a short video script for ${agentName}, a ${prof} in ${agentCity}.\n\n`) +
     `VOICE DNA:\n${voiceDna}\n\n` +
     `VIDEO GOAL:\n${input.goal}${extra}\n\n` +
     (input.hook?.trim() ? `HOOK DIRECTION:\n${input.hook.trim()}\n\n` : "") +
@@ -4321,7 +4383,14 @@ export const generateMarketingContent = createServerFn({ method: "POST" })
     );
 
     const learnedFeedback = await fetchLearnedFeedback(data.agentId);
-    const prompt = buildContentPrompt(data, agentName, agentCity, voiceDna, learnedFeedback);
+    const prompt = buildContentPrompt(
+      data,
+      agentName,
+      agentCity,
+      voiceDna,
+      learnedFeedback,
+      getAgentProfession(agent?.voice_answers),
+    );
     const suggestedMedia =
       data.contentType === "post"
         ? ((
@@ -4509,12 +4578,19 @@ function buildChatSystemPrompt(
   agentCity: string,
   voiceDna: string,
   learnedFeedback: string,
+  // Added 2026-12-02 — see isRealEstateProfession
+  // above. Optional/undefined keeps every existing caller's exact wording.
+  profession?: string,
 ): string {
+  const isRE = isRealEstateProfession(profession);
+  const prof = profession?.trim() || "real estate agent";
   const base =
     `You are ${agentName}'s own personal marketing assistant — their "Marketing Dude," embedded in their day-to-day workflow. You know their voice and you're having an ongoing conversation with them, not filling out a form. Keep replies focused on the content they're working on; don't pad with generic assistant chatter.\n\n` +
-    `You are writing for ${agentName} in ${agentCity}.\n\n` +
+    `You are writing for ${agentName}, a ${prof}, in ${agentCity}.\n\n` +
     `VOICE DNA:\n${voiceDna}${learnedFeedback}\n\n` +
-    'House rules that apply no matter what you\'re writing: no hyphens used as dashes, no "As a real estate professional" or any version of that, no "Navigating the market," no corporate language, no buzzwords, no filler, standard capitalization always, never write in a way a real person wouldn\'t actually say out loud.\n' +
+    (isRE
+      ? 'House rules that apply no matter what you\'re writing: no hyphens used as dashes, no "As a real estate professional" or any version of that, no "Navigating the market," no corporate language, no buzzwords, no filler, standard capitalization always, never write in a way a real person wouldn\'t actually say out loud.\n'
+      : `House rules that apply no matter what you're writing: no hyphens used as dashes, no "As a ${prof}" or any version of that, no corporate language, no buzzwords, no filler, standard capitalization always, never write in a way a real person wouldn't actually say out loud.\n`) +
     EMOTIONAL_INTELLIGENCE_CHECK +
     "\n\n" +
     WEB_SEARCH_INSTRUCTION +
@@ -4545,7 +4621,7 @@ function buildChatSystemPrompt(
       "- Stakes: give the viewer an actual reason to keep watching — raised through the location, a prop, the setup, or who's involved — don't pay off the hook immediately.\n" +
       "- Payoff: land the curiosity loop at the end with a clear resolution and call to action.\n" +
       "- Make it WEIRD AND WATCHABLE where it fits — a sensory, visual, or sound twist that grabs attention in the first three seconds.\n\n" +
-      "Make every single idea feel unmistakably LOCAL and TIMELY to this agent, not generic stock content: their actual city/area and neighborhoods, local landmarks or culture, what's trending in their area or their industry right now, local sports, or whatever's happening that time of year (a season, a holiday, a local event). A real estate idea should rarely be \"talk about the market\" — it should be a relatable scene or game tied to THIS place and THIS moment.\n\n" +
+      `Make every single idea feel unmistakably LOCAL and TIMELY to this ${prof}, not generic stock content: their actual city/area and neighborhoods, local landmarks or culture, what's trending in their area or their industry right now, local sports, or whatever's happening that time of year (a season, a holiday, a local event). ${isRE ? 'A real estate idea should rarely be "talk about the market"' : `An idea should rarely just be "talk about the ${prof} industry"`} — it should be a relatable scene or game tied to THIS place and THIS moment.\n\n` +
       "For each concept, give: a punchy hook/title, the angle or stakes that carry it (one or two lines), and the payoff/CTA — a few lines total per idea, never a scene-by-scene script. If they want to turn one of these into an actual word-for-word script, tell them to take it to the Video script tab."
     );
   }
@@ -4553,7 +4629,7 @@ function buildChatSystemPrompt(
   if (mode === "post") {
     return (
       base +
-      "Right now you're in the IDEA FACTORY. This tab is a think tank, not a form for cranking out one final post — when someone says something like \"I need ideas for...\", give them a handful of distinct, specific content angles or concepts (not generic topics), grounded in their Voice DNA and brand profile, plus anything locally relevant. For each idea, a one or two line hook/angle is enough — you don't need to write the whole thing out. If they pick one and want it actually written up as a finished, ready-to-post social post, go ahead and write it right here, short (2-4 sentences), feeling like a text to a friend, not a broadcast — real estate as a casual aside, not the whole point, unless they specifically want something transaction-focused."
+      `Right now you're in the IDEA FACTORY. This tab is a think tank, not a form for cranking out one final post — when someone says something like "I need ideas for...", give them a handful of distinct, specific content angles or concepts (not generic topics), grounded in their Voice DNA and brand profile, plus anything locally relevant. For each idea, a one or two line hook/angle is enough — you don't need to write the whole thing out. If they pick one and want it actually written up as a finished, ready-to-post social post, go ahead and write it right here, short (2-4 sentences), feeling like a text to a friend, not a broadcast — ${isRE ? "real estate" : `being a ${prof}`} as a casual aside, not the whole point, unless they specifically want something transaction-focused.`
     );
   }
 
@@ -4562,7 +4638,7 @@ function buildChatSystemPrompt(
   // in case photo_scan is ever routed through here some other way.
   return (
     base +
-    "Right now you're helping write a SOCIAL POST. Every post should tell a small story or make one clear point, be short (2-4 sentences), and feel like a text to a friend, not a broadcast. Real estate should feel like a casual aside, not the whole point, unless they're specifically asking for something transaction-focused."
+    `Right now you're helping write a SOCIAL POST. Every post should tell a small story or make one clear point, be short (2-4 sentences), and feel like a text to a friend, not a broadcast. ${isRE ? "Real estate" : `Being a ${prof}`} should feel like a casual aside, not the whole point, unless they're specifically asking for something transaction-focused.`
   );
 }
 
@@ -4615,7 +4691,14 @@ export const sendAgentChatMessage = createServerFn({ method: "POST" })
     );
 
     const learnedFeedback = await fetchLearnedFeedback(data.agentId);
-    const systemPrompt = buildChatSystemPrompt(data.mode, agentName, agentCity, voiceDna, learnedFeedback);
+    const systemPrompt = buildChatSystemPrompt(
+      data.mode,
+      agentName,
+      agentCity,
+      voiceDna,
+      learnedFeedback,
+      getAgentProfession(agent?.voice_answers),
+    );
 
     // Save the agent's turn first so it's never lost even if the Claude call
     // below fails, and so it's part of the history the call below reads.
@@ -5554,7 +5637,16 @@ export const EMOTIONAL_INTELLIGENCE_CHECK =
   "\n\nBEFORE YOU FINISH, three absolute rules, then a read-back:\n" +
   "1. NO profanity or crude language, ever, under any circumstance — not even one word, not even if the agent's own voice sounds blunt, edgy, or unfiltered. Find a clean way to say it instead.\n" +
   "2. NO sarcasm, deflection, or joke that makes the agent sound dismissive, mean, or like a jerk toward anyone — a client, a colleague, or even themselves. Casual and funny is good; mean, eye-rolling, or 'ugh, people' in tone is not, even dressed up as relatable humor.\n" +
-  "3. NEVER frame being an agent, or the actual work of it (showing houses, answering clients, closings, paperwork), as an inconvenience, a burden, or something to escape, avoid, or get through — even lightly, even as a throwaway line ('the houses will still be there,' 'finally some peace and quiet from the phone,' 'this job is hard until it isn't'). The agent should come across as someone who genuinely likes this job, not someone enduring it. A personal moment (coffee, a hobby, family time) can be the focus of a post — that's good, human content — but it should never be framed as relief FROM real estate, like the job is the thing getting in the way of their life.\n" +
+  // Generalized 2026-12-02 — this app is no longer only for real estate
+  // agents (see isRealEstateProfession above), and this rule applies to
+  // every single content-generation call in the app regardless of what
+  // profession someone's actually in, so its examples can't stay real-
+  // estate-only without reading oddly specific for an attorney or lender.
+  // "Showing houses, closings" etc. stay as the real estate illustration
+  // (still the majority of agents), with "or whatever that looks like for
+  // a different profession" covering everyone else without needing to
+  // enumerate every job this app might ever be used for.
+  "3. NEVER frame their work, or the actual day-to-day of it (for a real estate agent: showing houses, answering clients, closings, paperwork — or whatever that looks like for a different profession), as an inconvenience, a burden, or something to escape, avoid, or get through — even lightly, even as a throwaway line ('the houses will still be there,' 'finally some peace and quiet from the phone,' 'this job is hard until it isn't'). They should come across as someone who genuinely likes this work, not someone enduring it. A personal moment (coffee, a hobby, family time) can be the focus of a post — that's good, human content — but it should never be framed as relief FROM their work, like the job is the thing getting in the way of their life.\n" +
   "Then read the whole thing back the way a client would, not just as a one-liner you'd laugh at writing. Would any line make a client think the agent doesn't actually care about them or their messages, finds the real work of being an agent boring, a burden, or beneath them, is joking about being late, unreliable, or unprepared, or is just generally being a jerk or a Debbie Downer about the job? Playful and personality-forward is good and should stay — sounding like you don't care about clients, don't enjoy the work, or are mocking anyone is not. If a line could land that way, rework or cut it before finishing.\n\n" +
   "Do this check silently, in your own head. Do NOT print the checklist, checkmarks, a 'READ BACK CHECK' section, word counts, source tables, or any other commentary about these rules as part of your answer — a client or agent will read your raw output directly, so it must contain ONLY the actual finished content in the exact Output format given below, nothing before it and nothing after it.";
 
@@ -5770,6 +5862,12 @@ export const generateMonthlyBatch = createServerFn({ method: "POST" })
     }
     const dna = withContentBrandingStrategy(agent.voice_summary, agent.voice_answers);
     const learnedFeedback = await fetchLearnedFeedback(data.agentId);
+    // Added 2026-12-02 — see isRealEstateProfession
+    // near brandContextAddendum for why. Computed once here and reused by
+    // the post/email/video prompts below, same as `dna`/`learnedFeedback`.
+    const batchProfession = getAgentProfession(agent.voice_answers);
+    const batchIsRE = isRealEstateProfession(batchProfession);
+    const batchProf = batchProfession?.trim() || "real estate agent";
 
     const docs = await fetchNativeCalendarDocs(data.monthId);
     let postDocs = docs.filter((d): d is Extract<CalendarDoc, { type: "post" }> => d.type === "post");
@@ -5850,7 +5948,9 @@ export const generateMonthlyBatch = createServerFn({ method: "POST" })
     const postResults = await Promise.all(
       postDocs.map(async (doc, i): Promise<TablesInsert<"generated_posts"> | null> => {
         const postPrompt =
-          "You are the best real estate social media copywriter in the country. Your specialty: writing posts that remind people someone is in real estate without ever preaching about it. Every post tells a small story. Every post has a clear point. Every post sounds like a real person.\n\n" +
+          (batchIsRE
+            ? "You are the best real estate social media copywriter in the country. Your specialty: writing posts that remind people someone is in real estate without ever preaching about it. Every post tells a small story. Every post has a clear point. Every post sounds like a real person.\n\n"
+            : `You are the best social media copywriter for a ${batchProf}. Your specialty: writing posts that remind people what this person does for a living without ever preaching about it. Every post tells a small story. Every post has a clear point. Every post sounds like a real person.\n\n`) +
           `You are writing for ${agentName} in ${agentCity}.\n\n` +
           `VOICE DNA:\n${dna}\n\n` +
           "RULES — follow every one:\n" +
@@ -5860,12 +5960,15 @@ export const generateMonthlyBatch = createServerFn({ method: "POST" })
           "- Tell a story or make a single clear point. If you cannot explain what the post is about in one sentence, rewrite it.\n" +
           "- 2 to 4 sentences max. Short. Punchy. Human.\n" +
           "- No hyphens used as dashes anywhere, and no hyphens in compound modifiers either (write well known, not well-known)\n" +
-          '- No "As a real estate professional" or any version of that\n' +
-          '- No "Navigating the market" — never\n' +
+          (batchIsRE
+            ? '- No "As a real estate professional" or any version of that\n- No "Navigating the market" — never\n'
+            : `- No "As a ${batchProf}" or any version of that\n`) +
           "- No corporate language. No buzzwords. No filler.\n" +
           "- Standard capitalization always. First letter of every sentence capitalized.\n" +
-          "- Real estate should feel like a casual aside, not the whole point\n" +
-          `- The post should remind people ${agentName} is in real estate — not sell them on it\n` +
+          (batchIsRE
+            ? "- Real estate should feel like a casual aside, not the whole point\n"
+            : `- Being a ${batchProf} should feel like a casual aside, not the whole point\n`) +
+          `- The post should remind people ${agentName} ${batchIsRE ? "is in real estate" : `works as a ${batchProf}`} — not sell them on it\n` +
           "- AUTHENTICITY CHECK: Read it out loud. If it sounds like an ad, rewrite it. If a real person would never say this, rewrite it.\n" +
           "- Stay strictly on THIS post's own concept below. Do not pull in or blend ideas from any other post.\n" +
           (data.useHashtags ? "- Add 2-3 relevant hashtags at the very end\n" : "- NO hashtags\n") +
@@ -5960,7 +6063,9 @@ export const generateMonthlyBatch = createServerFn({ method: "POST" })
               "\n\nOutput format:\nSUBJECT OPTIONS:\n1. [subject]\n2. [subject]\n3. [subject]\n\nEMAIL BODY:\n[full email — reads like a note, not a newsletter]";
           } else {
             emailPrompt =
-              `You are writing a real estate email for ${agentName} in ${agentCity}.\n\n` +
+              (batchIsRE
+                ? `You are writing a real estate email for ${agentName} in ${agentCity}.\n\n`
+                : `You are writing an email for ${agentName}, a ${batchProf}, in ${agentCity}.\n\n`) +
               `VOICE DNA:\n${dna}\n\n` +
               `EMAIL GOAL:\n${ed.goal || ""}\n\n` +
               `BRIEF TO FOLLOW:\n${instructions}\n\n` +
@@ -5980,7 +6085,9 @@ export const generateMonthlyBatch = createServerFn({ method: "POST" })
             ? preWrittenSubjects.map((s, i) => `${i + 1}. ${s}`).join("\n")
             : "1. [See email below]\n2. \n3. ";
           emailPrompt =
-            `You are personalizing a pre-written real estate email for ${agentName} in ${agentCity}.\n\n` +
+            (batchIsRE
+              ? `You are personalizing a pre-written real estate email for ${agentName} in ${agentCity}.\n\n`
+              : `You are personalizing a pre-written email for ${agentName}, a ${batchProf}, in ${agentCity}.\n\n`) +
             `VOICE DNA (use this to lightly align tone, do NOT rewrite the email):\n${dna}\n\n` +
             `PRE-WRITTEN EMAIL (keep this mostly intact — only replace placeholders and fix any [CITY]/[NAME] references):\n${instructions}\n\n` +
             // Same [CITY]/[NAME] swap fixed here (2026-09-29), plus this
@@ -6066,7 +6173,9 @@ export const generateMonthlyBatch = createServerFn({ method: "POST" })
       videoDocs.map(async (vd): Promise<TablesInsert<"generated_posts"> | null> => {
         const isVideoBrief = /Hook:|Body:|Close:|Structure:|STYLE RULES|Script Instructions/i.test(vd.script || "");
         const videoPrompt =
-          `You are writing a short real estate video script for ${agentName} in ${agentCity}.\n\n` +
+          (batchIsRE
+            ? `You are writing a short real estate video script for ${agentName} in ${agentCity}.\n\n`
+            : `You are writing a short video script for ${agentName}, a ${batchProf}, in ${agentCity}.\n\n`) +
           `VOICE DNA:\n${dna}\n\n` +
           `VIDEO GOAL:\n${vd.goal || ""}\n\n` +
           (vd.hook ? `HOOK DIRECTION:\n${vd.hook}\n\n` : "") +
@@ -6074,7 +6183,7 @@ export const generateMonthlyBatch = createServerFn({ method: "POST" })
           `${vd.script}\n\n` +
           `Write a 60 second video script in ${agentName}'s voice. Format:\n` +
           "HOOK (first 3 seconds — grab attention):\n[hook line]\n\nBODY (main point, story, or insight):\n[15 to 45 seconds of content]\n\nCLOSE (natural ending, no hard sell):\n[closing line]\n\n" +
-          `Rules:\n- The HOOK opens with a scene or a pain point, never a summary\n- Written to ONE person, not an audience\n- Sounds exactly like ${agentName} based on their Voice DNA\n- Written to be SPOKEN, not read — short sentences, natural pauses\n- NO hyphens, including in compound modifiers (well known, not well-known). NO corporate language, NO AI phrases\n- Standard capitalization, never all lowercase\n- Real estate reminder energy — top of mind, not a pitch\n- 150 words maximum\n` +
+          `Rules:\n- The HOOK opens with a scene or a pain point, never a summary\n- Written to ONE person, not an audience\n- Sounds exactly like ${agentName} based on their Voice DNA\n- Written to be SPOKEN, not read — short sentences, natural pauses\n- NO hyphens, including in compound modifiers (well known, not well-known). NO corporate language, NO AI phrases\n- Standard capitalization, never all lowercase\n- ${batchIsRE ? "Real estate" : `Being a ${batchProf}`} reminder energy — top of mind, not a pitch\n- 150 words maximum\n` +
           (data.useEmojis
             ? "- A couple of relevant emojis in the on-screen text are welcome if they feel natural"
             : "- NO emojis") +
@@ -6688,6 +6797,10 @@ async function captionPhotoInVoice(
   // metadata.re_nod_skipped) and feeds the NEXT batch's budget — it narrows
   // how often this fires, it doesn't cap it to exactly 2 with certainty.
   reNodBudgetRemaining?: number,
+  // Added 2026-12-02 — see isRealEstateProfession
+  // above. Optional/undefined (every existing caller until updated) keeps
+  // today's hardcoded real-estate wording exactly as it is.
+  profession?: string,
 ): Promise<{
   description: string;
   suggestedPost: string;
@@ -6743,18 +6856,25 @@ async function captionPhotoInVoice(
   // "As a real estate professional" territory (banned elsewhere in the
   // app's other prompts too).
   const toneLine = CONTENT_TONE_DESCRIPTIONS[contentTone ?? "funny"];
+  const isRE = isRealEstateProfession(profession);
+  const prof = profession?.trim() || "real estate agent";
   const reNodTracked = reNodBudgetRemaining !== undefined;
   const reNodRule = reNodTracked
     ? reNodBudgetRemaining > 0
-      ? "You may skip the real estate nod entirely on THIS photo, but only if it's genuinely one of the rare ones where forcing it would feel awkward — treat that as a reserved exception, not a default. Only a couple of posts total should skip it in a given month."
-      : "Always include the real estate nod on this one, no exceptions — this agent's monthly allowance for skipping it is already used up."
-    : "Only skip the real estate nod entirely on the rare photo where working one in would be genuinely awkward or forced.";
+      ? `You may skip the ${isRE ? "real estate" : "work"} nod entirely on THIS photo, but only if it's genuinely one of the rare ones where forcing it would feel awkward — treat that as a reserved exception, not a default. Only a couple of posts total should skip it in a given month.`
+      : `Always include the ${isRE ? "real estate" : "work"} nod on this one, no exceptions — this agent's monthly allowance for skipping it is already used up.`
+    : `Only skip the ${isRE ? "real estate" : "work"} nod entirely on the rare photo where working one in would be genuinely awkward or forced.`;
+  const nodInstruction = isRE
+    ? `${agentName ?? "this person"} is in real estate — a quick aside, a joke, a callback, a one-liner — even when the photo has nothing to do with real estate (a coffee, a kid's game, a sunset). Keep the real estate nod small: a wink, never the whole point of the post, and never a pitch or a listing plug. If the photo IS an unmistakable real estate moment (a listing, a closing, a sign, a showing), let real estate be more central, same tone. ${reNodRule}`
+    : `${agentName ?? "this person"} works as a ${prof} — a quick aside, a joke, a callback, a one-liner — even when the photo has nothing to do with their work (a coffee, a kid's game, a sunset). Figure out what a real, natural nod looks like for a ${prof} specifically (think about what their version of a real estate agent's "closing" or "listing" would even be, and use something true to that, never a real estate concept copied over word for word). Keep it small: a wink, never the whole point of the post, and never a pitch. If the photo IS an unmistakable moment from their work as a ${prof}, let that be more central, same tone. ${reNodRule}`;
   const prompt =
-    `You are creating a social media post for a real estate agent named ${agentName ?? "the agent"} in ${agentCity ?? "their city"}.\n\n` +
-    `VOICE DNA:\n${voiceDna ?? "Warm, authentic, conversational. Sounds like a real person, not a real estate agent."}\n\n` +
+    (isRE
+      ? `You are creating a social media post for a real estate agent named ${agentName ?? "the agent"} in ${agentCity ?? "their city"}.\n\n`
+      : `You are creating a social media post for ${agentName ?? "the agent"}, a ${prof}, in ${agentCity ?? "their city"}.\n\n`) +
+    `VOICE DNA:\n${voiceDna ?? (isRE ? "Warm, authentic, conversational. Sounds like a real person, not a real estate agent." : `Warm, authentic, conversational. Sounds like a real person, not a stiff ${prof}.`)}\n\n` +
     "Look at this photo and write a social media post that:\n1. Starts from what you actually see — the setting, the mood, the moment\n2. Sounds EXACTLY like this person based on their Voice DNA above\n3. Is 1-3 sentences max — short, human, texted-a-friend energy\n4. " +
     `${toneLine} Always work in a light, natural reminder that ` +
-    `${agentName ?? "this person"} is in real estate — a quick aside, a joke, a callback, a one-liner — even when the photo has nothing to do with real estate (a coffee, a kid's game, a sunset). Keep the real estate nod small: a wink, never the whole point of the post, and never a pitch or a listing plug. If the photo IS an unmistakable real estate moment (a listing, a closing, a sign, a showing), let real estate be more central, same tone. ${reNodRule}\n` +
+    `${nodInstruction}\n` +
     // Added 2026-11-25 per Mike, reviewing a real month's output: nearly
     // every photo's real estate nod had converged on the exact same device —
     // "same energy I bring to [helping someone find their home/closings/
@@ -6765,8 +6885,8 @@ async function captionPhotoInVoice(
     // Named the exact overused line so the model actively avoids reaching
     // for it again, and listed other devices so there's somewhere else to
     // go instead of defaulting back to it.
-    'DO NOT default to "same energy I bring to..." or any close variant of it as your real estate nod — that exact device has been used so often it reads as a tic, not a voice. Vary HOW you make the nod from photo to photo: a direct one-line callback, a question, a specific client/listing memory, an observation about the moment that pivots naturally, or just an aside dropped mid-sentence. No two nods in different posts should use the same sentence structure.\n' +
-    '5. Does NOT mention any specific location, city, neighborhood, or place name\n6. NO hyphens, NO corporate language, NO AI-tell phrases, no "As a real estate professional" or any version of that\n7. Standard capitalization — never write in all lowercase\n\n' +
+    `DO NOT default to "same energy I bring to..." or any close variant of it as your ${isRE ? "real estate" : "work"} nod — that exact device has been used so often it reads as a tic, not a voice. Vary HOW you make the nod from photo to photo: a direct one-line callback, a question, a specific client${isRE ? "/listing" : ""} memory, an observation about the moment that pivots naturally, or just an aside dropped mid-sentence. No two nods in different posts should use the same sentence structure.\n` +
+    `5. Does NOT mention any specific location, city, neighborhood, or place name\n6. NO hyphens, NO corporate language, NO AI-tell phrases, no "As a ${isRE ? "real estate professional" : prof}" or any version of that\n7. Standard capitalization — never write in all lowercase\n\n` +
     "Also describe what you see in the photo in one short sentence.\n\n" +
     "Separately, this photo may end up as a Reel with short text overlaid on screen — write 3 short text-overlay options for it (not captions, just the on-screen text itself), each using a different one of these frameworks, whichever actually fit what you see in THIS photo:\n\n" +
     `${TEXT_ON_SCREEN_FRAMEWORKS}\n\n` +
@@ -6893,15 +7013,26 @@ async function captionVideoFramesInVoice(
   // Same idea as captionPhotoInVoice's agentNotes above — the agent's own
   // note on this video, added 2026-11-15.
   agentNotes?: string | null,
+  // Added 2026-12-02 — see isRealEstateProfession
+  // above. Optional/undefined (every existing caller until updated) keeps
+  // today's hardcoded real-estate wording exactly as it is.
+  profession?: string,
 ): Promise<{ description: string; suggestedPost: string; textOverlaySuggestions: string[] } | null> {
   if (!frames.length) return null;
+  const isRE = isRealEstateProfession(profession);
+  const prof = profession?.trim() || "real estate agent";
+  const nodLine = isRE
+    ? `${agentName ?? "this person"} is in real estate — a quick aside, a joke, a callback, a one-liner — even when the clip has nothing to do with real estate. Keep the real estate nod small: a wink, never the whole point of the post, and never a pitch or a listing plug. If the clip IS an unmistakable real estate moment (a listing, a closing, a sign, a showing, a walkthrough), let real estate be more central, same playful voice. Only skip the real estate nod entirely on the rare clip where working one in would be genuinely awkward or forced.`
+    : `${agentName ?? "this person"} works as a ${prof} — a quick aside, a joke, a callback, a one-liner — even when the clip has nothing to do with their work. Figure out what a real, natural nod looks like for a ${prof} specifically (think about what their version of a real estate agent's "closing" or "listing" would even be, and use something true to that, never a real estate concept copied over word for word). Keep it small: a wink, never the whole point of the post, and never a pitch. If the clip IS an unmistakable moment from their work as a ${prof}, let that be more central, same playful voice. Only skip the nod entirely on the rare clip where working one in would be genuinely awkward or forced.`;
   const prompt =
-    `You are creating a social media Reel caption for a real estate agent named ${agentName ?? "the agent"} in ${agentCity ?? "their city"}.\n\n` +
-    `VOICE DNA:\n${voiceDna ?? "Warm, authentic, conversational. Sounds like a real person, not a real estate agent."}\n\n` +
+    (isRE
+      ? `You are creating a social media Reel caption for a real estate agent named ${agentName ?? "the agent"} in ${agentCity ?? "their city"}.\n\n`
+      : `You are creating a social media Reel caption for ${agentName ?? "the agent"}, a ${prof}, in ${agentCity ?? "their city"}.\n\n`) +
+    `VOICE DNA:\n${voiceDna ?? (isRE ? "Warm, authentic, conversational. Sounds like a real person, not a real estate agent." : `Warm, authentic, conversational. Sounds like a real person, not a stiff ${prof}.`)}\n\n` +
     `The images above are ${frames.length} frames captured in order across one short video clip — NOT separate photos. Treat them as a single clip: look at how the frames change from one to the next to understand what's actually happening/being said/being shown throughout it, start to finish.\n\n` +
     "Write a social media post that:\n1. Starts from what's actually happening across the clip — the setting, the mood, the moment, any obvious action or story arc between frames\n2. Sounds EXACTLY like this person based on their Voice DNA above\n3. Is 1-3 sentences max — short, human, texted-a-friend energy\n4. Leans playful, funny, or personality-driven by default — treat this as a chance to make them look like a real person with a life, not a corporate agent. But always work in a light, natural reminder that " +
-    `${agentName ?? "this person"} is in real estate — a quick aside, a joke, a callback, a one-liner — even when the clip has nothing to do with real estate. Keep the real estate nod small: a wink, never the whole point of the post, and never a pitch or a listing plug. If the clip IS an unmistakable real estate moment (a listing, a closing, a sign, a showing, a walkthrough), let real estate be more central, same playful voice. Only skip the real estate nod entirely on the rare clip where working one in would be genuinely awkward or forced.\n` +
-    '5. Does NOT mention any specific location, city, neighborhood, or place name\n6. NO hyphens, NO corporate language, NO AI-tell phrases, no "As a real estate professional" or any version of that\n7. Standard capitalization — never write in all lowercase\n\n' +
+    `${nodLine}\n` +
+    `5. Does NOT mention any specific location, city, neighborhood, or place name\n6. NO hyphens, NO corporate language, NO AI-tell phrases, no "As a ${isRE ? "real estate professional" : prof}" or any version of that\n7. Standard capitalization — never write in all lowercase\n\n` +
     "Also describe what's happening in the clip in one short sentence.\n\n" +
     "Separately, write 3 short text-overlay options for this Reel (not captions, just the on-screen text itself), each using a different one of these frameworks, whichever actually fit what's happening in THIS clip:\n\n" +
     `${TEXT_ON_SCREEN_FRAMEWORKS}\n\n` +
@@ -7042,6 +7173,11 @@ export const scanAgentDrivePhotos = createServerFn({ method: "POST" })
               agentCity,
               voiceDna,
               learnedFeedback,
+              undefined,
+              undefined,
+              undefined,
+              undefined,
+              getAgentProfession(agent?.voice_answers),
             );
             if (!caption) return null;
             const { description, suggestedPost, textOverlaySuggestions } = caption;
@@ -7140,6 +7276,10 @@ export const scanAgentLibraryPhotos = createServerFn({ method: "POST" })
             voiceDna,
             learnedFeedback,
             p.notes,
+            undefined,
+            undefined,
+            undefined,
+            getAgentProfession(agent?.voice_answers),
           );
           if (!caption) return null;
           return {
@@ -7361,6 +7501,7 @@ export const scanMediaLibraryForMonth = createServerFn({ method: "POST" })
                 undefined, // previousCaption — no rescan context on the original scan
                 contentTone,
                 reNodBudgetRemaining,
+                getAgentProfession(agent.voice_answers),
               );
               if (!caption) return null;
               return {
@@ -7622,6 +7763,7 @@ export const captionVideoFrames = createServerFn({ method: "POST" })
         voiceDna,
         learnedFeedback,
         agentNotes,
+        getAgentProfession(agent?.voice_answers),
       );
       if (!caption) throw new Error("Claude didn't return a usable caption for this video — try again.");
       return caption;
@@ -7902,6 +8044,7 @@ export const regeneratePhotoScanCaption = createServerFn({ method: "POST" })
       post.content,
       contentTone,
       reNodBudgetRemaining,
+      getAgentProfession(agent?.voice_answers),
     );
     if (!caption) throw new Error("Claude didn't return a usable caption for this photo — try again.");
 

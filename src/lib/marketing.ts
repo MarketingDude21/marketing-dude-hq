@@ -5733,9 +5733,43 @@ export const generateMonthlyBatch = createServerFn({ method: "POST" })
     const learnedFeedback = await fetchLearnedFeedback(data.agentId);
 
     const docs = await fetchNativeCalendarDocs(data.monthId);
-    const postDocs = docs.filter((d): d is Extract<CalendarDoc, { type: "post" }> => d.type === "post");
-    const emailDocs = docs.filter((d): d is Extract<CalendarDoc, { type: "email" }> => d.type === "email");
-    const videoDocs = docs.filter((d): d is Extract<CalendarDoc, { type: "video" }> => d.type === "video");
+    let postDocs = docs.filter((d): d is Extract<CalendarDoc, { type: "post" }> => d.type === "post");
+    let emailDocs = docs.filter((d): d is Extract<CalendarDoc, { type: "email" }> => d.type === "email");
+    let videoDocs = docs.filter((d): d is Extract<CalendarDoc, { type: "video" }> => d.type === "video");
+
+    // Added 2026-12-02 — this used to only ever run once, on an empty
+    // month, as half of the old "Generate content" button (see that
+    // button's removal in marketing.tsx). Folded into "Scan My Media
+    // Library" per Mike ("it should also include any content that is
+    // generated that month emails video scripts and reels"), it can now
+    // run repeatedly over the course of a month every time that button's
+    // clicked for more photos — without this check, every repeat click
+    // would regenerate (duplicate) the SAME emails/video scripts/posts
+    // from the SAME calendar docs all over again, since nothing here ever
+    // checked whether a given calendar doc already has a generated piece.
+    // Calendar docs have no stable id of their own (parsed fresh from the
+    // shared Content Calendar doc every time — see fetchNativeCalendarDocs
+    // above), so each doc's title, scoped to its content type, is the only
+    // identifying thing there is to match on. Reuses one query (this
+    // agent's generated posts for this month) rather than a second
+    // round trip, and only skips a doc once a calendar-sourced row with
+    // that exact type+title already exists — a brand new calendar item
+    // added partway through the month, or a title that's never been
+    // generated yet, still goes through normally.
+    const { data: existingCalendarRows, error: existingCalendarErr } = await supabaseAdmin
+      .from("generated_posts")
+      .select("content_type, title, metadata")
+      .eq("agent_id", data.agentId)
+      .eq("month", data.month);
+    if (existingCalendarErr) throw existingCalendarErr;
+    const alreadyGenerated = new Set(
+      (existingCalendarRows ?? [])
+        .filter((r) => (r.metadata as { source?: string } | null)?.source === "content_calendar")
+        .map((r) => `${r.content_type}:${r.title}`),
+    );
+    postDocs = postDocs.filter((d) => !alreadyGenerated.has(`post:${d.title}`));
+    emailDocs = emailDocs.filter((d) => !alreadyGenerated.has(`email:${d.title.replace("Email — ", "")}`));
+    videoDocs = videoDocs.filter((d) => !alreadyGenerated.has(`video:${d.title}`));
 
     const batchId = `${data.agentId}-${data.month}-${Date.now()}`;
     const rows: TablesInsert<"generated_posts">[] = [];
@@ -7173,10 +7207,12 @@ export const scanMediaLibraryForMonth = createServerFn({ method: "POST" })
       const contentTone = getAgentContentTone(agent.voice_answers);
 
       // Bumped 10 -> 12 2026-11-23 per Mike: "Mobile should scan up to 12
-      // photos at a time." Same default either way — mobile and desktop
-      // share this one component/server call, there's no separate path to
-      // give mobile a different number.
-      const targetCount = Math.max(1, Math.min(30, data.targetCount ?? 12));
+      // photos at a time." Brought back down to 10 2026-12-02, same Mike,
+      // as part of folding "Generate content" into this scan ("the system
+      // will scan 10 photo a month"). Same default either way — mobile and
+      // desktop share this one component/server call, there's no separate
+      // path to give mobile a different number.
+      const targetCount = Math.max(1, Math.min(30, data.targetCount ?? 10));
       // Pool bigger than the target so there's real material to sort into
       // all four slots, not just whatever happened to be oldest — capped so
       // one click never fires off more vision calls than it has to.

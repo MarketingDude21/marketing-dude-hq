@@ -24,6 +24,8 @@ import {
   updatePublicReviewReelPhotoInstructions,
   removePublicReviewReelPhoto,
   searchPublicReviewUnsplashPhotos,
+  getPublicReviewMonthlyPerformance,
+  parseMonthLabel,
   type PostRow,
   type MediaRow,
   type DriveFile,
@@ -113,6 +115,188 @@ function categorizePost(post: PostRow): ContentCategory {
   if (post.content_type === "email") return "email";
   if (post.content_type === "video") return "video";
   return post.metadata?.canva_link ? "canva" : "post";
+}
+
+// Added 2026-12-02 per Mike: "it would be cool to have a monthly content
+// calendar pop up so they can see visually whats being posted and
+// when...our content calendar would show the monthly touches each month as
+// they are scheduled." This is the view toggle next to "Approve All" below
+// (PublicReviewPage) — the existing grouped list stays exactly as it is,
+// this is an additional way to look at the SAME posts array, not a
+// replacement. Deliberately built entirely from `posts` (already fetched for
+// the list view) plus the one extra live performance call
+// (getPublicReviewMonthlyPerformance) — no second posts-listing endpoint
+// needed, per Mike's own pick to keep the scheduling side reading this app's
+// own stored data rather than calling Upload-Post live for that part too.
+const WEEKDAY_LABELS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+
+// One post's own little colored chip on a calendar day — color follows the
+// SAME status vocabulary this app already shows on the admin scheduling box
+// (upload_post_status: "scheduled"/"posted"/"failed"/"cancelled"), so a
+// client sees the identical colors/words an admin would, nothing new to
+// learn.
+const TOUCH_STATUS_STYLE: Record<string, { dot: string; label: string }> = {
+  posted: { dot: "bg-emerald-500", label: "Posted" },
+  scheduled: { dot: "bg-sky-500", label: "Scheduled" },
+  failed: { dot: "bg-destructive", label: "Failed" },
+  cancelled: { dot: "bg-muted-foreground/40", label: "Cancelled" },
+};
+
+type PerformanceData = {
+  available: boolean;
+  totalImpressions?: number | undefined;
+  perPlatform?: Record<string, number> | undefined;
+};
+
+function MonthlyCalendarView({
+  month,
+  posts,
+  performance,
+}: {
+  month: string;
+  posts: PostRow[];
+  performance: PerformanceData | null;
+}) {
+  const parsed = parseMonthLabel(month);
+
+  // Every post that actually has a real scheduled/posted date, bucketed by
+  // day-of-month (reading the UTC date straight off the stored ISO string —
+  // "basic" per the scope this was built to, not trying to re-derive each
+  // agent's own posting timezone here). Anything without a recognizable
+  // date — never scheduled yet, or an email/video script Upload-Post never
+  // touches — falls into `undated` below instead of being silently dropped.
+  const byDay = new Map<number, PostRow[]>();
+  const undated: PostRow[] = [];
+  for (const p of posts) {
+    const scheduledFor = p.metadata?.upload_post_scheduled_for;
+    if (parsed && scheduledFor && typeof scheduledFor === "string") {
+      const d = new Date(scheduledFor);
+      if (!Number.isNaN(d.getTime()) && d.getUTCFullYear() === parsed.year && d.getUTCMonth() === parsed.monthIndex) {
+        const day = d.getUTCDate();
+        if (!byDay.has(day)) byDay.set(day, []);
+        byDay.get(day)!.push(p);
+        continue;
+      }
+    }
+    undated.push(p);
+  }
+
+  if (!parsed) {
+    return (
+      <div className="mt-4 rounded-3xl border border-border bg-glass p-6 backdrop-blur-2xl">
+        <p className="text-sm text-muted-foreground">
+          This month's label isn't in a plain "Month Year" format, so a calendar grid can't be drawn for it — the list
+          view above still shows everything.
+        </p>
+      </div>
+    );
+  }
+
+  const { year, monthIndex } = parsed;
+  const daysInMonth = new Date(Date.UTC(year, monthIndex + 1, 0)).getUTCDate();
+  const firstWeekday = new Date(Date.UTC(year, monthIndex, 1)).getUTCDay();
+  const cells: (number | null)[] = [
+    ...Array(firstWeekday).fill(null),
+    ...Array.from({ length: daysInMonth }, (_, i) => i + 1),
+  ];
+  while (cells.length % 7 !== 0) cells.push(null);
+
+  const today = new Date();
+  const isCurrentMonth = today.getUTCFullYear() === year && today.getUTCMonth() === monthIndex;
+  const todayDate = today.getUTCDate();
+
+  return (
+    <div className="mt-4 rounded-3xl border border-border bg-glass p-4 backdrop-blur-2xl sm:p-6">
+      {performance?.available && (
+        <div className="mb-4 rounded-2xl border border-primary/20 bg-primary/5 p-3">
+          <p className="text-xs font-semibold uppercase tracking-wider text-primary">This month's performance</p>
+          <p className="mt-1 text-sm text-foreground">
+            {typeof performance.totalImpressions === "number" && (
+              <>
+                <span className="font-semibold">{performance.totalImpressions.toLocaleString()}</span> total impressions
+                so far
+              </>
+            )}
+          </p>
+          {performance.perPlatform && Object.keys(performance.perPlatform).length > 0 && (
+            <div className="mt-1.5 flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
+              {Object.entries(performance.perPlatform).map(([platform, value]) => (
+                <span key={platform}>
+                  <span className="capitalize">{platform}</span>: {value.toLocaleString()}
+                </span>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      <div className="grid grid-cols-7 gap-1.5 text-center text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+        {WEEKDAY_LABELS.map((w) => (
+          <div key={w}>{w}</div>
+        ))}
+      </div>
+      <div className="mt-1.5 grid grid-cols-7 gap-1.5">
+        {cells.map((day, idx) => (
+          <div
+            key={idx}
+            className={`min-h-[72px] rounded-xl border p-1.5 text-left ${
+              day === null
+                ? "border-transparent"
+                : isCurrentMonth && day === todayDate
+                  ? "border-primary bg-primary/10"
+                  : "border-border/60 bg-background/40"
+            }`}
+          >
+            {day !== null && (
+              <>
+                <p className="text-[11px] font-semibold text-muted-foreground">{day}</p>
+                <div className="mt-1 space-y-1">
+                  {(byDay.get(day) ?? []).map((p) => {
+                    const status = p.metadata?.upload_post_status ?? undefined;
+                    const style = (status && TOUCH_STATUS_STYLE[status]) || null;
+                    const cat = categorizePost(p);
+                    return (
+                      <div
+                        key={p.id}
+                        title={`${style?.label ?? "Scheduled"} — ${p.title || CATEGORY_META[cat].label}`}
+                        className="flex items-center gap-1 truncate rounded-md bg-background/70 px-1 py-0.5 text-[10px]"
+                      >
+                        <span aria-hidden="true">{CATEGORY_META[cat].icon}</span>
+                        <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${style?.dot ?? "bg-sky-500"}`} />
+                        <span className="truncate">{p.title || CATEGORY_META[cat].label}</span>
+                      </div>
+                    );
+                  })}
+                </div>
+              </>
+            )}
+          </div>
+        ))}
+      </div>
+
+      {undated.length > 0 && (
+        <div className="mt-4">
+          <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+            Still being put together this month ({undated.length})
+          </p>
+          <div className="mt-1.5 flex flex-wrap gap-1.5">
+            {undated.map((p) => {
+              const cat = categorizePost(p);
+              return (
+                <span
+                  key={p.id}
+                  className="inline-flex items-center gap-1 rounded-full border border-border bg-background/60 px-2 py-0.5 text-[11px]"
+                >
+                  <span aria-hidden="true">{CATEGORY_META[cat].icon}</span>
+                  {p.title || CATEGORY_META[cat].label}
+                </span>
+              );
+            })}
+          </div>
+        </div>
+      )}
+    </div>
+  );
 }
 
 // Same reliable cross-origin download pattern PostCard uses in
@@ -1945,6 +2129,13 @@ function PublicReviewPage() {
   // well at the very bottom."
   const [approvingAll, setApprovingAll] = useState(false);
   const [approveAllError, setApproveAllError] = useState<string | null>(null);
+  // "Monthly Calendar" view toggle, added 2026-12-02 per Mike's "it would be
+  // cool to have a monthly content calendar pop up so they can see visually
+  // whats being posted and when." Defaults to the list view that's always
+  // been here — this is an additional way to look at it, not a replacement,
+  // so nothing changes for anyone who never clicks the toggle.
+  const [viewMode, setViewMode] = useState<"list" | "calendar">("list");
+  const [performance, setPerformance] = useState<PerformanceData | null>(null);
 
   useEffect(() => {
     getPublicReviewAgent({ data: { token } })
@@ -1968,6 +2159,22 @@ function PublicReviewPage() {
     listPublicReviewPosts({ data: { token, month } })
       .then((p) => setPosts(p))
       .catch((e) => setLinkError(e instanceof Error ? e.message : String(e)));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [token, month]);
+
+  // Live performance pull for the Monthly Calendar view — added 2026-12-02,
+  // see getPublicReviewMonthlyPerformance in marketing.ts for why this is
+  // the one piece that can't just read this app's own stored data. Fetched
+  // alongside the posts above (not gated on viewMode) so switching to
+  // Calendar view doesn't show a loading flicker the first time it's
+  // opened; failing or "not available" just leaves performance null, which
+  // MonthlyCalendarView already treats as "don't show that strip."
+  useEffect(() => {
+    if (!month) return;
+    setPerformance(null);
+    getPublicReviewMonthlyPerformance({ data: { token, month } })
+      .then((r) => setPerformance(r))
+      .catch(() => setPerformance(null));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [token, month]);
 
@@ -2047,6 +2254,31 @@ function PublicReviewPage() {
               </div>
             )}
 
+            {/* Added 2026-12-02 — see MonthlyCalendarView above. Only shown
+                once there's a month to actually look at; defaults to List so
+                nothing about the page changes for anyone who doesn't click
+                it. */}
+            {month && (
+              <div className="mt-3 inline-flex rounded-full border border-border bg-glass p-0.5 text-xs font-semibold">
+                <button
+                  onClick={() => setViewMode("list")}
+                  className={`rounded-full px-3 py-1 transition-colors ${
+                    viewMode === "list" ? "bg-primary text-primary-foreground" : "text-muted-foreground"
+                  }`}
+                >
+                  List
+                </button>
+                <button
+                  onClick={() => setViewMode("calendar")}
+                  className={`rounded-full px-3 py-1 transition-colors ${
+                    viewMode === "calendar" ? "bg-primary text-primary-foreground" : "text-muted-foreground"
+                  }`}
+                >
+                  Monthly Calendar
+                </button>
+              </div>
+            )}
+
             {posts !== null && posts.length > 0 && (
               <div className="mt-4 flex flex-wrap items-center gap-3">
                 <Button onClick={approveAll} disabled={approvingAll || allApproved}>
@@ -2058,7 +2290,11 @@ function PublicReviewPage() {
 
             {confirmNote && <p className="mt-4 text-sm font-semibold text-primary">{confirmNote}</p>}
 
-            <div className="mt-4 space-y-6">
+            {viewMode === "calendar" && month && posts !== null && (
+              <MonthlyCalendarView month={month} posts={posts} performance={performance} />
+            )}
+
+            <div className={`mt-4 space-y-6 ${viewMode === "calendar" ? "hidden" : ""}`}>
               {months !== null && months.length === 0 && (
                 <div className="rounded-3xl border border-border bg-glass p-6 backdrop-blur-2xl">
                   <p className="text-sm text-muted-foreground">Nothing here to review yet.</p>

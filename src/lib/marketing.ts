@@ -6626,6 +6626,123 @@ export const refreshAgentPostScheduleStatus = createServerFn({ method: "GET" })
     return { status: liveStatus };
   });
 
+// Added 2026-12-02 for the client-facing "Monthly Calendar" view on the
+// public review page (review.$token.tsx) — see
+// getPublicReviewMonthlyPerformance below and the calendar component in that
+// file. A month here is a free-text label an admin typed into "+ Add month"
+// (addCalendarMonth, placeholder 'Month label, e.g. "June 2026"'), not a
+// strict YYYY-MM value, so building an actual day grid needs to parse that
+// label back into a real year/month — exported so BOTH the server function
+// below and the client calendar component parse it the exact same way
+// instead of risking 2 slightly different regexes drifting apart.
+// Deliberately permissive on the month name's case ("december" or
+// "December" both work) since nothing enforces how an admin types it in.
+export const MONTH_NAMES = [
+  "January",
+  "February",
+  "March",
+  "April",
+  "May",
+  "June",
+  "July",
+  "August",
+  "September",
+  "October",
+  "November",
+  "December",
+] as const;
+
+export function parseMonthLabel(monthLabel: string): { year: number; monthIndex: number } | null {
+  const match = monthLabel.trim().match(/^([A-Za-z]+)\s+(\d{4})$/);
+  if (!match) return null;
+  const monthIndex = MONTH_NAMES.findIndex((m) => m.toLowerCase() === match[1]!.toLowerCase());
+  const year = Number(match[2]);
+  if (monthIndex === -1 || !Number.isFinite(year)) return null;
+  return { year, monthIndex };
+}
+
+// Added 2026-12-02 per Mike: "it would be cool to have a monthly content
+// calendar pop up so they can see visually whats being posted and
+// when...our content calendar would show the monthly touches each month as
+// they are scheduled." Scoped with him directly first (AskUserQuestion):
+// this lives on the client-facing public review link (not an admin-only
+// view), the schedule side of the calendar reads this app's OWN stored data
+// (every post's metadata.upload_post_scheduled_for/status, set the moment
+// it's scheduled — see scheduleAgentPostToSocial above) rather than calling
+// Upload-Post live for that part, and — his explicit pick — this round ALSO
+// pulls in basic real performance numbers (views/likes/impressions) now that
+// researching Upload-Post's API turned up that it tracks that too. Unlike
+// the scheduling status, there's no local equivalent for performance at
+// all — this app has never stored a single engagement number anywhere — so
+// this ONE piece genuinely has to call Upload-Post's live Analytics API
+// (their own `total-impressions` endpoint, confirmed against their published
+// docs at docs.upload-post.com/api/get-analytics), scoped to this exact
+// month's date range. Deliberately public (no requireSupabaseAuth) and keyed
+// by the review token, same pattern as every other function in this file an
+// agent's own public link can call — but it NEVER throws back to the client:
+// no UPLOAD_POST_API_KEY secret, an unparseable month label, a non-200 from
+// Upload-Post, or a response shape this hasn't seen before all just return
+// `{available:false}` so the calendar quietly skips the performance strip
+// instead of breaking the whole page over a reporting extra. Read
+// defensively for the same reason `refreshAgentPostScheduleStatus` above
+// reads its own response defensively — Upload-Post's own published docs for
+// this specific endpoint were thinner than their scheduling docs, so exact
+// field names are treated as "likely," not "guaranteed," until a real
+// connected account with real post history proves them out live.
+export const getPublicReviewMonthlyPerformance = createServerFn({ method: "GET" })
+  .inputValidator((data: { token: string; month: string }) => data)
+  .handler(
+    async ({
+      data,
+    }): Promise<{
+      available: boolean;
+      totalImpressions?: number | undefined;
+      perPlatform?: Record<string, number> | undefined;
+    }> => {
+      const { agentId } = await resolveAgentIdFromReviewToken(data.token);
+      const apiKey = process.env["UPLOAD_POST_API_KEY"];
+      if (!apiKey) return { available: false };
+      const parsed = parseMonthLabel(data.month);
+      if (!parsed) return { available: false };
+      const { year, monthIndex } = parsed;
+      const startDate = new Date(Date.UTC(year, monthIndex, 1)).toISOString().slice(0, 10);
+      const endDate = new Date(Date.UTC(year, monthIndex + 1, 0)).toISOString().slice(0, 10);
+      const username = uploadPostUsernameForAgent(agentId);
+      try {
+        const res = await fetch(
+          `${UPLOAD_POST_API_BASE}/uploadposts/total-impressions/${encodeURIComponent(username)}` +
+            `?start_date=${startDate}&end_date=${endDate}`,
+          { headers: { Authorization: `Apikey ${apiKey}` } },
+        );
+        if (!res.ok) return { available: false };
+        const json = (await res.json().catch(() => null)) as {
+          total_impressions?: number;
+          per_platform?: Record<string, number | { impressions?: number; views?: number } | undefined>;
+        } | null;
+        if (!json) return { available: false };
+        const totalImpressions = typeof json.total_impressions === "number" ? json.total_impressions : undefined;
+        let perPlatform: Record<string, number> | undefined;
+        if (json.per_platform && typeof json.per_platform === "object") {
+          perPlatform = {};
+          for (const [platform, v] of Object.entries(json.per_platform)) {
+            if (typeof v === "number") perPlatform[platform] = v;
+            else if (v && typeof v === "object") {
+              const n = v.impressions ?? v.views;
+              if (typeof n === "number") perPlatform[platform] = n;
+            }
+          }
+          if (!Object.keys(perPlatform).length) perPlatform = undefined;
+        }
+        // Nothing usable came back at all — treat exactly like "not
+        // available" rather than showing an empty/zeroed performance strip.
+        if (totalImpressions === undefined && !perPlatform) return { available: false };
+        return { available: true, totalImpressions, perPlatform };
+      } catch {
+        return { available: false };
+      }
+    },
+  );
+
 // Archives a month's generated content for one agent — added 2026-09-20 per
 // Mike: "I'm trying to test and retest, but I can't retest without the
 // ability to archive the monthly content." deleteMonthContent above already

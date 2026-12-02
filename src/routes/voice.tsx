@@ -21,6 +21,7 @@ import {
   saveAgentBusinessInfo,
   saveContentBrandingStrategy,
   saveAgentWritingSamples,
+  saveAgentProfession,
   saveAgentSocialHandles,
   saveAgentContentTone,
   generateBrandBios,
@@ -471,6 +472,9 @@ function VoiceWorkspace({
   const [writingSamples, setWritingSamples] = useState("");
   const [writingSamplesSaving, setWritingSamplesSaving] = useState(false);
   const [writingSamplesStatus, setWritingSamplesStatus] = useState<string | null>(null);
+  const [profession, setProfession] = useState("");
+  const [professionSaving, setProfessionSaving] = useState(false);
+  const [professionStatus, setProfessionStatus] = useState<string | null>(null);
 
   // Social Media Handles (2026-11-13) — per Mike: "we should also plug in
   // their social media handles." Same live-independent-of-interview-stage
@@ -625,6 +629,7 @@ function VoiceWorkspace({
           );
           setContentStrategy(stored?.contentBrandingStrategy ?? "");
           setWritingSamples(stored?.writingSamples ?? "");
+          setProfession(stored?.profession ?? "");
           setContentTone(stored?.contentTone ?? "funny");
           setSocialHandles(stored?.socialHandles ?? EMPTY_SOCIAL_HANDLES);
           setWebsiteScan(stored?.websiteScan ?? null);
@@ -778,6 +783,32 @@ function VoiceWorkspace({
       setContentStrategyStatus(e instanceof Error ? e.message : "Could not save.");
     } finally {
       setContentStrategySaving(false);
+    }
+  }
+
+  // Shared by the quick-pick buttons (Realtor/Attorney/Lender & Mortgage
+  // Broker — call this directly with their label, same optimistic-update-
+  // then-revert-on-failure pattern as handleSetContentTone above) and the
+  // free-text "Other" box's own Save button (calls this with whatever's
+  // currently typed in `profession`). One shared save path either way —
+  // see the profession field comment on VoiceDnaAnswers in voice-dna.ts for
+  // why this exists.
+  async function handleSetProfession(value: string) {
+    const previous = profession;
+    setProfession(value);
+    setProfessionSaving(true);
+    setProfessionStatus(null);
+    try {
+      const result = await saveAgentProfession({ data: { agentId, profession: value } });
+      if (!result.ok) {
+        setProfession(previous);
+        setProfessionStatus(`Could not save: ${result.error}`);
+      }
+    } catch (e) {
+      setProfession(previous);
+      setProfessionStatus(e instanceof Error ? e.message : "Could not save.");
+    } finally {
+      setProfessionSaving(false);
     }
   }
 
@@ -2235,6 +2266,66 @@ function VoiceWorkspace({
                   </div>
                 )}
               </div>
+            </div>
+
+            {/* Profession (2026-12-02) — per Mike: "we have some attorneys
+            that this can work for, we also have lenders... how do we
+            toggle it so it speaks like an attorney, a lender/mortgage
+            broker, a realtor." Quick-pick pills for the professions Mike
+            named, same persist-on-click pattern as Content Tone above
+            (handleSetContentTone), plus a free-text "Other" box for
+            anything else — per Mike's own framing of the fix: "Claude can
+            ask what a [profession] would use to market their business
+            behind the scenes," so this never needs a hand-written entry
+            per profession, just the name of one. Leaving this unset, or
+            picking Realtor, keeps every single prompt in this app exactly
+            as it's always been — see isRealEstateProfession in
+            marketing.ts. */}
+            <div className="mb-5 rounded-3xl border border-border bg-glass p-6 backdrop-blur-2xl">
+              <h2 className="font-display text-lg font-semibold">Profession</h2>
+              <p className="mt-1 text-sm text-muted-foreground">
+                This app was built for real estate agents, so that's the default. If this agent is actually an attorney,
+                a lender, or something else entirely, set it here — every caption, post, email, and video script will
+                talk about their work instead of assuming real estate.
+              </p>
+              <div className="mt-4 flex flex-wrap items-center gap-2">
+                <div className="flex flex-wrap gap-1 rounded-full border border-border bg-glass p-1 backdrop-blur-xl w-fit">
+                  {["Realtor", "Attorney", "Lender / Mortgage Broker"].map((p) => (
+                    <button
+                      key={p}
+                      onClick={() => handleSetProfession(p === "Realtor" ? "" : p)}
+                      className={`rounded-full px-4 py-1.5 text-sm font-medium transition-colors ${
+                        (p === "Realtor" && !profession) || profession === p
+                          ? "bg-secondary text-foreground"
+                          : "text-muted-foreground hover:text-foreground"
+                      }`}
+                    >
+                      {p}
+                    </button>
+                  ))}
+                </div>
+                {professionSaving && <span className="text-xs text-muted-foreground">Saving…</span>}
+              </div>
+              <div className="mt-3">
+                <span className="text-xs font-medium text-muted-foreground">Other — type any profession</span>
+                <div className="mt-1.5 flex items-center gap-2">
+                  <input
+                    type="text"
+                    value={profession}
+                    onChange={(e) => setProfession(e.target.value)}
+                    placeholder="e.g. Chiropractor, Insurance Agent, Financial Advisor…"
+                    className="w-full max-w-sm rounded-xl border border-border bg-background/60 px-3 py-2 text-sm outline-none ring-ring transition focus:ring-2"
+                  />
+                  <button
+                    onClick={() => handleSetProfession(profession)}
+                    disabled={professionSaving}
+                    className="rounded-xl bg-primary px-4 py-2 text-xs font-semibold text-primary-foreground shadow-lg shadow-primary/30 transition-transform hover:-translate-y-0.5 disabled:opacity-60"
+                  >
+                    Save
+                  </button>
+                </div>
+              </div>
+              {professionStatus && <p className="mt-2 text-xs text-muted-foreground">{professionStatus}</p>}
             </div>
 
             {/* Writing Samples (2026-12-02) — per Mike, reviewing Dino

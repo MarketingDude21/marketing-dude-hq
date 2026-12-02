@@ -4531,14 +4531,22 @@ function ScheduleToSocialBox({ agentId, post, onChanged }: { agentId: string; po
     }
   }
 
-  // Already scheduled or posted — show status instead of the schedule form.
-  if (existingStatus === "scheduled" || existingStatus === "posted") {
+  // Already scheduled, posted, or confirmed failed by Upload-Post — show
+  // status instead of the schedule form. Gated on `!open` so the "Try again"
+  // button on a failed post (below) can still get back to the open form —
+  // without that, this branch would just return the status box again every
+  // render no matter what setOpen(true) did.
+  if (!open && (existingStatus === "scheduled" || existingStatus === "posted" || existingStatus === "failed")) {
     return (
       <div className="mt-3 rounded-2xl border border-border bg-background/40 p-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-              {existingStatus === "posted" ? "Posted" : "Scheduled"} to{" "}
+            <p
+              className={`text-xs font-semibold uppercase tracking-wider ${
+                existingStatus === "failed" ? "text-destructive" : "text-muted-foreground"
+              }`}
+            >
+              {existingStatus === "posted" ? "Posted" : existingStatus === "failed" ? "Failed to post" : "Scheduled"} to{" "}
               {(meta?.upload_post_platforms ?? []).join(" & ") || "social"}
             </p>
             {meta?.upload_post_scheduled_for && (
@@ -4557,6 +4565,11 @@ function ScheduleToSocialBox({ agentId, post, onChanged }: { agentId: string; po
             {existingStatus === "scheduled" && (
               <Button variant="danger" onClick={cancelSchedule} disabled={busy}>
                 {busy ? "Cancelling…" : "Cancel"}
+              </Button>
+            )}
+            {existingStatus === "failed" && (
+              <Button variant="secondary" onClick={() => setOpen(true)} disabled={busy}>
+                Try again
               </Button>
             )}
           </div>
@@ -5951,7 +5964,25 @@ function TextOverlayEditor({
             )}
           </div>
           <div className="mt-1.5 flex flex-wrap gap-1.5">
-            {["Upbeat & modern", "Warm & inspiring", "Fun & playful", "Calm & elegant"].map((preset) => (
+            {/* WIDENED 2026-12-02 per Mike: "Are there more options for music
+                too?" — went from 4 presets to a broader spread of moods;
+                the free-text box above still takes anything typed in, these
+                are just one-tap starting points covering more of the range
+                a Reel might actually call for. */}
+            {[
+              "Upbeat & modern",
+              "Warm & inspiring",
+              "Fun & playful",
+              "Calm & elegant",
+              "Chill & lo-fi",
+              "Epic & cinematic",
+              "Cozy & acoustic",
+              "High energy & hype",
+              "Moody & dramatic",
+              "Nostalgic & sentimental",
+              "Corporate & clean",
+              "Holiday & festive",
+            ].map((preset) => (
               <button
                 key={preset}
                 onClick={() => setMusicPrompt(preset)}

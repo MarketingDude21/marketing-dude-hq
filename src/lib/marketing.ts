@@ -4095,7 +4095,10 @@ export const setAgentDriveFolder = createServerFn({ method: "POST" })
 // hardcoding one. Nothing changes for an agent with no profession set, or
 // who's explicitly a realtor/real estate agent — they keep the exact
 // hardcoded real-estate wording this app has always used, word for word.
-function isRealEstateProfession(profession: string | undefined): boolean {
+// Exported (2026-12-02) so voice-dna.ts's Bio Writer and Branding Graphics
+// prompt-builders can generalize the same way every content-generation
+// prompt in THIS file already does — see build-status.md's fortieth round.
+export function isRealEstateProfession(profession: string | undefined): boolean {
   const p = (profession ?? "").trim().toLowerCase();
   return p === "" || p === "realtor" || p === "real estate agent" || p === "real estate" || p === "agent";
 }
@@ -4103,7 +4106,7 @@ function isRealEstateProfession(profession: string | undefined): boolean {
 // Reads the agent's saved profession out of voice_answers — same flexible
 // jsonb-bag pattern every other optional per-agent field in this file
 // already uses (contentTone, writingSamples, etc.), no migration needed.
-function getAgentProfession(voiceAnswers: unknown): string | undefined {
+export function getAgentProfession(voiceAnswers: unknown): string | undefined {
   if (voiceAnswers && typeof voiceAnswers === "object") {
     const p = (voiceAnswers as { profession?: unknown }).profession;
     if (typeof p === "string" && p.trim()) return p.trim();
@@ -5721,7 +5724,20 @@ export async function callClaude(
     // web_search_tool_result) have no `.text`, so they fall out of this join
     // on their own — no special-casing needed to skip them.
     textParts.push(content.map((b) => b.text ?? "").join(""));
-    if (json.stop_reason !== "pause_turn") break;
+    // WIDENED 2026-12-02 per Mike's screenshot of a video script cut off
+    // mid-sentence ("Sellers still listed right now usually have a") with no
+    // CLOSE section at all. This only ever resumed on "pause_turn" — but a
+    // video script prompt always runs with webSearch on (see the video loop
+    // below), and the search round-trip itself eats into the same maxTokens
+    // budget as the actual script text, so the model can run out of its
+    // output budget (stop_reason "max_tokens") partway through writing,
+    // which isn't a pause at all — just a plain cutoff this loop never
+    // noticed or resumed from, same root shape as the pause_turn email bug
+    // from round 37, different trigger. Resuming works the exact same way
+    // for both: Anthropic's API continues an assistant turn fed back as the
+    // last message regardless of why it stopped, so this now retries on
+    // either stop_reason, still capped at 3 total requests.
+    if (json.stop_reason !== "pause_turn" && json.stop_reason !== "max_tokens") break;
     messages.push({ role: "assistant", content });
   }
   return textParts.join("").trim();
@@ -6539,6 +6555,40 @@ export const cancelAgentPostSchedule = createServerFn({ method: "POST" })
 // names, so this reads defensively (a couple of likely field names) and
 // simply leaves the locally-stored status alone if nothing recognizable
 // comes back, rather than overwriting a known status with "unknown".
+// Upload-Post's own /status endpoint speaks a totally different vocabulary
+// than ours (docs.upload-post.com/api/upload-status, confirmed 2026-12-02):
+// "pending", "queued", "processing", "in_progress", "completed", "failed",
+// "not_found". It never returns "scheduled" or "posted" — those are our own
+// words. refreshAgentPostScheduleStatus used to write whatever string came
+// back straight into our upload_post_status, so clicking "Refresh status" on
+// a genuinely-scheduled post (still "pending"/"queued"/"processing" on their
+// end, since the scheduled time hasn't come yet) overwrote our known-good
+// "scheduled" with a word our UI's `existingStatus === "scheduled" ||
+// existingStatus === "posted"` check didn't recognize — so the box fell back
+// to showing the open "Schedule to Facebook / Instagram" form again, as if
+// nothing had ever been scheduled. This is exactly Mike's report (2026-12-02):
+// "I schedule a post and it looks like it went but once I click the refresh
+// it reset and looks like I didn't schedule it prior." This translates their
+// vocabulary into ours; anything we don't recognize (including "not_found")
+// returns null, telling the caller to leave the stored status alone rather
+// than clobber a known state with noise.
+function mapUploadPostLiveStatus(liveStatus: string): "scheduled" | "posted" | "failed" | null {
+  switch (liveStatus) {
+    case "completed":
+      return "posted";
+    case "failed":
+      return "failed";
+    case "pending":
+    case "queued":
+    case "processing":
+    case "in_progress":
+      // Still working on their end / hasn't fired yet — still "scheduled" on ours.
+      return "scheduled";
+    default:
+      return null;
+  }
+}
+
 export const refreshAgentPostScheduleStatus = createServerFn({ method: "GET" })
   .middleware([requireSupabaseAuth])
   .inputValidator((data: { agentId: string; postId: string }) => data)
@@ -6565,7 +6615,8 @@ export const refreshAgentPostScheduleStatus = createServerFn({ method: "GET" })
     );
     if (!res.ok) return { status: meta.upload_post_status ?? null };
     const json = (await res.json().catch(() => null)) as { status?: string; job_status?: string } | null;
-    const liveStatus = json?.status ?? json?.job_status ?? null;
+    const rawLiveStatus = json?.status ?? json?.job_status ?? null;
+    const liveStatus = rawLiveStatus ? mapUploadPostLiveStatus(rawLiveStatus) : null;
     if (!liveStatus || liveStatus === meta.upload_post_status) return { status: meta.upload_post_status ?? null };
 
     await supabaseAdmin
@@ -7043,39 +7094,58 @@ async function captionVideoFramesInVoice(
       : "") +
     "\n\nOutput format:\nDESCRIPTION: [one sentence of what's happening in the clip]\nPOST: [the social media caption]\nTEXT OVERLAYS:\n1. [short overlay line]\n2. [short overlay line]\n3. [short overlay line]";
 
-  const res = await fetch("https://api.anthropic.com/v1/messages", {
-    method: "POST",
-    headers: { "Content-Type": "application/json", "x-api-key": anthropicKey, "anthropic-version": "2023-06-01" },
-    body: JSON.stringify({
-      model: "claude-sonnet-5-5",
-      max_tokens: 450,
-      messages: [
-        {
-          role: "user",
-          content: [
-            ...frames.map((b64) => ({
-              type: "image" as const,
-              source: { type: "base64" as const, media_type: "image/jpeg" as const, data: b64 },
-            })),
-            { type: "text", text: prompt },
-          ],
-        },
-      ],
-    }),
-  });
-  const claudeData = (await res.json()) as { content?: { text?: string }[]; error?: { message?: string } };
-  if (!res.ok) throw new Error(claudeData.error?.message ?? "Claude API error");
-  const raw = (claudeData.content ?? [])
-    .map((b) => b.text ?? "")
-    .join("")
-    .trim();
-  const parsed = parseVoiceCaptionResponse(raw);
-  // Same empty-caption guard as captionPhotoInVoice just above, and for the
-  // identical reason — every caller here already checks `if (!caption)`,
-  // but parseVoiceCaptionResponse's safe fallbacks mean that check alone
-  // never actually catches a blank POST: section.
-  if (!parsed.suggestedPost.trim()) return null;
-  return parsed;
+  // RETRY ADDED 2026-12-02 per Mike: "tried scanning a video but it didn't
+  // work" — live-reproduced on his own account (one specific clip, twice in
+  // a row). Captured the actual server response both times: Claude came
+  // back with NO text content at all (not a truncation, not a parse miss —
+  // genuinely empty), which is consistent with a borderline safety pass on
+  // that particular clip rather than a hard content violation (a real
+  // violation would refuse the same way every time; this is the kind of
+  // call that can land differently request to request). So this now gives
+  // it a second, completely independent attempt before giving up — same
+  // frames, same prompt, fresh request, no memory of the first try. If the
+  // first attempt was a one-off borderline call, the second one has a real
+  // shot at coming back clean; if it's not, the user still sees the exact
+  // same "try again" error as before, just one request later.
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const res = await fetch("https://api.anthropic.com/v1/messages", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-api-key": anthropicKey, "anthropic-version": "2023-06-01" },
+      body: JSON.stringify({
+        model: "claude-sonnet-5-5",
+        max_tokens: 450,
+        messages: [
+          {
+            role: "user",
+            content: [
+              ...frames.map((b64) => ({
+                type: "image" as const,
+                source: { type: "base64" as const, media_type: "image/jpeg" as const, data: b64 },
+              })),
+              { type: "text", text: prompt },
+            ],
+          },
+        ],
+      }),
+    });
+    const claudeData = (await res.json()) as { content?: { text?: string }[]; error?: { message?: string } };
+    if (!res.ok) throw new Error(claudeData.error?.message ?? "Claude API error");
+    const raw = (claudeData.content ?? [])
+      .map((b) => b.text ?? "")
+      .join("")
+      .trim();
+    if (!raw) continue; // genuinely empty response — worth the one retry above
+    const parsed = parseVoiceCaptionResponse(raw);
+    // Same empty-caption guard as captionPhotoInVoice just above, and for the
+    // identical reason — every caller here already checks `if (!caption)`,
+    // but parseVoiceCaptionResponse's safe fallbacks mean that check alone
+    // never actually catches a blank POST: section.
+    if (parsed.suggestedPost.trim()) return parsed;
+  }
+  // Both attempts came back unusable (empty response, or a POST: section
+  // with nothing in it) — same "give up" result as before this retry was
+  // added; the caller's existing `if (!caption)` guard still catches this.
+  return null;
 }
 
 export const scanAgentDrivePhotos = createServerFn({ method: "POST" })
@@ -8482,6 +8552,22 @@ export const submitReelRender = createServerFn({ method: "POST" })
     let cursor = 0;
     let totalTexts = 0;
 
+    // Hoisted above the clip loop (was computed further down, after
+    // backgroundClips was already built) — FIXED 2026-12-02 per Mike:
+    // "music is not playing over... we're going to need to drown out the
+    // sound on the video raw audio and then we can add music over it."
+    // Root cause: a video clip's own background asset never set a `volume`,
+    // so it rendered at Shotstack's default (full, same as the original
+    // file) on its own track, and Shotstack mixes every audio-bearing track
+    // together rather than one replacing another — so the music track
+    // (added 2026-12-01, capped at volume 0.5) was always playing underneath
+    // the clip's full-volume original audio, not over it. When a music
+    // track is actually requested, every video clip's own audio is now
+    // muted at the source so the generated music is the only thing left to
+    // hear; with no music requested, a video clip's original audio is left
+    // exactly as it rendered before this fix.
+    const musicPrompt = data.musicPrompt?.trim();
+
     for (const clip of data.clips) {
       if (clip.texts.length > MAX_VIDEO_TEXT_SEGMENTS) {
         throw new Error(`Up to ${MAX_VIDEO_TEXT_SEGMENTS} text blocks per clip, for now.`);
@@ -8492,7 +8578,12 @@ export const submitReelRender = createServerFn({ method: "POST" })
         const length = clip.trimEndSec - clip.trimStartSec;
         if (length <= 0) throw new Error("A video clip's trim doesn't leave anything to render.");
         backgroundClips.push({
-          asset: { type: "video", src: clip.url, trim: Math.round(clip.trimStartSec * 100) / 100 },
+          asset: {
+            type: "video",
+            src: clip.url,
+            trim: Math.round(clip.trimStartSec * 100) / 100,
+            ...(musicPrompt ? { volume: 0 } : {}),
+          },
           start: Math.round(cursor * 100) / 100,
           length: Math.round(length * 100) / 100,
           // Clips can mix different native sizes (a photo plus a phone
@@ -8567,7 +8658,8 @@ export const submitReelRender = createServerFn({ method: "POST" })
     // text/background tracks' layering — audio has no "on top of" the way
     // video/html layers do. "length: end" keeps it covering the whole Reel
     // regardless of how many clips are in it, no duration math needed here.
-    const musicPrompt = data.musicPrompt?.trim();
+    // (musicPrompt itself is computed above, before the clip loop, so the
+    // video clips' own volume can be muted when it's set — see there.)
     const musicTracks = musicPrompt
       ? [
           {

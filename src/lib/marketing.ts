@@ -8645,6 +8645,13 @@ export const submitReelRender = createServerFn({ method: "POST" })
       // so there's nothing to host or license ourselves.
       musicPrompt?: string | undefined;
       musicVolume?: number | undefined;
+      // Added 2026-12-02 per Mike: "Need ability to drown out main video...
+      // do the same thing but for the original audio. We may want to keep
+      // it we may want to make it mute, but we have the option." Replaces
+      // the previous round's automatic hard-mute-when-music-is-on behavior
+      // (see the musicPrompt comment below) with a plain manual level the
+      // user sets themselves — defaults to 1 (full, unchanged) when absent.
+      videoAudioVolume?: number | undefined;
     }) => data,
   )
   .handler(async ({ data, context }): Promise<{ renderId: string }> => {
@@ -8678,12 +8685,17 @@ export const submitReelRender = createServerFn({ method: "POST" })
     // file) on its own track, and Shotstack mixes every audio-bearing track
     // together rather than one replacing another — so the music track
     // (added 2026-12-01, capped at volume 0.5) was always playing underneath
-    // the clip's full-volume original audio, not over it. When a music
-    // track is actually requested, every video clip's own audio is now
-    // muted at the source so the generated music is the only thing left to
-    // hear; with no music requested, a video clip's original audio is left
-    // exactly as it rendered before this fix.
+    // the clip's full-volume original audio, not over it.
+    //
+    // UPDATED again the same day per Mike: "We may want to keep it we may
+    // want to make it mute, but we have the option" — the auto-mute this
+    // comment used to describe (silencing original audio the instant music
+    // was turned on, with no way to dial it) has been replaced with a
+    // manual level the user sets directly in the editor. Defaults to 1
+    // (full, i.e. unchanged from how every Reel's original audio has always
+    // rendered) when not supplied.
     const musicPrompt = data.musicPrompt?.trim();
+    const videoAudioVolume = Math.min(1, Math.max(0, data.videoAudioVolume ?? 1));
 
     for (const clip of data.clips) {
       if (clip.texts.length > MAX_VIDEO_TEXT_SEGMENTS) {
@@ -8699,7 +8711,7 @@ export const submitReelRender = createServerFn({ method: "POST" })
             type: "video",
             src: clip.url,
             trim: Math.round(clip.trimStartSec * 100) / 100,
-            ...(musicPrompt ? { volume: 0 } : {}),
+            volume: videoAudioVolume,
           },
           start: Math.round(cursor * 100) / 100,
           length: Math.round(length * 100) / 100,

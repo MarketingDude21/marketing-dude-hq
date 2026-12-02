@@ -5151,6 +5151,18 @@ function TextOverlayEditor({
   // host or license ourselves — every track is original to that one Reel.
   const [musicPrompt, setMusicPrompt] = useState("");
   const [musicVolume, setMusicVolume] = useState(0.5);
+  // ---- Original video audio volume — added 2026-12-02 per Mike: "Need
+  // ability to drown out main video. So there is volume for music slide
+  // above the video. do the same thing but for the original audio. We may
+  // want to keep it we may want to make it mute, but we have the option."
+  // Replaces the previous round's automatic behavior (every video clip's
+  // own audio got hard-muted the instant music was turned on, with no way
+  // to dial it instead) with a plain manual slider, same pattern as the
+  // music volume slider right below it. Defaults to 1 (full) — the same
+  // volume every Reel's original audio has always played at, music or not —
+  // so nothing changes on its own; turning music on no longer silently
+  // mutes anything, it's now a choice made right here.
+  const [videoAudioVolume, setVideoAudioVolume] = useState(1);
 
   // ---- The clip sequence --------------------------------------------------
   // Seeded with whatever the pencil icon was clicked on; "+ Add clip" below
@@ -5720,6 +5732,7 @@ function TextOverlayEditor({
           outputHeightPx: firstVideoClip?.sourceHeightPx ?? 0,
           musicPrompt: musicPrompt.trim() || undefined,
           musicVolume,
+          videoAudioVolume,
           clips: clips.map((c) =>
             c.kind === "photo"
               ? {
@@ -6017,7 +6030,53 @@ function TextOverlayEditor({
               <span className="w-9 text-right text-[11px] text-muted-foreground">{Math.round(musicVolume * 100)}%</span>
             </div>
           )}
+          {/* Added 2026-12-02 per Mike's "I see options but don't hear
+              anything when they are checked. buttons empty" report — this
+              was never actually broken, just unexplained: Shotstack only
+              generates the real music track as part of a real render, so
+              there has never been anything to play back right here. Made
+              that plain instead of leaving these buttons looking inert. */}
+          <p className="mt-2 text-[11px] text-muted-foreground">
+            🎵 Music only gets generated when you finalize the video — there's nothing to preview here, you'll hear it
+            in the finished Reel.
+          </p>
         </div>
+
+        {/* Added 2026-12-02 per Mike: a manual volume slider for the
+            CLIP'S OWN original audio, right under the music controls above
+            — see the videoAudioVolume state comment for why this replaces
+            last round's automatic mute-when-music-is-on behavior. Shown any
+            time at least one clip in this Reel is a video (a photo-only
+            Reel has no original audio to speak of) — not gated behind
+            music being on, since turning the original audio down or off is
+            useful on its own (e.g. noisy wind on the mic) even with no
+            music at all. */}
+        {clips.some((c) => c.kind === "video") && (
+          <div className="mt-2 rounded-xl border border-border bg-background/40 p-2.5">
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+              Original video audio
+            </span>
+            <div className="mt-1.5 flex items-center gap-2">
+              <input
+                type="range"
+                min={0}
+                max={1}
+                step={0.05}
+                value={videoAudioVolume}
+                onChange={(e) => setVideoAudioVolume(Number(e.target.value))}
+                className="h-1.5 flex-1 accent-primary"
+              />
+              <span className="w-9 text-right text-[11px] text-muted-foreground">
+                {Math.round(videoAudioVolume * 100)}%
+              </span>
+            </div>
+            <p className="mt-1 text-[11px] text-muted-foreground">
+              {videoAudioVolume === 0
+                ? "Muted — only your background music (if any) will play."
+                : "Drag to 0 to mute the clip's own sound, e.g. when adding music over it."}
+            </p>
+          </div>
+        )}
 
         {photoClip ? (
           <>
@@ -6031,6 +6090,25 @@ function TextOverlayEditor({
                   style={{
                     left: `${t.xPct}%`,
                     top: `${t.yPct}%`,
+                    // WIDTH-CAPPED 2026-12-02 per Mike, off a vertical/portrait
+                    // clip screenshot where a long line of text visibly spilled
+                    // out past both edges of the video in this preview. Root
+                    // cause: this box has always sized itself to fit its own
+                    // text (shrink-to-fit, no wrapping) regardless of how
+                    // narrow the actual photo/video frame is on screen — on a
+                    // wide landscape clip a long caption usually still fits, so
+                    // this never showed up before, but a portrait phone clip
+                    // is much narrower, so the exact same text now runs well
+                    // past its left/right edges. This isn't really a
+                    // horizontal-vs-vertical detection gap — the real render
+                    // (shotstackTextAsset in marketing.ts) already sizes its
+                    // own text box to 90% of the TRUE output frame width,
+                    // whatever that clip's actual shape is — it's that this
+                    // on-screen preview never matched that. 90% here mirrors
+                    // that exact same number, with wrapping (already had
+                    // whitespace-pre-wrap) so the preview now wraps and stays
+                    // inside the frame the same way the finished video does.
+                    maxWidth: "90%",
                     transform: "translate(-50%, -50%)",
                     animation: "ymdTextPop 0.35s ease-out",
                   }}
@@ -6143,7 +6221,7 @@ function TextOverlayEditor({
                 </Button>
               ) : (
                 <Button onClick={startRender} disabled={rendering}>
-                  {rendering ? "Rendering…" : "Render Reel"}
+                  {rendering ? "Rendering…" : "Finalize Video"}
                 </Button>
               )}
               <Button variant="secondary" onClick={onClose} disabled={busy || rendering}>
@@ -6193,6 +6271,10 @@ function TextOverlayEditor({
                     style={{
                       left: `${s.xPct}%`,
                       top: `${s.yPct}%`,
+                      // See the matching maxWidth comment on the photo
+                      // preview above — same fix, same 90% number, same
+                      // reason (this is the clip shown in Mike's screenshot).
+                      maxWidth: "90%",
                       transform: "translate(-50%, -50%)",
                       animation: "ymdTextPop 0.35s ease-out",
                     }}
@@ -6377,7 +6459,7 @@ function TextOverlayEditor({
 
             <div className="mt-3 flex items-center gap-2">
               <Button onClick={startRender} disabled={rendering}>
-                {rendering ? "Rendering…" : "Render Reel"}
+                {rendering ? "Rendering…" : "Finalize Video"}
               </Button>
               <Button variant="secondary" onClick={onClose} disabled={rendering}>
                 Cancel

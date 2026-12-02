@@ -4084,8 +4084,29 @@ function brandContextAddendum(voiceAnswers: unknown): string | null {
     contentBrandingStrategy?: unknown;
     serviceAreas?: unknown;
     websiteScan?: { title?: unknown; description?: unknown } | null;
+    writingSamples?: unknown;
   };
   const parts: string[] = [];
+
+  // Added 2026-12-02 per Mike, reviewing Dino Schultz's live captions —
+  // close, but "he wouldn't normally talk like that," still reading a little
+  // AI. The Voice DNA interview only ever captures a self-described
+  // personality ("dry humor," "gets to the point"); it never captures actual
+  // sentence rhythm or word choice, which is the thing that actually makes a
+  // caption sound like THIS specific person versus a generic approximation
+  // of the trait they described. Writing Samples (see saveAgentWritingSamples
+  // in voice-dna.ts) is real evidence instead — the agent's own pasted
+  // texts/captions/DMs — so it's deliberately placed FIRST and framed as
+  // outranking the Voice DNA profile below if the two ever pull in different
+  // directions, since real examples of how someone writes are more reliable
+  // than a description of how they write.
+  const writingSamples = typeof va.writingSamples === "string" ? va.writingSamples.trim() : "";
+  if (writingSamples) {
+    parts.push(
+      "REAL EXAMPLES OF THIS AGENT'S OWN WRITING (actual texts, captions, or messages they've genuinely sent — pasted in by them). This is the single most reliable evidence of their real voice in this entire prompt. Study the actual word choice, slang, sentence length, punctuation habits, and rhythm here and match THAT — if anything above or below ever suggests a different tone than what's actually sitting in these examples, trust these examples over the description. Do NOT quote these verbatim or reuse their specific topics/stories — copy the way they talk, not what they said that one time:\n\n" +
+        writingSamples,
+    );
+  }
 
   const serviceAreas = typeof va.serviceAreas === "string" ? va.serviceAreas.trim() : "";
   if (serviceAreas) {

@@ -20,6 +20,7 @@ import {
   finalizeBrandAssetUpload,
   saveAgentBusinessInfo,
   saveContentBrandingStrategy,
+  saveAgentWritingSamples,
   saveAgentSocialHandles,
   saveAgentContentTone,
   generateBrandBios,
@@ -467,6 +468,9 @@ function VoiceWorkspace({
   const [contentStrategy, setContentStrategy] = useState("");
   const [contentStrategySaving, setContentStrategySaving] = useState(false);
   const [contentStrategyStatus, setContentStrategyStatus] = useState<string | null>(null);
+  const [writingSamples, setWritingSamples] = useState("");
+  const [writingSamplesSaving, setWritingSamplesSaving] = useState(false);
+  const [writingSamplesStatus, setWritingSamplesStatus] = useState<string | null>(null);
 
   // Social Media Handles (2026-11-13) — per Mike: "we should also plug in
   // their social media handles." Same live-independent-of-interview-stage
@@ -620,6 +624,7 @@ function VoiceWorkspace({
             stored?.businessInfo ? { ...EMPTY_BUSINESS_INFO, ...stored.businessInfo } : EMPTY_BUSINESS_INFO,
           );
           setContentStrategy(stored?.contentBrandingStrategy ?? "");
+          setWritingSamples(stored?.writingSamples ?? "");
           setContentTone(stored?.contentTone ?? "funny");
           setSocialHandles(stored?.socialHandles ?? EMPTY_SOCIAL_HANDLES);
           setWebsiteScan(stored?.websiteScan ?? null);
@@ -773,6 +778,19 @@ function VoiceWorkspace({
       setContentStrategyStatus(e instanceof Error ? e.message : "Could not save.");
     } finally {
       setContentStrategySaving(false);
+    }
+  }
+
+  async function handleSaveWritingSamples() {
+    setWritingSamplesSaving(true);
+    setWritingSamplesStatus(null);
+    try {
+      const result = await saveAgentWritingSamples({ data: { agentId, text: writingSamples } });
+      setWritingSamplesStatus(result.ok ? "Saved." : `Could not save: ${result.error}`);
+    } catch (e) {
+      setWritingSamplesStatus(e instanceof Error ? e.message : "Could not save.");
+    } finally {
+      setWritingSamplesSaving(false);
     }
   }
 
@@ -2216,6 +2234,49 @@ function VoiceWorkspace({
                     )}
                   </div>
                 )}
+              </div>
+            </div>
+
+            {/* Writing Samples (2026-12-02) — per Mike, reviewing Dino
+            Schultz's live captions: close, but "he wouldn't normally talk
+            like that," still a little AI. The 12-question interview only
+            ever captures a self-described personality; it never captures
+            real sentence rhythm or word choice. This is real evidence
+            instead — paste actual texts/captions/DMs this agent has
+            genuinely sent, and every caption/post/email/video prompt
+            quotes them directly and is told to trust them over everything
+            else here if the two ever disagree (see brandContextAddendum in
+            marketing.ts). The more real examples, the more it actually
+            sounds like this specific person instead of a generic
+            approximation of their described personality. */}
+            <div className="mb-5 rounded-3xl border border-border bg-glass p-6 backdrop-blur-2xl">
+              <h2 className="font-display text-lg font-semibold">Writing Samples</h2>
+              <p className="mt-1 text-sm text-muted-foreground">
+                The single best way to make content sound exactly like this agent. Paste a handful of real texts,
+                captions, or messages they've actually sent — the more it sounds like them typing to a friend, the
+                better. This gets weighed as real evidence of their voice, more than the interview answers above.
+              </p>
+              <div className="mt-3 flex justify-end">
+                <MicButton value={writingSamples} onChange={setWritingSamples} />
+              </div>
+              <textarea
+                value={writingSamples}
+                onChange={(e) => setWritingSamples(e.target.value)}
+                placeholder={
+                  'Paste a few real examples, one per line or separated by blank lines — e.g.\n"yo just closed on the cutest little bungalow in north park, buyer cried in the kitchen lol"\n"ok not to brag but i found this family their literal dream house in 2 showings"'
+                }
+                rows={8}
+                className="mt-3 w-full resize-y rounded-2xl border border-border bg-background/60 px-4 py-3 text-sm outline-none ring-ring transition focus:ring-2"
+              />
+              <div className="mt-3 flex items-center gap-3">
+                <button
+                  onClick={handleSaveWritingSamples}
+                  disabled={writingSamplesSaving}
+                  className="rounded-xl bg-primary px-4 py-2 text-xs font-semibold text-primary-foreground shadow-lg shadow-primary/30 transition-transform hover:-translate-y-0.5 disabled:opacity-60"
+                >
+                  {writingSamplesSaving ? "Saving…" : "Save writing samples"}
+                </button>
+                {writingSamplesStatus && <p className="text-xs text-muted-foreground">{writingSamplesStatus}</p>}
               </div>
             </div>
 

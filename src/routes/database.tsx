@@ -5,6 +5,7 @@ import { AppShell } from "@/components/AppShell";
 import {
   getSoiAccess,
   provisionSoiClient,
+  provisionSoiClientForAgent,
   listSoiClients,
   listSoiUploads,
   uploadSoiFile,
@@ -870,6 +871,16 @@ function DatabasePage() {
   const [accessError, setAccessError] = useState<string | null>(null);
   const [clients, setClients] = useState<ClientOption[]>([]);
   const [selected, setSelected] = useState<ClientOption | null>(null);
+  // Added 2026-12-02 per Mike, re: Pamala Spivey — "I cannot access her
+  // database when I click on it it doesnt show he has an account." Holds
+  // whoever's picked on the main dashboard side (Start Here/the agent
+  // pickers) when THIS SCREEN'S reconciliation (right below) can't find a
+  // matching client for them — i.e., they've never personally opened Build
+  // My Database under their own login, so no record was ever auto-created
+  // for them, and Mike had no way to fix that from his side until now.
+  const [missingStoredAgent, setMissingStoredAgent] = useState<{ name: string; email: string } | null>(null);
+  const [provisioning, setProvisioning] = useState(false);
+  const [provisionError, setProvisionError] = useState<string | null>(null);
 
   // Added 2026-11-27 per Mike: picking an agent on the main dashboard side
   // (Monthly Marketing/My Brand/Start Here, which already share a
@@ -899,6 +910,30 @@ function DatabasePage() {
       });
   }
 
+  // Added 2026-12-02, see missingStoredAgent above — does exactly what
+  // someone's own first visit here would have done automatically
+  // (provisionSoiClient), just triggered by Mike on their behalf via the
+  // new team-only provisionSoiClientForAgent instead of waiting on them to
+  // personally log in and open this page themselves first.
+  async function setUpMissingAgent() {
+    if (!missingStoredAgent) return;
+    setProvisioning(true);
+    setProvisionError(null);
+    try {
+      const { clientId, clientName } = await provisionSoiClientForAgent({
+        data: { email: missingStoredAgent.email, name: missingStoredAgent.name },
+      });
+      const newClient = { id: clientId, name: clientName };
+      setClients((cur) => (cur.some((c) => c.id === clientId) ? cur : [...cur, newClient]));
+      setMissingStoredAgent(null);
+      selectClient(newClient);
+    } catch (e) {
+      setProvisionError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setProvisioning(false);
+    }
+  }
+
   useEffect(() => {
     getSoiAccess()
       .then(async (a) => {
@@ -919,7 +954,14 @@ function DatabasePage() {
             try {
               const { clientId } = await resolveSoiClientIdByEmail({ data: { email: stored.email } });
               const match = clientId ? mapped.find((c) => c.id === clientId) : undefined;
-              if (match) setSelected(match);
+              if (match) {
+                setSelected(match);
+              } else {
+                // They're selected elsewhere in the app, but Build My
+                // Database has never heard of them — show the "set up for
+                // them" offer below instead of just leaving them invisible.
+                setMissingStoredAgent({ name: stored.name, email: stored.email });
+              }
             } catch {
               // Non-fatal — just shows the picker, same as before this
               // feature existed.
@@ -974,6 +1016,27 @@ function DatabasePage() {
         <PageHeader />
         <Card className="mt-5">
           <h2 className="font-display text-lg font-semibold">Choose a client</h2>
+          {/* Added 2026-12-02 per Mike, re: Pamala Spivey not appearing here
+              — see missingStoredAgent above for the root cause. Only shows
+              when someone's picked elsewhere in the app but has never
+              personally opened Build My Database, so there was never a
+              record for them to show up as. */}
+          {missingStoredAgent && (
+            <div className="mt-3 rounded-xl border border-primary/40 bg-primary/5 p-3">
+              <p className="text-sm">
+                <strong>{missingStoredAgent.name}</strong> is selected elsewhere in the app, but they've never
+                personally opened Build My Database yet, so there's nothing here for them.
+              </p>
+              {provisionError && <p className="mt-1 text-xs text-destructive">{provisionError}</p>}
+              <button
+                onClick={setUpMissingAgent}
+                disabled={provisioning}
+                className="mt-2 rounded-lg bg-primary px-3 py-1.5 text-xs font-semibold text-primary-foreground disabled:opacity-60"
+              >
+                {provisioning ? "Setting up…" : `Set up Build My Database for ${missingStoredAgent.name}`}
+              </button>
+            </div>
+          )}
           <div className="mt-4 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
             {clients.map((c) => (
               <button

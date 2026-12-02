@@ -230,6 +230,20 @@ export type VoiceDnaAnswers = {
   // one - marketing.ts defaults an unset agent to "funny" there, which
   // matches what every photo caption already did before this existed.
   contentTone?: BrandBioTone;
+  // Writing Samples (2026-12-02) — per Mike, reviewing Dino Schultz's live
+  // content: scanned-photo captions sounded close but not quite right ("he
+  // wouldn't normally talk like that") even though the Voice DNA interview
+  // had already run — a self-described personality ("sarcastic," "dry
+  // humor") is inherently a step removed from how someone actually writes.
+  // This is real evidence instead: the agent pastes actual texts, captions,
+  // or DMs they've genuinely sent, and every content-generation prompt
+  // quotes them directly (see brandContextAddendum in marketing.ts) as the
+  // most reliable signal of their real voice — closer to a style reference
+  // than a description of one. Free text, not a structured list, same as
+  // Content Branding Strategy right above — an agent (or Mike, acting as
+  // them) can paste in as many or as few examples as they want, in whatever
+  // format they already have them in.
+  writingSamples?: string;
 };
 
 function buildVoiceDnaPrompt(name: string, city: string, answers: VoiceDnaAnswer[]): string {
@@ -601,6 +615,40 @@ export const saveContentBrandingStrategy = createServerFn({ method: "POST" })
     const nextVoiceAnswers: VoiceDnaAnswers = {
       ...existing,
       contentBrandingStrategy: data.text.trim(),
+    };
+
+    const { error } = await supabaseAdmin
+      .from("agents")
+      .update({ voice_answers: nextVoiceAnswers, updated_at: new Date().toISOString() })
+      .eq("id", data.agentId);
+    if (error) return { ok: false, error: error.message };
+    return { ok: true };
+  });
+
+// Writing Samples (2026-12-02) — see the writingSamples field comment on
+// VoiceDnaAnswers above for why this exists. Same read-modify-write pattern
+// as saveContentBrandingStrategy right above; this is purely storage,
+// brandContextAddendum in marketing.ts is what actually weaves it into
+// content-generation prompts.
+export const saveAgentWritingSamples = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .validator((data: { agentId: string; text: string }) => data)
+  .handler(async ({ data, context }): Promise<{ ok: true } | { ok: false; error: string }> => {
+    const email = (context.claims as { email?: string } | undefined)?.email;
+    await requireAgentAccess(context.userId, email, data.agentId);
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+
+    const { data: existingRow, error: readErr } = await supabaseAdmin
+      .from("agents")
+      .select("voice_answers")
+      .eq("id", data.agentId)
+      .maybeSingle();
+    if (readErr) return { ok: false, error: readErr.message };
+
+    const existing = (existingRow?.voice_answers as VoiceDnaAnswers | null) ?? { answers: [], serviceAreas: "" };
+    const nextVoiceAnswers: VoiceDnaAnswers = {
+      ...existing,
+      writingSamples: data.text.trim(),
     };
 
     const { error } = await supabaseAdmin

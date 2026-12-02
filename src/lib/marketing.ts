@@ -5549,51 +5549,69 @@ export async function callClaude(
   maxTokens: number,
   opts?: { webSearch?: boolean },
 ): Promise<string> {
-  const body: Record<string, unknown> = {
-    model: "claude-sonnet-5-5",
-    max_tokens: maxTokens,
-    messages: [{ role: "user", content: opts?.webSearch ? `${prompt}${WEB_SEARCH_INSTRUCTION}` : prompt }],
-  };
-  if (opts?.webSearch) body["tools"] = [WEB_SEARCH_TOOL];
+  const messages: { role: string; content: unknown }[] = [
+    { role: "user", content: opts?.webSearch ? `${prompt}${WEB_SEARCH_INSTRUCTION}` : prompt },
+  ];
+  const textParts: string[] = [];
+  // FIXED 2026-12-02 per Mike, root-caused live against the two Content
+  // Calendar emails that had reliably come back with a title and no body
+  // since round 31 ("Your Home's [Year] Wrapped" and "The Local Letter" —
+  // both briefs explicitly tell Claude to run "many focused searches" and
+  // "spend most of your effort" researching before writing). This used to
+  // be a single request: if a long chain of searches made Claude's turn get
+  // paused mid-research (stop_reason "pause_turn", not an error — the API's
+  // documented way of saying "send this same content back to let me keep
+  // going"), the old code just kept whatever text had been written before
+  // the pause, which for a research-first brief is usually none at all
+  // (only tool-call content, no .text), so the email silently had nothing
+  // to put after "EMAIL BODY:" and got dropped by the empty-body guard
+  // below. Now: on "pause_turn", send the exact content Claude just
+  // returned back as an assistant turn and ask again, accumulating text
+  // across every turn (each resumed response only contains what's NEW since
+  // the pause, not the whole thing again). Capped at 3 total requests (2
+  // resumes) so a confused/looping model can't run away on cost or time —
+  // plenty of headroom for the handful of pauses a heavy research brief
+  // actually needs.
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const body: Record<string, unknown> = {
+      model: "claude-sonnet-5-5",
+      max_tokens: maxTokens,
+      messages,
+    };
+    if (opts?.webSearch) body["tools"] = [WEB_SEARCH_TOOL];
 
-  const res = await fetchWithTimeout(
-    "https://api.anthropic.com/v1/messages",
-    {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "x-api-key": apiKey,
-        "anthropic-version": "2023-06-01",
+    const res = await fetchWithTimeout(
+      "https://api.anthropic.com/v1/messages",
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-api-key": apiKey,
+          "anthropic-version": "2023-06-01",
+        },
+        body: JSON.stringify(body),
       },
-      body: JSON.stringify(body),
-    },
-    // Bumped from a flat 60s when webSearch is on: a real search round trip
-    // (query out, results back, THEN the model writes) can genuinely take
-    // longer than a pure-text generation call, and timing it out mid-search
-    // would waste the search without producing anything.
-    opts?.webSearch ? 90_000 : 60_000,
-  );
-  const json = (await res.json()) as {
-    content?: { type?: string; text?: string }[];
-    stop_reason?: string;
-    error?: { message?: string };
-  };
-  if (!res.ok) throw new Error(json.error?.message ?? `Claude API error (${res.status})`);
-  // Non-text blocks Claude can emit mid-search (server_tool_use,
-  // web_search_tool_result) have no `.text`, so they fall out of this join
-  // on their own — no special-casing needed to skip them.
-  const text = (json.content ?? [])
-    .map((b) => b.text ?? "")
-    .join("")
-    .trim();
-  // Known, deliberately-not-handled edge case: a long chain of searches can
-  // come back with stop_reason "pause_turn" instead of finishing — meant to
-  // be resumed with another request carrying the same content back. Not
-  // worth the added complexity for a single-shot content-generation call
-  // capped at 3 searches; in the rare case this is hit, `text` below is
-  // just whatever was written before the pause, which the caller's normal
-  // "empty response" handling already guards against being totally blank.
-  return text;
+      // Bumped from a flat 60s when webSearch is on: a real search round trip
+      // (query out, results back, THEN the model writes) can genuinely take
+      // longer than a pure-text generation call, and timing it out mid-search
+      // would waste the search without producing anything.
+      opts?.webSearch ? 90_000 : 60_000,
+    );
+    const json = (await res.json()) as {
+      content?: { type?: string; text?: string }[];
+      stop_reason?: string;
+      error?: { message?: string };
+    };
+    if (!res.ok) throw new Error(json.error?.message ?? `Claude API error (${res.status})`);
+    const content = json.content ?? [];
+    // Non-text blocks Claude can emit mid-search (server_tool_use,
+    // web_search_tool_result) have no `.text`, so they fall out of this join
+    // on their own — no special-casing needed to skip them.
+    textParts.push(content.map((b) => b.text ?? "").join(""));
+    if (json.stop_reason !== "pause_turn") break;
+    messages.push({ role: "assistant", content });
+  }
+  return textParts.join("").trim();
 }
 
 // Added 2026-11-25 per Mike, off a batch of live captions that had actual

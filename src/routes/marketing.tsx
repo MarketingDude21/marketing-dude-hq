@@ -75,6 +75,7 @@ import {
   getReviewLink,
   regenerateReviewLink,
   submitReelRender,
+  generateMusicPreview,
   checkVideoTextRenderStatus,
   finalizeVideoTextRender,
   scheduleAgentPostToSocial,
@@ -5164,6 +5165,35 @@ function TextOverlayEditor({
   // mutes anything, it's now a choice made right here.
   const [videoAudioVolume, setVideoAudioVolume] = useState(1);
 
+  // ---- Music preview — added 2026-12-02 per Mike: "We need to be able to
+  // at least hear the sound what is it doesnt fit? Need to allow sound on
+  // preview also if we want to apply it as background music too." Shotstack
+  // only ever generates the real AI music track as part of an actual
+  // render (there's no separate "just generate the audio" API elsewhere),
+  // so "preview it" here means a real, but small and audio-only, Shotstack
+  // render — same AI model, same description, same length as what the real
+  // video would use — rendered as a quick standalone mp3 so it can actually
+  // be listened to before committing to a full video render. musicPreviewUrl
+  // holds the finished preview's playable link; musicPreviewSignature
+  // fingerprints exactly what it was generated from (the prompt, the
+  // volume, and the Reel's total length) so that if any of those change
+  // after previewing, the stale preview is never silently reused — see
+  // the signature check in startRender below. If the signature still
+  // matches at Finalize time, that EXACT previewed audio file is reused as
+  // the real video's background track (so what Mike heard is what he
+  // gets) instead of generating a brand-new, different-sounding take.
+  const [musicPreviewUrl, setMusicPreviewUrl] = useState<string | null>(null);
+  const [musicPreviewSignature, setMusicPreviewSignature] = useState<string | null>(null);
+  const [musicPreviewState, setMusicPreviewState] = useState<"idle" | "rendering" | "error">("idle");
+  const [musicPreviewError, setMusicPreviewError] = useState<string | null>(null);
+  const musicPreviewPollRef = useRef<ReturnType<typeof setInterval> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (musicPreviewPollRef.current) clearInterval(musicPreviewPollRef.current);
+    };
+  }, []);
+
   // ---- The clip sequence --------------------------------------------------
   // Seeded with whatever the pencil icon was clicked on; "+ Add clip" below
   // appends more.
@@ -5219,6 +5249,63 @@ function TextOverlayEditor({
   // each branch its own already-narrowed constant instead.
   const photoClip = activeClip.kind === "photo" ? activeClip : null;
   const videoClip = activeClip.kind === "video" ? activeClip : null;
+
+  // Same per-clip length math `startRender` already uses when it builds
+  // backgroundClips (photo: its own photoDurationSec; video: trimmed
+  // length) — summed here so the preview can be generated at the Reel's
+  // real total length instead of some arbitrary short teaser, which is
+  // what makes it safe to reuse verbatim as the actual background track.
+  const totalReelDurationSec = clips.reduce(
+    (sum, c) =>
+      sum + (c.kind === "photo" ? c.photoDurationSec : Math.max(MIN_SEGMENT_SECONDS, c.trimEndSec - c.trimStartSec)),
+    0,
+  );
+
+  function musicSignature() {
+    return `${musicPrompt.trim()}|${musicVolume}|${Math.round(totalReelDurationSec * 100)}`;
+  }
+
+  async function previewMusic() {
+    const prompt = musicPrompt.trim();
+    if (!prompt) return;
+    if (musicPreviewPollRef.current) clearInterval(musicPreviewPollRef.current);
+    setMusicPreviewState("rendering");
+    setMusicPreviewError(null);
+    setMusicPreviewUrl(null);
+    const signature = musicSignature();
+    try {
+      const { renderId } = await generateMusicPreview({
+        data: { agentId, musicPrompt: prompt, musicVolume, lengthSec: totalReelDurationSec },
+      });
+      musicPreviewPollRef.current = setInterval(async () => {
+        try {
+          const status = await checkVideoTextRenderStatus({ data: { agentId, renderId } });
+          if (status.status === "done" && status.url) {
+            if (musicPreviewPollRef.current) clearInterval(musicPreviewPollRef.current);
+            setMusicPreviewUrl(status.url);
+            setMusicPreviewSignature(signature);
+            setMusicPreviewState("idle");
+          } else if (status.status === "failed") {
+            if (musicPreviewPollRef.current) clearInterval(musicPreviewPollRef.current);
+            setMusicPreviewState("error");
+            setMusicPreviewError(status.error ?? "The preview didn't render — try again.");
+          }
+        } catch (e) {
+          if (musicPreviewPollRef.current) clearInterval(musicPreviewPollRef.current);
+          setMusicPreviewState("error");
+          setMusicPreviewError(e instanceof Error ? e.message : String(e));
+        }
+      }, 3000);
+    } catch (e) {
+      setMusicPreviewState("error");
+      setMusicPreviewError(e instanceof Error ? e.message : String(e));
+    }
+  }
+
+  // The cached preview only still applies if nothing it depends on changed
+  // since it was generated — otherwise Finalize generates a fresh take,
+  // same as if nothing had ever been previewed.
+  const musicPreviewStillValid = musicPreviewUrl !== null && musicPreviewSignature === musicSignature();
 
   // Probes every video clip's real duration/dimensions as soon as it's
   // added, not just the active one, so a clip further down the filmstrip
@@ -5733,6 +5820,11 @@ function TextOverlayEditor({
           musicPrompt: musicPrompt.trim() || undefined,
           musicVolume,
           videoAudioVolume,
+          // Reuse the exact previewed take (see musicSignature/previewMusic
+          // above) when nothing's changed since it was generated — so what
+          // Mike heard in "Preview music" is literally what ends up in the
+          // finished video, not a fresh, different-sounding AI take.
+          musicPreviewAudioUrl: musicPreviewStillValid ? (musicPreviewUrl ?? undefined) : undefined,
           clips: clips.map((c) =>
             c.kind === "photo"
               ? {
@@ -6030,16 +6122,45 @@ function TextOverlayEditor({
               <span className="w-9 text-right text-[11px] text-muted-foreground">{Math.round(musicVolume * 100)}%</span>
             </div>
           )}
-          {/* Added 2026-12-02 per Mike's "I see options but don't hear
-              anything when they are checked. buttons empty" report — this
-              was never actually broken, just unexplained: Shotstack only
-              generates the real music track as part of a real render, so
-              there has never been anything to play back right here. Made
-              that plain instead of leaving these buttons looking inert. */}
-          <p className="mt-2 text-[11px] text-muted-foreground">
-            🎵 Music only gets generated when you finalize the video — there's nothing to preview here, you'll hear it
-            in the finished Reel.
-          </p>
+          {/* Added 2026-12-02, then upgraded same day per Mike's follow-up:
+              "We need to be able to at least hear the sound what is it
+              doesnt fit?" — a plain explanatory note wasn't enough once he
+              pushed back, so this is now a real "Preview music" button: it
+              runs a small, real, audio-only Shotstack render (same AI
+              model/description/length the actual video would use) and
+              plays the result right here. If he finalizes without changing
+              anything after previewing, that EXACT clip is what gets used
+              as the background track — see musicPreviewStillValid above —
+              so there's no surprise mismatch between what he heard and
+              what he gets. Each preview is a real (small) Shotstack render,
+              so it's a deliberate button click, never automatic. */}
+          {musicPrompt.trim() && (
+            <div className="mt-2">
+              <button
+                onClick={previewMusic}
+                disabled={musicPreviewState === "rendering"}
+                className="rounded-lg border border-border bg-glass px-2.5 py-1 text-[11px] font-medium text-foreground transition-colors hover:bg-background/60 disabled:opacity-60"
+              >
+                {musicPreviewState === "rendering" ? "Generating preview…" : "▶ Preview this music"}
+              </button>
+              {musicPreviewState === "error" && (
+                <p className="mt-1 text-[11px] text-destructive">{musicPreviewError}</p>
+              )}
+              {musicPreviewUrl && musicPreviewState !== "rendering" && (
+                <div className="mt-1.5">
+                  <audio controls src={musicPreviewUrl} className="h-8 w-full max-w-xs" />
+                  <p className="mt-1 text-[11px] text-muted-foreground">
+                    {musicPreviewStillValid
+                      ? "Like it? Finalize Video will use this exact take."
+                      : "You've changed something since this preview — Finalize Video will generate a fresh take."}
+                  </p>
+                </div>
+              )}
+              <p className="mt-1 text-[11px] text-muted-foreground">
+                Each preview is a short real render, so it takes a little while — same as the finished video.
+              </p>
+            </div>
+          )}
         </div>
 
         {/* Added 2026-12-02 per Mike: a manual volume slider for the

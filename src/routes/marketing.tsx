@@ -8156,14 +8156,16 @@ function ContentCalendarTab({
           // click the generate now right there. And then it goes to the
           // next screen, or you scan the photos from right here." Once the
           // call lands, setActiveMonth takes them straight into
-          // MonthWorkspace already showing what was just created — same
-          // place "Generate content" there goes. Collapsed to ONE button
-          // 2026-11-24 (was Generate Now + a separate Scan My Media Library
-          // card button) to match generateFromList's own consolidation —
-          // see that function's header comment.
+          // MonthWorkspace already showing what was just created. Label
+          // changed from "Generate content" to match the one button inside
+          // MonthWorkspace 2026-12-02, per Mike's "remove the generate
+          // content... everything is based on the scan of the photos" —
+          // this card-level button already ran generateFromList's own
+          // scan-plus-calendar-items logic underneath (unchanged here), it
+          // just said the wrong thing on the button.
           <div className="flex flex-col items-stretch gap-1.5" onClick={(e) => e.stopPropagation()}>
             <Button onClick={() => generateFromList(m)} disabled={genBusy}>
-              {genBusy ? "Generating…" : "Generate content"}
+              {genBusy ? "Scanning…" : "Scan My Media Library for This Month's Content"}
             </Button>
           </div>
         )}
@@ -8504,14 +8506,30 @@ function MonthWorkspace({
   // NEW CONTENT." Same shape and same scope as useHashtags right above it —
   // only threads through generateMonthlyBatch, same as hashtags do today.
   const [useEmojis, setUseEmojis] = useState(false);
-  const [generating, setGenerating] = useState(false);
-  const [genError, setGenError] = useState<string | null>(null);
-  // Added 2026-11-24 alongside the generateContent() consolidation — unlike
-  // the old generate() (which ran one single call and let the posts list
-  // itself be the only confirmation), the combined action now runs two
-  // independent calls (photo scan + calendar-item generation) and needs
-  // somewhere to say what each one actually did.
-  const [genNote, setGenNote] = useState<string | null>(initialNote ?? null);
+  // REMOVED 2026-12-02 — this whole month-workspace button used to be a
+  // separate "Generate content" action with its own generating/genError/
+  // genNote/generateArmed state and a destructive delete-then-regenerate
+  // path for a month that already had content. Per Mike: "We can remove
+  // the generate content now as we are no longer using that button...
+  // everything is based on the scan of the photos... it should also
+  // include any content that is generated that month, emails, video
+  // scripts and reels." That's folded into scanAndGenerate() below now —
+  // one button, one piece of state, never destructive (it only ever
+  // inserts new pieces, same as the old standalone Scan button always
+  // did — see scanAndGenerate's own comment for the calendar-item half's
+  // new duplicate-prevention logic, which is what makes repeat clicks
+  // safe now that calendar-item generation runs on every click instead of
+  // only once on an empty month).
+  const [lastBatchId, setLastBatchId] = useState<string | null>(null);
+  // "Scan My Media Library for This Month's Content" — now the ONE button
+  // that drives this month's content, added 2026-11-15, consolidated
+  // 2026-12-02. initialNote seeds it with whatever the "All months" list
+  // card's own quick action (generateFromList) just reported, so that
+  // result is the first thing visible on arrival instead of being thrown
+  // away.
+  const [scanning, setScanning] = useState(false);
+  const [scanError, setScanError] = useState<string | null>(null);
+  const [scanNote, setScanNote] = useState<string | null>(initialNote ?? null);
   // Runs once per mount: hands the note off to local state above, then
   // tells the parent it's been shown so it doesn't get handed to some other
   // month workspace later (e.g. after onBack() then picking a different
@@ -8520,15 +8538,6 @@ function MonthWorkspace({
     if (initialNote) onInitialNoteShown?.();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-  const [lastBatchId, setLastBatchId] = useState<string | null>(null);
-  // "Scan My Media Library for This Month's Content" — the second, parallel
-  // path next to Generate Now, added 2026-11-15. Deliberately its own
-  // state, not shared with generating/genError above, since the two run
-  // independently and a user could plausibly want to see one's result
-  // without it being clobbered by the other.
-  const [scanning, setScanning] = useState(false);
-  const [scanError, setScanError] = useState<string | null>(null);
-  const [scanNote, setScanNote] = useState<string | null>(null);
   // "Scan Videos" — the Reels counterpart, added 2026-11-15 per Mike: "next
   // to the blue button that says scan photos, there should just be a scan
   // videos... it should do the exact same thing as the photo tool does."
@@ -8564,20 +8573,13 @@ function MonthWorkspace({
   const [deleting, setDeleting] = useState(false);
   const [deleteArmed, setDeleteArmed] = useState(false);
   const [deleteNote, setDeleteNote] = useState<string | null>(null);
-  // Added 2026-11-04 per Mike: "if someone presses generate now after their
-  // content has already been generated it asks them 'are you sure you want
-  // to regenerate'. If they do so it regenerates over any saved content."
-  // Before this, Generate Now on a month that already had content just
-  // silently inserted a SECOND full batch on top of the first (every click
-  // only ever inserted, never checked for or cleared existing rows — see
-  // generateMonthlyBatch's own header comment) — nothing was technically
-  // overwritten, but the review screen ended up showing old and new copies
-  // of everything mixed together, which reads exactly like this. Mike's
-  // explicit choice when asked: warn first, then on confirm actually
-  // replace everything — not silently skip already-approved items. Same
-  // inline arm/confirm pattern Delete below already uses (this app avoids
-  // native confirm() dialogs), not a second, different UI idiom.
-  const [generateArmed, setGenerateArmed] = useState(false);
+  // REMOVED 2026-12-02 — this used to warn-then-replace-everything when
+  // "Generate content" was clicked on a month that already had content.
+  // That whole button is gone now (see the scanAndGenerate() comment
+  // above): generateMonthlyBatch itself now skips any calendar doc that
+  // already has a generated piece for this month (its own 2026-12-02
+  // comment), so a repeat click just adds whatever's new instead of
+  // needing a warn/replace dance at all.
   // Added 2026-09-20 per Mike: "the admin and or the user needs the ability
   // to archive the month's monthly content... I can't retest without the
   // ability to archive the monthly content." Unlike Delete above, this is
@@ -8653,7 +8655,7 @@ function MonthWorkspace({
       const res = await deleteMonthContent({ data: { agentId, month: folder.month } });
       setDeleteNote(
         res.deleted > 0
-          ? `Deleted ${res.deleted} piece${res.deleted === 1 ? "" : "s"} of generated content for ${folder.month} — hit "Generate content" above for a fresh batch.`
+          ? `Deleted ${res.deleted} piece${res.deleted === 1 ? "" : "s"} of generated content for ${folder.month} — hit "Scan My Media Library for This Month's Content" above for a fresh batch.`
           : "Nothing to delete — this month has no generated content for this agent yet.",
       );
       setLastBatchId(null);
@@ -8719,14 +8721,12 @@ function MonthWorkspace({
   // safe, genuine "redownload" exactly as asked.
   const allApproved = batchPosts.length > 0 && batchPosts.every((p) => p.status === "approved");
 
-  // Factored out of the old scanLibrary() 2026-11-24 so both scanLibrary
-  // (the standalone "scan more" button, unchanged) and the new combined
-  // generateContent() below (which runs this alongside generateMonthlyBatch
-  // in one click) share the exact same scan call + note wording instead of
-  // drifting apart. Returns the raw result plus the note it builds, rather
-  // than setting state directly — the caller decides where that note goes
-  // (scanLibrary's own scanNote, or folded into generateContent's combined
-  // summary).
+  // Factored out of the old scanLibrary() 2026-11-24 so the combined
+  // scanAndGenerate() below (now the ONLY button — see its own comment)
+  // and the "All months" list card's generateFromList share the exact same
+  // scan call + note wording instead of drifting apart. Returns the raw
+  // result plus the note it builds, rather than setting state directly —
+  // the caller decides where that note goes.
   async function runLibraryScan(): Promise<{
     res: Awaited<ReturnType<typeof scanMediaLibraryForMonth>>;
     note: string;
@@ -8781,41 +8781,29 @@ function MonthWorkspace({
     return { res, note };
   }
 
-  // REBUILT 2026-11-24 per Mike: "Moving forward the basis of the system is
-  // one 'Generate content' button which triggers the scan feature... social
-  // posts we're fully switching to the scan feature vs going off of a
-  // content calendar... emails and video scripts, and reels, will still go
-  // in through [manually adding them to the content calendar] — that output
-  // will list whatever else is created on the back end" — confirmed
-  // directly: one click should do both the photo scan (now the only source
-  // for social posts) AND generate whatever email/video items are sitting
-  // in this month's calendar (unchanged — still manually added exactly as
-  // today), combined into one result. This REPLACES the old generate(),
-  // which only ever ran generateMonthlyBatch alone. Same arm/confirm/
-  // replace-everything semantics as before (nothing new here) — only what
-  // happens after confirming is different. Promise.allSettled so a failure
-  // in one half (say, the interview gate firing, or a transient error)
-  // never silently swallows the other half's real result.
-  async function generateContent() {
-    // First click on a month that already has content only arms the
-    // warning — see generateArmed's header comment above for why.
-    if (batchPosts.length > 0 && !generateArmed) {
-      setGenerateArmed(true);
-      return;
-    }
-    setGenerateArmed(false);
-    setGenerating(true);
-    setGenError(null);
-    setGenNote(null);
+  // REBUILT 2026-12-02 per Mike: "We can remove the generate content now as
+  // we are no longer using that button. Everything is based on the scan of
+  // the photos... It should also include any content that is generated
+  // that month, emails, video scripts and reels." This is now the ONE
+  // button driving a month's content — the old separate "Generate content"
+  // (which deleted everything on a month that already had content, then
+  // regenerated from scratch — see the removed generateArmed state's old
+  // comment) is gone entirely. Clicking this NEVER deletes anything, on
+  // the first click or the hundredth: it scans for more photos (same
+  // call/note as the old standalone Scan button always used) AND asks
+  // generateMonthlyBatch to generate this month's manually-added calendar
+  // items (emails, video scripts, etc) — safe to run repeatedly because
+  // generateMonthlyBatch itself now skips any calendar doc that already
+  // has a generated piece for this month (see its own 2026-12-02 comment
+  // in marketing.ts), so a repeat click only ever adds what's new on
+  // either side, never duplicates or replaces. Promise.allSettled so a
+  // failure in one half (say, a transient error) never silently swallows
+  // the other half's real result.
+  async function scanAndGenerate() {
+    setScanning(true);
+    setScanError(null);
+    setScanNote(null);
     try {
-      // Confirmed replace: clear this month's existing batch first (the
-      // same deleteMonthContent the manual Delete button below already
-      // calls — one way to clear a month's content, not two), then
-      // generate a completely fresh one, so the review screen never ends
-      // up with two overlapping batches mixed together.
-      if (batchPosts.length > 0) {
-        await deleteMonthContent({ data: { agentId, month: folder.month } });
-      }
       const [scanSettled, calendarSettled] = await Promise.allSettled([
         runLibraryScan(),
         generateMonthlyBatch({
@@ -8840,7 +8828,7 @@ function MonthWorkspace({
         parts.push(
           calendarSettled.value.created > 0
             ? `Generated ${calendarSettled.value.created} piece${calendarSettled.value.created === 1 ? "" : "s"} from this month's manually-added calendar items (emails, video scripts, etc).`
-            : "No manually-added calendar items (emails, video scripts, etc) to generate this month — add some on the calendar tab if this month should have any.",
+            : "No new manually-added calendar items (emails, video scripts, etc) to generate this month — add some on the calendar tab, or everything already there has already been generated.",
         );
       } else {
         parts.push(
@@ -8849,30 +8837,7 @@ function MonthWorkspace({
       }
 
       if (newestBatchId) setLastBatchId(newestBatchId);
-      setGenNote(parts.join(" "));
-      loadPosts();
-    } catch (e) {
-      setGenError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setGenerating(false);
-    }
-  }
-
-  // Additive by design, unlike generateContent() above — clicking this
-  // again is "scan more," not "replace," so it never deletes anything
-  // first. Still its own standalone button for scanning more photos later
-  // in the month without touching anything else, same as before this
-  // round's consolidation — generateContent()'s scan half (via
-  // runLibraryScan above) is the SAME call, just bundled with calendar-item
-  // generation for the month's first/fresh-start click.
-  async function scanLibrary() {
-    setScanning(true);
-    setScanError(null);
-    setScanNote(null);
-    try {
-      const { res, note } = await runLibraryScan();
-      setLastBatchId(res.batchId ?? lastBatchId);
-      setScanNote(note);
+      setScanNote(parts.join(" "));
       loadPosts();
     } catch (e) {
       setScanError(e instanceof Error ? e.message : String(e));
@@ -9085,59 +9050,32 @@ function MonthWorkspace({
             )}
           </div>
           <div className="flex items-center gap-3">
-            {/* RENAMED 2026-11-24 from "Generate Now" to "Generate content"
-                per Mike: "Moving forward the basis of the system is one
-                'Generate content' button which triggers the scan feature...
-                social posts we're fully switching to the scan feature" —
-                confirmed this one click should do BOTH the photo scan (now
-                the only source for social posts) and generate whatever
-                email/video items are sitting in this month's calendar
-                (unchanged, still manually added), combined into one result
-                (see generateContent() above). Hashtag/emoji options still
-                only apply to the calendar-item half (scanned posts have
-                their own caption logic, no hashtag/emoji toggle). Only make
-                sense BEFORE this month has anything in it — once it does,
-                this is the destructive "replace everything" path (see
-                generateArmed below), not a thing to repeat casually. Hidden
-                once there's already content, per Mike's EARLIER, still-true
-                request: "we are inside the section that has already been
-                generated so no need to tell it to generate again once
-                inside. Only thing that should happen is Scan more Photos
-                option." Scan My Media Library/Scan Videos below stay
-                visible always — those are additive (scanLibrary/
-                scanVideos never delete anything), so "scan more" is exactly
-                the one thing that should still be offered here. */}
-            {batchPosts.length === 0 && (
-              <>
-                <label className="flex items-center gap-2 text-xs text-muted-foreground">
-                  <input type="checkbox" checked={useHashtags} onChange={(e) => setUseHashtags(e.target.checked)} />
-                  Add hashtags to posts
-                </label>
-                <label className="flex items-center gap-2 text-xs text-muted-foreground">
-                  <input type="checkbox" checked={useEmojis} onChange={(e) => setUseEmojis(e.target.checked)} />
-                  Add emojis to content
-                </label>
-                <Button onClick={generateContent} disabled={generating || docs === null}>
-                  {generating
-                    ? "Generating…"
-                    : generateArmed
-                      ? "Click again to replace this month's content"
-                      : "Generate content"}
-                </Button>
-                {generateArmed && !generating && (
-                  <Button variant="secondary" onClick={() => setGenerateArmed(false)}>
-                    Cancel
-                  </Button>
-                )}
-              </>
-            )}
-            {/* Second, parallel path next to Generate Now — added 2026-11-15
-                per Mike's photo-first redesign. Deliberately NOT a toggle or
-                a replacement for the button above: both stay real, working
-                options so there's an actual side-by-side comparison on real
-                agents, same reasoning as the rest of
-                claude/photo-first-monthly-content-scoping.md. */}
-            <Button variant="secondary" onClick={scanLibrary} disabled={scanning}>
+            {/* CONSOLIDATED 2026-12-02 — this used to be a separate
+                "Generate content" button (shown only on an empty month)
+                plus this standalone Scan button. Per Mike: "We can remove
+                the generate content now as we are no longer using that
+                button. Everything is based on the scan of the photos...
+                It should also include any content that is generated that
+                month, emails, video scripts and reels." Scan My Media
+                Library below is now the ONE button, always visible,
+                whether the month is empty or already has content — it
+                scans for more photos AND generates this month's
+                manually-added calendar items (emails, video scripts,
+                etc) every time, never destructively (see scanAndGenerate's
+                own comment). These two checkboxes only ever applied to the
+                calendar-item half (scanned posts have their own caption
+                logic, no hashtag/emoji toggle) — kept always visible now
+                instead of hidden after the first click, since the
+                calendar-item half can run again later in the month too. */}
+            <label className="flex items-center gap-2 text-xs text-muted-foreground">
+              <input type="checkbox" checked={useHashtags} onChange={(e) => setUseHashtags(e.target.checked)} />
+              Add hashtags to posts
+            </label>
+            <label className="flex items-center gap-2 text-xs text-muted-foreground">
+              <input type="checkbox" checked={useEmojis} onChange={(e) => setUseEmojis(e.target.checked)} />
+              Add emojis to content
+            </label>
+            <Button onClick={scanAndGenerate} disabled={scanning || docs === null}>
               {scanning ? "Scanning…" : "Scan My Media Library for This Month's Content"}
             </Button>
             {/* Reels counterpart, added 2026-11-15 per Mike: "next to the
@@ -9150,14 +9088,6 @@ function MonthWorkspace({
             </Button>
           </div>
         </div>
-        {generateArmed && !generating && (
-          <p className="mt-2 text-xs text-destructive">
-            This month already has generated content. Clicking again deletes all of it — including anything already
-            approved or edited — and generates a completely fresh batch.
-          </p>
-        )}
-        {genError && <p className="mt-2 text-xs text-destructive">{genError}</p>}
-        {genNote && <p className="mt-2 text-xs text-muted-foreground">{genNote}</p>}
         {scanError && <p className="mt-2 text-xs text-destructive">{scanError}</p>}
         {scanNote && <p className="mt-2 text-xs text-muted-foreground">{scanNote}</p>}
         {scanVideoError && <p className="mt-2 text-xs text-destructive">{scanVideoError}</p>}
@@ -9239,7 +9169,7 @@ function MonthWorkspace({
         {postsError && <p className="mt-2 text-xs text-destructive">{postsError}</p>}
         {posts !== null && batchPosts.length === 0 && (
           <p className="mt-3 text-sm text-muted-foreground">
-            Nothing generated for this month yet — hit "Generate content" above.
+            Nothing generated for this month yet — hit "Scan My Media Library for This Month's Content" above.
           </p>
         )}
         <button

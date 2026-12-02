@@ -92,7 +92,16 @@ export const VOICE_DNA_QUESTIONS: VoiceDnaQuestion[] = [
   },
   {
     section: "Real estate you",
-    question: "Why did you get into real estate — and be honest, was it always the plan?",
+    // Generalized 2026-12-02 per Mike: "we have some attorneys... we also
+    // have lenders" — this app is no longer only for real estate agents
+    // (see the `profession` field on VoiceDnaAnswers and
+    // isRealEstateProfession in marketing.ts). This question works
+    // identically for literally any profession worded this way, so it
+    // needed no new "ask their profession first" sequencing — just a
+    // reword. Section label left as "Real estate you" since it's purely an
+    // internal grouping label never shown as the question itself matters
+    // more than the label.
+    question: "Why did you get into this line of work — and be honest, was it always the plan?",
     nudge: "The real story is always better than the polished one.",
   },
   {
@@ -244,6 +253,29 @@ export type VoiceDnaAnswers = {
   // them) can paste in as many or as few examples as they want, in whatever
   // format they already have them in.
   writingSamples?: string;
+  // Profession (2026-12-02) — per Mike: "we have some attorneys that this
+  // can work for, we also have lenders... how do we toggle it so it speaks
+  // like an attorney, a lender/mortgage broker, a realtor." This app had
+  // "real estate" hardcoded directly into its content-generation prompts
+  // everywhere (first flagged as a known gap in build-status round 29,
+  // never built until now). Free text, not a fixed enum, per Mike's own
+  // framing: "Claude can ask what a [profession] would use to market their
+  // business behind the scenes" rather than Mike maintaining a hand-written
+  // lookup table that can never cover every profession someone eventually
+  // signs up as. My Brand offers quick-pick buttons (Realtor, Attorney,
+  // Lender/Mortgage Broker) that just fill this field, plus a free-text
+  // "Other" for literally anything else. Undefined/empty, or literally
+  // "realtor"/"real estate agent"/"real estate"/"agent" (case-insensitive —
+  // see isRealEstateProfession in marketing.ts), means exactly today's
+  // hardcoded real-estate behavior, unchanged, for every existing agent who
+  // has never touched this field. Any other value tells every content-
+  // generation prompt in the app (see brandContextAddendum,
+  // professionNodInstruction, and every function that reads
+  // isRealEstateProfession/getAgentProfession in marketing.ts) to translate
+  // real-estate-specific concepts to this profession's own natural
+  // equivalent instead, working it out case by case rather than from a
+  // hardcoded script.
+  profession?: string;
 };
 
 function buildVoiceDnaPrompt(name: string, city: string, answers: VoiceDnaAnswer[]): string {
@@ -649,6 +681,41 @@ export const saveAgentWritingSamples = createServerFn({ method: "POST" })
     const nextVoiceAnswers: VoiceDnaAnswers = {
       ...existing,
       writingSamples: data.text.trim(),
+    };
+
+    const { error } = await supabaseAdmin
+      .from("agents")
+      .update({ voice_answers: nextVoiceAnswers, updated_at: new Date().toISOString() })
+      .eq("id", data.agentId);
+    if (error) return { ok: false, error: error.message };
+    return { ok: true };
+  });
+
+// Profession (2026-12-02) — see the profession field comment on
+// VoiceDnaAnswers above for why this exists. Same read-modify-write pattern
+// as saveAgentWritingSamples/saveContentBrandingStrategy right above; this
+// is purely storage, isRealEstateProfession/getAgentProfession and
+// everywhere they're used in marketing.ts is what actually does anything
+// with it.
+export const saveAgentProfession = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .validator((data: { agentId: string; profession: string }) => data)
+  .handler(async ({ data, context }): Promise<{ ok: true } | { ok: false; error: string }> => {
+    const email = (context.claims as { email?: string } | undefined)?.email;
+    await requireAgentAccess(context.userId, email, data.agentId);
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+
+    const { data: existingRow, error: readErr } = await supabaseAdmin
+      .from("agents")
+      .select("voice_answers")
+      .eq("id", data.agentId)
+      .maybeSingle();
+    if (readErr) return { ok: false, error: readErr.message };
+
+    const existing = (existingRow?.voice_answers as VoiceDnaAnswers | null) ?? { answers: [], serviceAreas: "" };
+    const nextVoiceAnswers: VoiceDnaAnswers = {
+      ...existing,
+      profession: data.profession.trim(),
     };
 
     const { error } = await supabaseAdmin

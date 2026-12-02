@@ -8652,6 +8652,11 @@ export const submitReelRender = createServerFn({ method: "POST" })
       // (see the musicPrompt comment below) with a plain manual level the
       // user sets themselves — defaults to 1 (full, unchanged) when absent.
       videoAudioVolume?: number | undefined;
+      // Added 2026-12-02, see the musicTracks comment further down — the
+      // exact file URL of an already-previewed/approved music take
+      // (generateMusicPreview below), reused verbatim instead of asking
+      // Shotstack's AI to generate a brand new, different-sounding one.
+      musicPreviewAudioUrl?: string | undefined;
     }) => data,
   )
   .handler(async ({ data, context }): Promise<{ renderId: string }> => {
@@ -8789,15 +8794,29 @@ export const submitReelRender = createServerFn({ method: "POST" })
     // regardless of how many clips are in it, no duration math needed here.
     // (musicPrompt itself is computed above, before the clip loop, so the
     // video clips' own volume can be muted when it's set — see there.)
-    const musicTracks = musicPrompt
+    //
+    // UPDATED 2026-12-02 per Mike: "We need to be able to at least hear the
+    // sound what is it doesnt fit? Need to allow sound on preview also if
+    // we want to apply it as background music too." The editor now offers
+    // a real "Preview music" button (generateMusicPreview below) that
+    // renders this exact same description through this exact same model,
+    // at the Reel's real length, as a standalone mp3 — so when the client
+    // sends back the resulting file's own URL as musicPreviewAudioUrl, it
+    // means "this is the take I already heard and liked, use it verbatim"
+    // rather than "generate something new." A fresh AI take (the original
+    // behavior) is still what happens whenever no matching preview exists
+    // — skipped the preview button entirely, or changed the prompt/volume/
+    // clip length since previewing (the editor invalidates it client-side
+    // in that case and simply won't send a musicPreviewAudioUrl).
+    const musicPreviewAudioUrl = data.musicPreviewAudioUrl?.trim();
+    const musicTracks = musicPreviewAudioUrl
       ? [
           {
             clips: [
               {
                 asset: {
                   type: "audio" as const,
-                  prompt: musicPrompt,
-                  model: "elevenlabs-music" as const,
+                  src: musicPreviewAudioUrl,
                   volume: Math.min(1, Math.max(0, data.musicVolume ?? 0.5)),
                   effect: "fadeInFadeOut" as const,
                 },
@@ -8807,7 +8826,25 @@ export const submitReelRender = createServerFn({ method: "POST" })
             ],
           },
         ]
-      : [];
+      : musicPrompt
+        ? [
+            {
+              clips: [
+                {
+                  asset: {
+                    type: "audio" as const,
+                    prompt: musicPrompt,
+                    model: "elevenlabs-music" as const,
+                    volume: Math.min(1, Math.max(0, data.musicVolume ?? 0.5)),
+                    effect: "fadeInFadeOut" as const,
+                  },
+                  start: 0,
+                  length: "end" as const,
+                },
+              ],
+            },
+          ]
+        : [];
 
     const body = {
       timeline: {
@@ -8846,6 +8883,74 @@ export const submitReelRender = createServerFn({ method: "POST" })
     if (!res.ok || !json.response?.id) {
       throw new Error(
         json.response?.message ?? json.message ?? `Shotstack render request failed (status ${res.status}).`,
+      );
+    }
+    return { renderId: json.response.id };
+  });
+
+// Added 2026-12-02 per Mike: "We need to be able to at least hear the
+// sound what is it doesnt fit?" — a small, real, audio-only Shotstack
+// render (same AI model/description/length the actual video would use),
+// output as a standalone mp3, so the editor can actually play back a
+// candidate music track before committing to a full video render. Shares
+// the exact same polling endpoint (checkVideoTextRenderStatus, right
+// below) as the real video render, since Shotstack's render-status check
+// is generic to any renderId regardless of what was rendered.
+export const generateMusicPreview = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator(
+    (data: { agentId: string; musicPrompt: string; musicVolume?: number | undefined; lengthSec: number }) => data,
+  )
+  .handler(async ({ data, context }): Promise<{ renderId: string }> => {
+    const email = (context.claims as { email?: string } | undefined)?.email;
+    await requireAgentAccess(context.userId, email, data.agentId);
+
+    const prompt = data.musicPrompt.trim();
+    if (!prompt) throw new Error("Describe the music first.");
+
+    const key = shotstackKey();
+    const base = shotstackBase();
+    // At least 3 seconds (Shotstack's own stated minimum clip length) even
+    // for a very short Reel, so a 1-photo/2-second Reel can still preview.
+    const length = Math.max(3, Math.round(data.lengthSec * 100) / 100);
+
+    const body = {
+      timeline: {
+        tracks: [
+          {
+            clips: [
+              {
+                asset: {
+                  type: "audio" as const,
+                  prompt,
+                  model: "elevenlabs-music" as const,
+                  volume: Math.min(1, Math.max(0, data.musicVolume ?? 0.5)),
+                },
+                start: 0,
+                length,
+              },
+            ],
+          },
+        ],
+      },
+      output: { format: "mp3" },
+    };
+
+    const res = await fetch(`${base}/render`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-api-key": key },
+      body: JSON.stringify(body),
+    });
+    const bodyText = await res.text();
+    let json: { response?: { id?: string; message?: string }; message?: string };
+    try {
+      json = JSON.parse(bodyText);
+    } catch {
+      throw new Error(`Shotstack returned an unexpected response (status ${res.status}): ${bodyText.slice(0, 200)}`);
+    }
+    if (!res.ok || !json.response?.id) {
+      throw new Error(
+        json.response?.message ?? json.message ?? `Shotstack preview request failed (status ${res.status}).`,
       );
     }
     return { renderId: json.response.id };

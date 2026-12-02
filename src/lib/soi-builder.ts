@@ -196,47 +196,94 @@ export const provisionSoiClient = createServerFn({ method: "POST" })
       // Non-fatal - fall back to using the email as the client name.
     }
 
-    // Create their SOI Builder login. They'll never actually sign in with
-    // it directly - the dashboard session is what grants access now - so
-    // the password is random and thrown away immediately.
-    let soiUserId: string | undefined;
-    const created = await admin.auth.admin.createUser({
-      email: cleanEmail,
-      password: randomSoiPassword(),
-      email_confirm: true,
-    });
-    if (!created.error) {
-      soiUserId = created.data.user?.id;
-    } else {
-      // Already exists over there under this email but somehow has neither
-      // a team_members nor client_access row (resolveAccessForEmail just
-      // checked and found none) - look the account up rather than failing.
-      for (let page = 1; ; page++) {
-        const { data, error } = await admin.auth.admin.listUsers({ page, perPage: 1000 });
-        if (error) throw error;
-        const found = data.users.find((u) => (u.email ?? "").toLowerCase() === cleanEmail);
-        if (found) {
-          soiUserId = found.id;
-          break;
-        }
-        if (data.users.length < 1000) break;
-      }
+    const provisioned = await createSoiClientForEmail(admin, cleanEmail, clientName);
+    return { role: "client", clientId: provisioned.clientId, clientName: provisioned.clientName };
+  });
+
+// Shared by provisionSoiClient (self-service, above) and
+// provisionSoiClientForAgent (team-triggered, below) — creates the actual
+// SOI Builder login + clients row + client_access link for `email`. Pulled
+// out 2026-12-02 so the admin-triggered version doesn't have to duplicate
+// this, rather than because it changed at all from what provisionSoiClient
+// always did.
+async function createSoiClientForEmail(
+  admin: SupabaseClient,
+  email: string,
+  clientName: string,
+): Promise<{ clientId: string; clientName: string }> {
+  const cleanEmail = email.toLowerCase().trim();
+
+  // Create their SOI Builder login. They'll never actually sign in with it
+  // directly - the dashboard session (or, for the admin-triggered path, Mike
+  // acting on their behalf) is what grants access now - so the password is
+  // random and thrown away immediately.
+  let soiUserId: string | undefined;
+  const created = await admin.auth.admin.createUser({
+    email: cleanEmail,
+    password: randomSoiPassword(),
+    email_confirm: true,
+  });
+  if (!created.error) {
+    soiUserId = created.data.user?.id;
+  } else {
+    // Already exists over there under this email but somehow has neither a
+    // team_members nor client_access row (the caller already checked and
+    // found none) - look the account up rather than failing.
+    soiUserId = (await findSoiUserIdByEmail(admin, cleanEmail)) ?? undefined;
+  }
+  if (!soiUserId) throw new Error(`Could not create a Build My Database account for ${cleanEmail}.`);
+
+  const { data: clientRow, error: clientErr } = await admin
+    .from("clients")
+    .insert({ name: clientName })
+    .select("id, name")
+    .single();
+  if (clientErr) throw clientErr;
+
+  const { error: accessErr } = await admin
+    .from("client_access")
+    .upsert({ user_id: soiUserId, client_id: clientRow.id }, { onConflict: "user_id,client_id" });
+  if (accessErr) throw accessErr;
+
+  return { clientId: clientRow.id, clientName: clientRow.name ?? clientName };
+}
+
+// Added 2026-12-02 per Mike: "I cannot access her database when I click on
+// it it doesnt show he has an account" (Pamala Spivey) — root cause, found
+// live: provisionSoiClient above only ever runs for whoever is ACTUALLY
+// logged into the dashboard right now, by their own real session. Picking
+// an agent from the "Choose an agent"/"Start Here" pickers elsewhere in the
+// app runs everything under MIKE's own login the whole time — it was never
+// going to create THEIR Build My Database client record, so anyone who's
+// never personally opened Build My Database under their own login is stuck
+// invisible on Mike's side with no way for him to fix it himself. This is
+// the team-side equivalent of provisionSoiClient: same underlying
+// create-login/create-client logic (createSoiClientForEmail above), just
+// triggered by a team member on someone else's behalf instead of by that
+// person's own first visit. Does nothing destructive if the person already
+// has a client (or team) record — just hands that back instead of making a
+// second one.
+export const provisionSoiClientForAgent = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((data: { email: string; name: string }) => data)
+  .handler(async ({ context, data }): Promise<{ clientId: string; clientName: string }> => {
+    const callerEmail = (context.claims as { email?: string } | undefined)?.email;
+    if (!callerEmail) throw new Error("Not signed in.");
+    const admin = getSoiAdminClient();
+    const callerAccess = await resolveAccessForEmail(admin, callerEmail);
+    if (callerAccess.role !== "team") {
+      throw new Error("Only team members can set up Build My Database for someone else.");
     }
-    if (!soiUserId) throw new Error("Could not create your Build My Database account.");
 
-    const { data: clientRow, error: clientErr } = await admin
-      .from("clients")
-      .insert({ name: clientName })
-      .select("id, name")
-      .single();
-    if (clientErr) throw clientErr;
+    const cleanEmail = data.email.toLowerCase().trim();
+    const existing = await resolveAccessForEmail(admin, cleanEmail);
+    if (existing.role === "client") return { clientId: existing.clientId, clientName: existing.clientName };
+    if (existing.role === "team") {
+      throw new Error(`${data.name} is already set up as a Build My Database team member, not a client.`);
+    }
 
-    const { error: accessErr } = await admin
-      .from("client_access")
-      .upsert({ user_id: soiUserId, client_id: clientRow.id }, { onConflict: "user_id,client_id" });
-    if (accessErr) throw accessErr;
-
-    return { role: "client", clientId: clientRow.id, clientName: clientRow.name ?? clientName };
+    const clientName = data.name.trim() || cleanEmail;
+    return createSoiClientForEmail(admin, cleanEmail, clientName);
   });
 
 // Added 2026-11-27 per Mike: "When I clicked into the start here menu on

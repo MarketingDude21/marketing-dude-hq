@@ -11,3 +11,4 @@
 
 - Admin-only data tables (agent_chat_messages, content_calendar_months, content_calendar_items, agent_drive_used_files) have RLS enabled with no policies (deny-by-default); all access goes through the service-role client in src/lib/marketing.ts. Do not add anon/authenticated policies or browser-side queries without revisiting this.
 - Sweet Assist SSO lives at /api/public/sso/exchange: it verifies HMAC on the raw body, then checks nonce and rate limits in RLS-locked tables (sso_nonces, sso_rate_limits), looks up users through the service-role-only sso_find_auth_user() and returns a generateLink magic link. Why: it is a public route, so it must authenticate the caller itself and must never create users.
+- Sweet Assist draft sender: src/lib/sweet-assist-draft.functions.ts takes only a post id; owner email, subject and body are derived server-side and signed with HMAC. Why: browser input must never pick the recipient or content.

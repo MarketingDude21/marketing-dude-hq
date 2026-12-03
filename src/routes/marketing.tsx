@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { createFileRoute, Link } from "@tanstack/react-router";
+import { useServerFn } from "@tanstack/react-start";
 import { AppShell, useOnboardingProgressContext } from "@/components/AppShell";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { supabase } from "@/integrations/supabase/client";
@@ -103,6 +104,7 @@ import {
   getAgentApprovalDots,
 } from "@/lib/marketing";
 import { getStoredAdminAgent, setStoredAdminAgent } from "@/lib/admin-agent-selection";
+import { sendEmailToSweetAssist } from "@/lib/sweet-assist-draft.functions";
 // Connect status lives in voice-dna.ts (the "Connect Facebook & Instagram"
 // card on My Brand writes it) — read-only here, just to know whether the
 // schedule box below should show platform options or a "connect first"
@@ -3496,6 +3498,45 @@ function ReelPhotosPanel({
   );
 }
 
+// "Send to Sweet Assist" (2026-12-03) — saved emails only; the server loads
+// the post, owner email, subject and body itself from the post id.
+const SA_DRAFT_MESSAGES = {
+  ok: "Draft created in Sweet Assist. Open Video Email > Drafts.",
+  not_enabled: "Video Email is not enabled on this Sweet Assist account.",
+  not_found: "No Sweet Assist account found for this email.",
+  failed: "Could not send to Sweet Assist. Please try again.",
+} as const;
+
+function SendToSweetAssistButton({ postId }: { postId: string }) {
+  const send = useServerFn(sendEmailToSweetAssist);
+  const [sending, setSending] = useState(false);
+  const [msg, setMsg] = useState<{ text: string; ok: boolean } | null>(null);
+  async function onClick() {
+    setSending(true);
+    setMsg(null);
+    try {
+      const { result } = await send({ data: { postId } });
+      setMsg({ text: SA_DRAFT_MESSAGES[result], ok: result === "ok" });
+    } catch {
+      setMsg({ text: SA_DRAFT_MESSAGES.failed, ok: false });
+    } finally {
+      setSending(false);
+    }
+  }
+  return (
+    <>
+      <button
+        onClick={onClick}
+        disabled={sending}
+        className="ml-2 mt-2 rounded-full border border-border bg-glass px-3 py-1 text-xs font-semibold transition-colors hover:bg-secondary disabled:opacity-50"
+      >
+        {sending ? "Sending..." : "Send to Sweet Assist"}
+      </button>
+      {msg && <p className={`mt-1 text-xs ${msg.ok ? "text-primary" : "text-destructive"}`}>{msg.text}</p>}
+    </>
+  );
+}
+
 function PostCard({
   post,
   agentId,
@@ -4242,6 +4283,7 @@ function PostCard({
         >
           {copied ? "Copied!" : "Copy"}
         </button>
+        {post.content_type === "email" && <SendToSweetAssistButton postId={post.id} />}
 
         {post.metadata?.canva_link && (
           <>

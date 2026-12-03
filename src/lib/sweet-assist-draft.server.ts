@@ -93,7 +93,7 @@ export async function sendDraft(
       } catch {
         /* non-JSON body */
       }
-      return { result: "not_enabled", message };
+      return message ? { result: "not_enabled", message } : { result: "not_enabled" };
     }
     if (res.status === 404) return { result: "not_found" };
     return { result: "failed" };

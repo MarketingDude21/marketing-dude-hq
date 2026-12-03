@@ -13,7 +13,7 @@ export const sendEmailToSweetAssist = createServerFn({ method: "POST" })
     }
     return { postId: data.postId };
   })
-  .handler(async ({ context, data }): Promise<{ result: SendDraftResult }> => {
+  .handler(async ({ context, data }): Promise<{ result: SendDraftResult; message?: string }> => {
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
     const { data: post } = await supabaseAdmin
       .from("generated_posts")
@@ -31,5 +31,5 @@ export const sendEmailToSweetAssist = createServerFn({ method: "POST" })
     const { extractEmailParts, sendDraft } = await import("@/lib/sweet-assist-draft.server");
     const parts = extractEmailParts(post.content ?? "", post.title);
     if (!parts.content) return { result: "failed" };
-    return { result: await sendDraft(ownerEmail, parts.subject, parts.content) };
+    return await sendDraft(ownerEmail, parts.subject, parts.content);
   });

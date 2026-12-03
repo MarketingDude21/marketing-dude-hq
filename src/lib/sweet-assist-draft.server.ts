@@ -57,13 +57,17 @@ export function extractEmailParts(content: string, title: string | null): { subj
 
 export type DraftResult = "ok" | "not_enabled" | "not_found" | "failed";
 
-export async function sendDraft(email: string, subject: string, content: string): Promise<DraftResult> {
+export async function sendDraft(
+  email: string,
+  subject: string,
+  content: string,
+): Promise<{ result: DraftResult; message?: string }> {
   const endpoint = process.env["SA_DRAFT_ENDPOINT"];
   const secret = process.env["SA_DRAFT_SECRET"];
-  if (!endpoint || !secret) return "failed";
+  if (!endpoint || !secret) return { result: "failed" };
   const body = JSON.stringify({
     email: email.trim().toLowerCase(),
-    subject,
+    subject: Array.from(subject).slice(0, 191).join(""),
     content,
     issued_at: Math.floor(Date.now() / 1000),
     nonce: crypto.randomUUID(),
@@ -74,19 +78,28 @@ export async function sendDraft(email: string, subject: string, content: string)
   try {
     const res = await fetch(endpoint, {
       method: "POST",
-      headers: { "Content-Type": "application/json", Accept: "application/json", "X-SA-Signature": signature },
+      headers: { "Content-Type": "application/json", Accept: "application/json", "X-YMD-Signature": signature },
       body,
       signal: ctrl.signal,
       redirect: "manual",
     });
     console.log(JSON.stringify({ evt: "sa_draft", status: res.status }));
-    if (res.status === 200) return "ok";
-    if (res.status === 403) return "not_enabled";
-    if (res.status === 404) return "not_found";
-    return "failed";
+    if (res.status === 201) return { result: "ok" };
+    if (res.status === 403) {
+      let message: string | undefined;
+      try {
+        const json = (await res.json()) as { message?: unknown };
+        if (typeof json?.message === "string" && json.message.trim()) message = json.message.trim().slice(0, 300);
+      } catch {
+        /* non-JSON body */
+      }
+      return { result: "not_enabled", message };
+    }
+    if (res.status === 404) return { result: "not_found" };
+    return { result: "failed" };
   } catch {
     console.log(JSON.stringify({ evt: "sa_draft", status: "network_or_timeout" }));
-    return "failed";
+    return { result: "failed" };
   } finally {
     clearTimeout(timer);
   }

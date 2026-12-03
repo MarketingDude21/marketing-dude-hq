@@ -3515,8 +3515,9 @@ function SendToSweetAssistButton({ postId }: { postId: string }) {
     setSending(true);
     setMsg(null);
     try {
-      const { result } = await send({ data: { postId } });
-      setMsg({ text: SA_DRAFT_MESSAGES[result], ok: result === "ok" });
+      const { result, message } = await send({ data: { postId } });
+      const text = result === "not_enabled" && message ? message : SA_DRAFT_MESSAGES[result];
+      setMsg({ text, ok: result === "ok" });
     } catch {
       setMsg({ text: SA_DRAFT_MESSAGES.failed, ok: false });
     } finally {

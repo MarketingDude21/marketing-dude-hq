@@ -9,6 +9,7 @@ import { useEffect, useRef, useState } from "react";
 // from the same package guarantees.
 import pdfWorkerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import { AppShell } from "@/components/AppShell";
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { useAuth } from "@/hooks/useAuth";
 import { supabase } from "@/integrations/supabase/client";
 import {
@@ -563,6 +564,13 @@ function VoiceWorkspace({
   const [graphicGenerating, setGraphicGenerating] = useState(false);
   const [graphicError, setGraphicError] = useState<string | null>(null);
   const [graphicPreviews, setGraphicPreviews] = useState<Partial<Record<BrandGraphicFormat, string>>>({});
+  // Added 2026-12-04 per Mike: "Need a preview button for image once
+  // created" — the thumbnails below were small and had no way to see the
+  // design at full size before downloading. Holds which format's full-size
+  // view is open (or null when closed); the lightbox itself is rendered
+  // once, near the bottom of this component, reused for whichever format
+  // was clicked.
+  const [graphicPreviewOpen, setGraphicPreviewOpen] = useState<BrandGraphicFormat | null>(null);
   // Refine/re-prompt (2026-11-16) — graphicMasterUrl remembers the
   // AI-generated master image behind the current previews, so "Apply this
   // change" below can edit THAT specific image instead of starting over.
@@ -3003,20 +3011,66 @@ function VoiceWorkspace({
                     return (
                       <div key={item.key} className="rounded-2xl border border-border bg-background/40 p-4">
                         <p className="text-sm font-semibold">{item.label}</p>
-                        <div className="mt-2 overflow-hidden rounded-xl border border-border bg-muted">
-                          <img src={url} alt={item.label} className="w-full object-cover" />
-                        </div>
                         <button
-                          onClick={() => downloadGraphic(item.key)}
-                          className="mt-3 rounded-full border border-border bg-glass px-3 py-1.5 text-xs font-semibold transition-colors hover:bg-secondary"
+                          onClick={() => setGraphicPreviewOpen(item.key)}
+                          className="mt-2 block w-full overflow-hidden rounded-xl border border-border bg-muted"
+                          title="Click to preview full size"
                         >
-                          Download
+                          <img src={url} alt={item.label} className="w-full object-cover" />
                         </button>
+                        <div className="mt-3 flex gap-2">
+                          <button
+                            onClick={() => setGraphicPreviewOpen(item.key)}
+                            className="rounded-full border border-border bg-glass px-3 py-1.5 text-xs font-semibold transition-colors hover:bg-secondary"
+                          >
+                            Preview
+                          </button>
+                          <button
+                            onClick={() => downloadGraphic(item.key)}
+                            className="rounded-full border border-border bg-glass px-3 py-1.5 text-xs font-semibold transition-colors hover:bg-secondary"
+                          >
+                            Download
+                          </button>
+                        </div>
                       </div>
                     );
                   })}
                 </div>
               )}
+              {/* Added 2026-12-04 per Mike — full-size lightbox for whichever
+                  banner/cover was just clicked, rendered at its real
+                  dimensions (scaled to fit the dialog) rather than the
+                  cropped-down thumbnail above, so it can actually be
+                  checked (text legibility, cropping, whether it fits the
+                  platform) before downloading. */}
+              <Dialog open={graphicPreviewOpen !== null} onOpenChange={(open) => !open && setGraphicPreviewOpen(null)}>
+                <DialogContent className="max-w-4xl">
+                  {graphicPreviewOpen && graphicPreviews[graphicPreviewOpen] && (
+                    <>
+                      <DialogHeader>
+                        <DialogTitle>
+                          {graphicPreviewOpen === "youtube" ? "YouTube banner" : "Facebook cover"} —{" "}
+                          {BRAND_GRAPHIC_SIZES[graphicPreviewOpen].width}×
+                          {BRAND_GRAPHIC_SIZES[graphicPreviewOpen].height}
+                        </DialogTitle>
+                      </DialogHeader>
+                      <div className="overflow-hidden rounded-xl border border-border bg-muted">
+                        <img
+                          src={graphicPreviews[graphicPreviewOpen]}
+                          alt={graphicPreviewOpen === "youtube" ? "YouTube banner" : "Facebook cover"}
+                          className="w-full"
+                        />
+                      </div>
+                      <button
+                        onClick={() => downloadGraphic(graphicPreviewOpen)}
+                        className="mt-1 self-start rounded-full bg-primary px-4 py-2 text-xs font-semibold text-primary-foreground"
+                      >
+                        Download
+                      </button>
+                    </>
+                  )}
+                </DialogContent>
+              </Dialog>
               {/* Refine/re-prompt (2026-11-16) — per Mike: "you need the
               ability to reprompt it... I might want to switch out the
               photo or something in the background... It's not giving me

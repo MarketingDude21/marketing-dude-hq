@@ -601,6 +601,25 @@ function VoiceWorkspace({
   // should need") is the default; a scanned website photo is opt-in.
   const [selectedBackgroundImage, setSelectedBackgroundImage] = useState<string | null>(null);
 
+  // Header photo picker (2026-12-04) — per Mike: "the picture of the person
+  // on the header. right now we can only change background photo." Mirrors
+  // the Background photo picker above exactly, but for WHICH photo of the
+  // agent is used as the main subject (the circular headshot, or — for the
+  // cutout-spotlight template — the half/full-body cutout figure), instead
+  // of touching the agent's one main profile headshot. null = use the
+  // agent's main headshot, same as this always worked before. Uploads use
+  // the same signed-upload-URL pattern as uploadBrandAsset/
+  // handleUploadCustomBackground, with kind "headerPhoto" (see
+  // createBrandAssetUploadUrl/finalizeBrandAssetUpload in voice-dna.ts).
+  const [headerPhotos, setHeaderPhotos] = useState<string[]>([]);
+  const [uploadingHeaderPhoto, setUploadingHeaderPhoto] = useState(false);
+  const [selectedHeaderPhoto, setSelectedHeaderPhoto] = useState<string | null>(null);
+  // Same idea as graphicMasterBackground above — remembers which header
+  // photo is actually baked into graphicMasterUrl right now, so picking a
+  // new one (even with no typed refine note) counts as a real change. See
+  // handleRefineGraphics below.
+  const [graphicMasterHeaderPhoto, setGraphicMasterHeaderPhoto] = useState<string | null>(null);
+
   // Generate My Branding Kit (2026-11-13) — one-click orchestrator over the
   // 3 pieces above; see handleGenerateBrandKit.
   const [kitGenerating, setKitGenerating] = useState(false);
@@ -812,6 +831,30 @@ function VoiceWorkspace({
       setGraphicError(e instanceof Error ? e.message : "Couldn't upload that photo.");
     } finally {
       setUploadingCustomBackground(false);
+    }
+  }
+
+  // Header photo upload (2026-12-04) — same pattern as
+  // handleUploadCustomBackground above, kind "headerPhoto". Separate from
+  // the agent's one main headshot (kind "headshot") so switching this never
+  // touches the headshot used everywhere else in the app.
+  async function handleUploadHeaderPhoto(file: File) {
+    setGraphicError(null);
+    setUploadingHeaderPhoto(true);
+    try {
+      const uploadFile = await convertSvgToPngIfNeeded(file);
+      const { path, token } = await createBrandAssetUploadUrl({
+        data: { agentId, fileName: uploadFile.name, kind: "headerPhoto" },
+      });
+      const { error: uploadErr } = await supabase.storage.from("media").uploadToSignedUrl(path, token, uploadFile);
+      if (uploadErr) throw uploadErr;
+      const result = await finalizeBrandAssetUpload({ data: { agentId, storagePath: path, kind: "headerPhoto" } });
+      setHeaderPhotos((prev) => [...prev, result.url]);
+      setSelectedHeaderPhoto(result.url);
+    } catch (e) {
+      setGraphicError(e instanceof Error ? e.message : "Couldn't upload that photo.");
+    } finally {
+      setUploadingHeaderPhoto(false);
     }
   }
 
@@ -1069,10 +1112,17 @@ function VoiceWorkspace({
       // landscape "master" image; both platform sizes are then just a free
       // client-side crop of that same image — see cropMasterGraphic above.
       const { imageUrl } = await generateBrandGraphicAI({
-        data: { agentId, template: graphicTemplate, tagline, backgroundImageUrl },
+        data: {
+          agentId,
+          template: graphicTemplate,
+          tagline,
+          backgroundImageUrl,
+          headshotOverrideUrl: selectedHeaderPhoto,
+        },
       });
       await applyMasterGraphic(imageUrl);
       setGraphicMasterBackground(backgroundImageUrl);
+      setGraphicMasterHeaderPhoto(selectedHeaderPhoto);
       // A fresh from-scratch generation starts a new editing lineage — any
       // refine note typed against the PREVIOUS master no longer applies.
       setGraphicRefineNote("");
@@ -1119,13 +1169,29 @@ function VoiceWorkspace({
     // typed — don't make the agent also describe it in words, and don't
     // silently do nothing when they just click the photo and hit Apply.
     const backgroundChanged = selectedBackgroundImage !== graphicMasterBackground;
-    if (!note && !backgroundChanged) {
+    // Same idea as backgroundChanged above, but for the header/subject photo
+    // (2026-12-04) — picking a different header photo thumbnail is itself a
+    // real, intentional change even with no note typed.
+    const headerPhotoChanged = selectedHeaderPhoto !== graphicMasterHeaderPhoto;
+    if (!note && !backgroundChanged && !headerPhotoChanged) {
       setGraphicError("Describe what you'd like to change first.");
       return;
     }
-    const effectiveNote = backgroundChanged
-      ? `${note ? note + " " : ""}Use the newly provided background reference photo as the new background${selectedBackgroundImage ? "" : " — actually, go back to the plain gradient background (no photo)"}.`
-      : note;
+    const noteParts: string[] = [];
+    if (note) noteParts.push(note);
+    if (backgroundChanged) {
+      noteParts.push(
+        `Use the newly provided background reference photo as the new background${selectedBackgroundImage ? "" : " — actually, go back to the plain gradient background (no photo)"}.`,
+      );
+    }
+    if (headerPhotoChanged) {
+      noteParts.push(
+        selectedHeaderPhoto
+          ? "Use the newly provided header photo reference image for the agent's likeness instead of the previous one."
+          : "Go back to using the agent's main headshot for their likeness instead of the previously chosen header photo.",
+      );
+    }
+    const effectiveNote = noteParts.join(" ");
     setGraphicRefining(true);
     setGraphicError(null);
     try {
@@ -1136,12 +1202,14 @@ function VoiceWorkspace({
           template: graphicTemplate,
           tagline,
           backgroundImageUrl: selectedBackgroundImage,
+          headshotOverrideUrl: selectedHeaderPhoto,
           refinementNote: effectiveNote,
           baseImageUrl: graphicMasterUrl,
         },
       });
       await applyMasterGraphic(imageUrl);
       setGraphicMasterBackground(selectedBackgroundImage);
+      setGraphicMasterHeaderPhoto(selectedHeaderPhoto);
       setGraphicRefineNote("");
     } catch (e) {
       setGraphicError(e instanceof Error ? e.message : "Something went wrong applying that change.");
@@ -2894,25 +2962,32 @@ function VoiceWorkspace({
               <div className="mt-4">
                 <span className="text-xs font-medium text-muted-foreground">Style</span>
                 <div className="mt-1.5 flex flex-wrap gap-1 rounded-full border border-border bg-glass p-1 backdrop-blur-xl w-fit">
-                  {(["bold-split", "photo-backdrop", "centered-minimal"] as const satisfies BrandGraphicTemplate[]).map(
-                    (t) => (
-                      <button
-                        key={t}
-                        onClick={() => setGraphicTemplate(t)}
-                        className={`rounded-full px-4 py-1.5 text-sm font-medium transition-colors ${
-                          graphicTemplate === t
-                            ? "bg-secondary text-foreground"
-                            : "text-muted-foreground hover:text-foreground"
-                        }`}
-                      >
-                        {t === "bold-split"
-                          ? "Bold editorial"
-                          : t === "photo-backdrop"
-                            ? "Photo backdrop"
-                            : "Clean minimal"}
-                      </button>
-                    ),
-                  )}
+                  {(
+                    [
+                      "bold-split",
+                      "photo-backdrop",
+                      "centered-minimal",
+                      "cutout-spotlight",
+                    ] as const satisfies BrandGraphicTemplate[]
+                  ).map((t) => (
+                    <button
+                      key={t}
+                      onClick={() => setGraphicTemplate(t)}
+                      className={`rounded-full px-4 py-1.5 text-sm font-medium transition-colors ${
+                        graphicTemplate === t
+                          ? "bg-secondary text-foreground"
+                          : "text-muted-foreground hover:text-foreground"
+                      }`}
+                    >
+                      {t === "bold-split"
+                        ? "Bold editorial"
+                        : t === "photo-backdrop"
+                          ? "Photo backdrop"
+                          : t === "centered-minimal"
+                            ? "Clean minimal"
+                            : "Cutout spotlight"}
+                    </button>
+                  ))}
                 </div>
               </div>
               <label className="mt-4 block">
@@ -2986,6 +3061,64 @@ function VoiceWorkspace({
                 <p className="mt-1.5 text-[11px] text-muted-foreground">
                   From your website, or upload your own — used as the full background for Photo backdrop, or just
                   color/mood inspiration for the other styles.
+                </p>
+              </div>
+              {/* Header photo picker (2026-12-04) — per Mike: "the picture of
+              the person on the header. right now we can only change
+              background photo." Mirrors the Background photo picker above,
+              but swaps which photo of the agent is used as the main subject
+              (default: their one main headshot) — useful for the Cutout
+              spotlight style, which looks best with a half/full-body photo
+              rather than the close-up headshot. Never touches the agent's
+              actual headshot slot. See handleUploadHeaderPhoto and the
+              headerPhoto upload kind in voice-dna.ts. */}
+              <div className="mt-4">
+                <span className="text-xs font-medium text-muted-foreground">Header photo</span>
+                <div className="mt-1.5 flex flex-wrap gap-2">
+                  <button
+                    onClick={() => setSelectedHeaderPhoto(null)}
+                    className={`grid h-14 w-20 shrink-0 place-items-center rounded-lg border text-[10px] font-medium transition-colors ${
+                      selectedHeaderPhoto === null
+                        ? "border-primary bg-secondary text-foreground"
+                        : "border-border bg-background/40 text-muted-foreground hover:bg-secondary"
+                    }`}
+                  >
+                    Main headshot
+                  </button>
+                  {headerPhotos.map((url) => (
+                    <button
+                      key={url}
+                      onClick={() => setSelectedHeaderPhoto(url)}
+                      className={`h-14 w-20 shrink-0 overflow-hidden rounded-lg border-2 transition-colors ${
+                        selectedHeaderPhoto === url ? "border-primary" : "border-transparent hover:border-border"
+                      }`}
+                    >
+                      <img src={url} alt="" className="size-full object-cover" />
+                    </button>
+                  ))}
+                  <label
+                    className={`grid h-14 w-20 shrink-0 cursor-pointer place-items-center rounded-lg border border-dashed border-border bg-background/40 text-center text-[10px] font-medium text-muted-foreground transition-colors hover:bg-secondary ${
+                      uploadingHeaderPhoto ? "opacity-60" : ""
+                    }`}
+                  >
+                    {uploadingHeaderPhoto ? "Uploading…" : "+ Upload your own"}
+                    <input
+                      type="file"
+                      accept="image/*"
+                      className="hidden"
+                      disabled={uploadingHeaderPhoto}
+                      onChange={(e) => {
+                        const file = e.target.files?.[0];
+                        e.target.value = "";
+                        if (file) void handleUploadHeaderPhoto(file);
+                      }}
+                    />
+                  </label>
+                </div>
+                <p className="mt-1.5 text-[11px] text-muted-foreground">
+                  Which photo of you is used as the main picture on the banner. Defaults to your main headshot above —
+                  upload a different one (like a half or full-body shot) if you want to use something else, especially
+                  for Cutout spotlight.
                 </p>
               </div>
               <div className="mt-4 flex items-center gap-3">

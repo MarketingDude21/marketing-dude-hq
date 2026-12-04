@@ -1793,7 +1793,7 @@ export const clearBioFeedbackThread = createServerFn({ method: "POST" })
 // band of the frame: a Facebook cover is a much shorter/wider strip than
 // the model can generate directly, so the top and bottom have to be safe
 // to crop away.
-export type BrandGraphicTemplate = "bold-split" | "photo-backdrop" | "centered-minimal";
+export type BrandGraphicTemplate = "bold-split" | "photo-backdrop" | "centered-minimal" | "cutout-spotlight";
 
 // Profession (2026-12-02) — these 3 briefs used to say "real estate brand,"
 // "real estate team," and "brokerage" by name, baked into pure style/flavor
@@ -1809,6 +1809,24 @@ const BRAND_GRAPHIC_TEMPLATE_BRIEFS: Record<BrandGraphicTemplate, string> = {
     "STYLE: Lifestyle photo backdrop. Use the provided website photo as a full-bleed background, subtly darkened/color-graded toward the brand color with a soft gradient overlay so text stays perfectly legible — never leave it bright/uncolored, and never leave text low-contrast. The headshot sits in a clean white-bordered circular badge, with the name and tagline in a semi-opaque rounded card/panel so they read clearly over the photo. This should feel like a real, published business's cover photo — warm, inviting, true to their actual business, not a stock-photo collage.",
   "centered-minimal":
     'STYLE: Clean minimal centered. Soft, airy, light background in a gentle tint of the brand color (think warm cream, soft sage, or pale sand depending on the brand color given — never stark white, never a hard gradient). Headshot centered in a clean circular frame with a soft drop shadow. Name centered beneath it in confident, elegant typography (a refined serif or a clean bold sans — designer\'s choice), tagline centered below that in a lighter weight. Tasteful, generous whitespace. This should feel like a boutique professional practice\'s polished About page hero image. IMPORTANT: "centered" and "airy" describe the ARRANGEMENT of the headshot/name/tagline relative to EACH OTHER, not the overall shape of the canvas — the canvas itself is a WIDE landscape banner, not a square or portrait card, and the headshot-plus-text group, taken together, must read as a short, wide horizontal cluster sitting in the middle of a much wider frame (see the composition constraint below for exact proportions) — never a tall stack that would look like a square Instagram post or a phone wallpaper if the sides were trimmed away.',
+  // Added 2026-12-04 per Mike: "Yes — cutout spotlight style" (answering
+  // "the picture of the person on the header... Does it need to be in
+  // circle, with if you want body and background cut out?"). NOT a circle
+  // this time — the person themselves (half or full body, from the header
+  // photo, not the small circular headshot) becomes the main graphic
+  // element, standing confidently with the background dropped away behind
+  // them, like a real magazine cover or a premium speaker/agent poster.
+  // Note for future-me: like every other template here, this is the AI
+  // model REDRAWING the person in this style from the reference photo, the
+  // same way it already redraws the headshot into a circular frame for the
+  // other 3 templates — it is not a literal pixel-perfect background
+  // removal/cutout of the actual photo. A true, perfectly crisp photographic
+  // cutout would need a dedicated background-removal API wired in
+  // separately (a new paid dependency, not yet added — see build-status.md
+  // round 50), which would be a genuine upgrade on top of this, not a
+  // prerequisite for it.
+  "cutout-spotlight":
+    "STYLE: Bold photographic cutout spotlight. The agent (half-body or full-body, standing, confident, true to the header photo provided) is the dominant visual element, positioned to one side of the frame — bled right to the edge of their center-strip side with NO visible background behind them (as if their photo were cleanly cut out and placed on a solid or gradient-color backdrop in the agent's brand color). Bold, large, confident typography for the name sits in the open space on the opposite side, with the tagline beneath it in a lighter weight, and the contact line and license line smaller still beneath that. A thin accent-color geometric shape (a bold color block, a diagonal stripe, or a soft glow) can sit behind the person to add depth, but the area directly around them must read as a clean, crisp cutout — no literal room, studio, or outdoor background visible around their silhouette. This should feel like a premium keynote speaker's event banner or a top-producing agent's billboard — confident, modern, a little dramatic.",
 };
 
 function buildBrandGraphicPrompt(opts: {
@@ -1849,7 +1867,7 @@ ${BRAND_GRAPHIC_TEMPLATE_BRIEFS[opts.template]}
 
 ${opts.brandColorHex ? `BRAND COLOR: Build the entire palette around ${opts.brandColorHex} — this is this agent's real brand color, pulled from their own website. Use it with confidence, not as a token accent.` : `BRAND COLOR: No brand color was given — choose a sophisticated, trustworthy palette (deep navy, warm charcoal, or an editorial green/teal all work well for ${isRE ? "real estate" : "most professional brands"}) and commit to it fully.`}
 
-IMAGES PROVIDED: The first image is this agent's real headshot — use their actual likeness, cropped into the circular frame described above, do not alter their face or replace it with a generic person.${opts.hasLogo ? " The second image is their company/team logo — place it tastefully and small in a corner (top or bottom), preserving its exact design, never redrawn or altered." : ""}${
+IMAGES PROVIDED: The first image is this agent's real headshot — use their actual likeness, ${opts.template === "cutout-spotlight" ? "rendered as the bold cutout-style figure described above" : "cropped into the circular frame described above"}, do not alter their face or replace it with a generic person.${opts.hasLogo ? " The second image is their company/team logo — place it tastefully and small in a corner (top or bottom), preserving its exact design, never redrawn or altered." : ""}${
     opts.hasBackgroundPhoto
       ? ` The ${opts.hasLogo ? "third" : "second"} image is a real photo from this agent's own website. ${
           opts.template === "photo-backdrop"
@@ -1965,6 +1983,13 @@ export const generateBrandGraphicAI = createServerFn({ method: "POST" })
       template: BrandGraphicTemplate;
       tagline: string;
       backgroundImageUrl: string | null;
+      // Added 2026-12-04 per Mike: "the picture of the person on the
+      // header. right now we can only change background photo" — lets a
+      // banner use a different photo of the agent than their one main
+      // profile headshot (e.g. a full-body shot for the cutout-spotlight
+      // template), without touching that main headshot slot at all. null
+      // or omitted = use the agent's main headshot, same as always.
+      headshotOverrideUrl?: string | null;
       // Both present together = refine an existing design rather than
       // generate a fresh one — see buildBrandGraphicRefinementPrompt above.
       refinementNote?: string;
@@ -1990,6 +2015,9 @@ export const generateBrandGraphicAI = createServerFn({ method: "POST" })
     if (error) throw error;
     if (!row) throw new Error("Couldn't find this agent.");
     if (!row.headshot_url) throw new Error("Upload a headshot above first — these are built from it.");
+    // See headshotOverrideUrl on the validator above — falls back to the
+    // agent's one main headshot, exactly as this always worked before.
+    const effectiveHeadshotUrl = data.headshotOverrideUrl?.trim() || row.headshot_url;
 
     const voiceAnswers = (row.voice_answers as VoiceDnaAnswers | null) ?? null;
     const bi = voiceAnswers?.businessInfo;
@@ -2066,7 +2094,7 @@ export const generateBrandGraphicAI = createServerFn({ method: "POST" })
     if (isRefinement && data.baseImageUrl) {
       formData.append("image[]", await fetchAsBlob(data.baseImageUrl, "previous design"), "previous-design.png");
     }
-    formData.append("image[]", await fetchAsBlob(row.headshot_url, "headshot"), "headshot.png");
+    formData.append("image[]", await fetchAsBlob(effectiveHeadshotUrl, "header photo"), "headshot.png");
     if (row.logo_url) formData.append("image[]", await fetchAsBlob(row.logo_url, "logo"), "logo.png");
     if (data.backgroundImageUrl)
       formData.append("image[]", await fetchAsBlob(data.backgroundImageUrl, "background photo"), "background.png");
@@ -2145,7 +2173,10 @@ export const generateBrandGraphicAI = createServerFn({ method: "POST" })
 // thing that makes sense for a single profile photo/logo slot.
 export const createBrandAssetUploadUrl = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .validator((data: { agentId: string; fileName: string; kind: "headshot" | "logo" | "customBackground" }) => data)
+  .validator(
+    (data: { agentId: string; fileName: string; kind: "headshot" | "logo" | "customBackground" | "headerPhoto" }) =>
+      data,
+  )
   .handler(async ({ data, context }): Promise<{ path: string; token: string }> => {
     const email = (context.claims as { email?: string } | undefined)?.email;
     await requireAgentAccess(context.userId, email, data.agentId);
@@ -2159,7 +2190,10 @@ export const createBrandAssetUploadUrl = createServerFn({ method: "POST" })
 
 export const finalizeBrandAssetUpload = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .validator((data: { agentId: string; storagePath: string; kind: "headshot" | "logo" | "customBackground" }) => data)
+  .validator(
+    (data: { agentId: string; storagePath: string; kind: "headshot" | "logo" | "customBackground" | "headerPhoto" }) =>
+      data,
+  )
   .handler(async ({ data, context }): Promise<{ ok: true; url: string }> => {
     const email = (context.claims as { email?: string } | undefined)?.email;
     await requireAgentAccess(context.userId, email, data.agentId);
@@ -2169,12 +2203,16 @@ export const finalizeBrandAssetUpload = createServerFn({ method: "POST" })
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
     const { data: pub } = supabaseAdmin.storage.from("media").getPublicUrl(data.storagePath);
     // A custom background (2026-11-16, for Branding Graphics' "upload your
-    // own" option) isn't a profile slot like headshot/logo — there's no
-    // agents-table column for it and no "replace the one on file" meaning,
-    // it's just another image the agent can pick as a graphic's
-    // background, so this skips the agents-table update entirely and just
-    // hands back the public URL for the client to use directly.
-    if (data.kind === "customBackground") {
+    // own" option) and a header photo (2026-12-04, added per Mike: "the
+    // picture of the person on the header. right now we can only change
+    // background photo" — a second, specifically-for-this-banner photo of
+    // the agent, separate from their one main profile headshot) both aren't
+    // a single profile slot like headshot/logo — there's no agents-table
+    // column for either and no "replace the one on file" meaning, they're
+    // just more images the agent can pick from for a graphic, so this skips
+    // the agents-table update entirely and just hands back the public URL
+    // for the client to use directly.
+    if (data.kind === "customBackground" || data.kind === "headerPhoto") {
       return { ok: true, url: pub.publicUrl };
     }
     // Explicit branches rather than a computed { [column]: ... } key — the

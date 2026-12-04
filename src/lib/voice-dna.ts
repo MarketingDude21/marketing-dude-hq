@@ -5,6 +5,8 @@ import {
   messagesSinceLastClear,
   CHAT_THREAD_CLEAR_MARKER,
   EMOTIONAL_INTELLIGENCE_CHECK,
+  isRealEstateProfession,
+  getAgentProfession,
   type ChatMessageRow,
 } from "@/lib/marketing";
 
@@ -1065,18 +1067,45 @@ export const scanAgentWebsite = createServerFn({ method: "POST" })
       }
     }
 
-    let html: string;
-    let finalUrl: string;
-    try {
-      const res = await fetchWithTimeout(baseUrl, 8000);
-      if (!res.ok) return { ok: false, error: `Couldn't reach that site (${res.status}).` };
-      const contentType = res.headers.get("content-type") ?? "";
-      if (!contentType.includes("html")) return { ok: false, error: "That website didn't return a normal web page." };
-      finalUrl = res.url || baseUrl;
-      const fullText = await res.text();
-      html = fullText.slice(0, 600_000); // cap — plenty for head/meta tags and the first screenful of images
-    } catch {
-      return { ok: false, error: "Couldn't reach that site — double check the URL in Business Info." };
+    // Added 2026-12-04 per Mike (Puja Yagnik's account): "Website not
+    // scannig" — "Couldn't reach that site (520)" even with the 2026-11-18
+    // browser-like-headers fix above already in place. A 520 specifically
+    // means SOMETHING between here and the real page (most often Cloudflare,
+    // sitting in front of the origin) returned a malformed/empty response —
+    // which can be either a genuine, repeatable block, or a one-off hiccup
+    // (a slow/cold origin, a brief edge error) that a second try clears on
+    // its own. One extra attempt, a second apart, costs nothing on the
+    // common case (a real failure fails fast both times) and quietly
+    // recovers the transient case — same "give it one more independent try
+    // before giving up" pattern already used for Scan My Videos' caption
+    // calls (captionVideoFramesInVoice) and Claude's own pause_turn resume
+    // logic elsewhere in this app, for the same reason: a single failure
+    // on a network call isn't always the real, final answer.
+    let html: string | undefined;
+    let finalUrl: string | undefined;
+    let lastError: string | null = null;
+    for (let attempt = 1; attempt <= 2 && html === undefined; attempt++) {
+      try {
+        const res = await fetchWithTimeout(baseUrl, 8000);
+        if (!res.ok) {
+          lastError = `Couldn't reach that site (${res.status}).`;
+        } else {
+          const contentType = res.headers.get("content-type") ?? "";
+          if (!contentType.includes("html")) {
+            lastError = "That website didn't return a normal web page.";
+            break; // not the kind of failure a retry fixes — same response either way
+          }
+          finalUrl = res.url || baseUrl;
+          const fullText = await res.text();
+          html = fullText.slice(0, 600_000); // cap — plenty for head/meta tags and the first screenful of images
+        }
+      } catch {
+        lastError = "Couldn't reach that site — double check the URL in Business Info.";
+      }
+      if (html === undefined && attempt === 1) await new Promise((r) => setTimeout(r, 1000));
+    }
+    if (html === undefined || finalUrl === undefined) {
+      return { ok: false, error: lastError ?? "Couldn't reach that site — double check the URL in Business Info." };
     }
 
     function decodeEntities(s: string): string {
@@ -1207,8 +1236,10 @@ const BRAND_BIO_TONE_DESCRIPTIONS: Record<BrandBioTone, string> = {
   professional: "Polished and credible, minimal flourishes, still warm — never stiff or corporate.",
   personable: "Warm, approachable, first-person and conversational — like introducing yourself to a new neighbor.",
   funny: "Playful, a little witty or self-deprecating, personality-forward — still trustworthy, never a joke account.",
+  // Generalized (2026-12-02) — used to literally say "sell real estate," no
+  // matter who was logged in. See isRealEstateProfession in marketing.ts.
   relatable:
-    "Down-to-earth and real, like a text from a friend who happens to sell real estate — nothing that sounds rehearsed.",
+    "Down-to-earth and real, like a text from a friend who happens to do this for a living — nothing that sounds rehearsed.",
 };
 
 export type BrandBioVariant = keyof BrandBioResult;
@@ -1233,6 +1264,9 @@ const BRAND_BIO_VARIANT_SPECS: Record<BrandBioVariant, string> = {
     "Under 150 characters total — Instagram enforces this as a hard limit. Punchy, can use relevant emojis, line breaks are fine, end pointing at their link or a DM. Not full sentences — bio-style fragments are fine.",
   facebook: `2-3 sentences for Facebook's "Intro" field on their profile. Warm, personable, first person.`,
   linkedin: `A professional "About" summary, 4-6 sentences, first person. More polished than the others but still unmistakably this specific person, never corporate boilerplate.`,
+  // Kept as the real-estate-specific default here (used as-is whenever
+  // isRealEstateProfession is true) — see brandBioVariantSpec below, which
+  // is what every actual call site reads from now.
   realtorProfile:
     "For Zillow/Trulia/Realtor.com-style public agent profiles. Consumer-facing and trust-building, 3-5 sentences, first person, mentions their market area and what makes working with them worth it.",
   // Updated 2026-11-18 per Mike: "Their YouTube info should always include
@@ -1249,6 +1283,20 @@ const BRAND_BIO_VARIANT_SPECS: Record<BrandBioVariant, string> = {
     'The longest one — 2-3 short paragraphs for their website\'s About page or a YouTube channel description. Tells a real story, not just a credentials list, first person. ALWAYS end with a short, clearly separated contact block on its own lines — their name, then phone, then website, then email, each on its own line, reproduced exactly from the Agent/CONTACT details above (skip any one of those that says "(not given)"). Include this literal contact block every single time, even if a call-to-action sentence appears earlier in the bio — a real YouTube/website About page always closes with plain contact details on their own lines, separate from and in addition to any call-to-action.',
 };
 
+// Profession (2026-12-02) — the internal section label ("REALTOR PROFILE")
+// stays exactly as it's always been everywhere below (it's just an internal
+// routing token the output-parsing regex looks for, never shown to Mike or
+// an agent outside the one UI tile already relabeled in voice.tsx), but
+// what this variant actually asks Claude to WRITE needs to change for
+// anyone who isn't a real estate agent — Zillow/Trulia/Realtor.com are real
+// estate-only platforms, so an attorney or lender got a bio spec that made
+// no sense for them. Every call site below reads the spec through this
+// function instead of the raw BRAND_BIO_VARIANT_SPECS record now.
+function brandBioVariantSpec(variant: BrandBioVariant, profession: string | undefined): string {
+  if (variant !== "realtorProfile" || isRealEstateProfession(profession)) return BRAND_BIO_VARIANT_SPECS[variant];
+  return `For this ${profession}'s equivalent of a public, consumer-facing directory/profile listing (think Avvo or Martindale-Hubbell for an attorney, a lender directory or NMLS-style profile for a loan officer, Zillow/Realtor.com for a real estate agent — work out whichever actually fits a ${profession}). Trust-building, 3-5 sentences, first person, mentions their practice/service area and what makes working with them worth it.`;
+}
+
 // Factored out of buildBrandBioPrompt 2026-11-16 so the single-bio rewrite
 // prompt below can share the exact same agent context instead of a second,
 // driftable copy of it. Deliberately returns a string that ends exactly
@@ -1264,6 +1312,8 @@ function buildBioContextBlock(opts: {
   voiceSummary: string | null;
   contentBrandingStrategy: string | undefined;
   websiteScan: WebsiteScan | undefined;
+  // Profession (2026-12-02) — see isRealEstateProfession in marketing.ts.
+  profession?: string | undefined;
 }): string {
   const bi = opts.businessInfo;
   const sh = opts.socialHandles;
@@ -1293,7 +1343,10 @@ SOCIAL HANDLES/LINKS (reference only — weave the relevant ones in naturally wh
 ${handles}
 
 VOICE DNA:
-${opts.voiceSummary ?? "Warm, authentic, conversational. Sounds like a real person, not a real estate agent."}
+${
+  opts.voiceSummary ??
+  `Warm, authentic, conversational. Sounds like a real person, not a ${isRealEstateProfession(opts.profession) ? "real estate agent" : "corporate brochure"}.`
+}
 
 ${opts.contentBrandingStrategy ? `BRAND/CONTENT STRATEGY NOTES:\n${opts.contentBrandingStrategy}\n\n` : ""}${
     opts.websiteScan?.title || opts.websiteScan?.description
@@ -1313,12 +1366,15 @@ function buildBrandBioPrompt(opts: {
   websiteScan: WebsiteScan | undefined;
   tone: BrandBioTone;
   extraNotes: string;
+  // Profession (2026-12-02) — see isRealEstateProfession in marketing.ts.
+  profession?: string | undefined;
 }): string {
-  return `You are writing branding bio copy for a real estate agent — their own "about me" text, reused wherever they need to introduce themselves. This is NOT a social media post or caption.
+  const isRE = isRealEstateProfession(opts.profession);
+  return `You are writing branding bio copy for a ${isRE ? "real estate agent" : opts.profession} — their own "about me" text, reused wherever they need to introduce themselves. This is NOT a social media post or caption.
 
 ${buildBioContextBlock(opts)}TONE REQUESTED: ${BRAND_BIO_TONE_DESCRIPTIONS[opts.tone]}
 
-${opts.extraNotes.trim() ? `ADDITIONAL NOTES FROM THE AGENT:\n${opts.extraNotes.trim()}\n\n` : ""}Write 5 distinct bios below, each written for exactly where it will be used — don't write one generic bio and repeat it. Pull from the Voice DNA so every version still sounds like THIS specific person. NEVER use real-estate-agent clichés: no "passionate about," "navigating the market," "your trusted advisor," "dedicated to excellence," or similar. No hyphens used as dashes. First person throughout.${
+${opts.extraNotes.trim() ? `ADDITIONAL NOTES FROM THE AGENT:\n${opts.extraNotes.trim()}\n\n` : ""}Write 5 distinct bios below, each written for exactly where it will be used — don't write one generic bio and repeat it. Pull from the Voice DNA so every version still sounds like THIS specific person. NEVER use ${isRE ? "real-estate-agent" : "generic professional-services"} clichés: no "passionate about,"${isRE ? ` "navigating the market,"` : ""} "your trusted advisor," "dedicated to excellence," or similar. No hyphens used as dashes. First person throughout.${
     opts.businessInfo?.contactCta?.trim()
       ? ` Every one of the 5 bios below must end by naturally working in this agent's call-to-action — "${opts.businessInfo.contactCta.trim()}" — phrased to fit that specific platform (a casual nudge for Instagram, a slightly more formal close for LinkedIn, etc.), not copy-pasted verbatim each time.`
       : ""
@@ -1337,7 +1393,7 @@ LINKEDIN:
 [${BRAND_BIO_VARIANT_SPECS.linkedin}]
 
 REALTOR PROFILE:
-[${BRAND_BIO_VARIANT_SPECS.realtorProfile}]
+[${brandBioVariantSpec("realtorProfile", opts.profession)}]
 
 WEBSITE ABOUT:
 [${BRAND_BIO_VARIANT_SPECS.websiteAbout}]`;
@@ -1363,12 +1419,15 @@ function buildSingleBioRewritePrompt(opts: {
   variant: BrandBioVariant;
   currentText: string;
   feedback: string;
+  // Profession (2026-12-02) — see isRealEstateProfession in marketing.ts.
+  profession?: string | undefined;
 }): string {
-  return `You are rewriting ONE piece of branding bio copy for a real estate agent — their own "about me" text. This is NOT a social media post or caption.
+  const isRE = isRealEstateProfession(opts.profession);
+  return `You are rewriting ONE piece of branding bio copy for a ${isRE ? "real estate agent" : opts.profession} — their own "about me" text. This is NOT a social media post or caption.
 
 ${buildBioContextBlock(opts)}TONE REQUESTED: ${BRAND_BIO_TONE_DESCRIPTIONS[opts.tone]}
 
-THIS IS THE ${BRAND_BIO_VARIANT_LABELS[opts.variant]} VERSION. Spec: ${BRAND_BIO_VARIANT_SPECS[opts.variant]}
+THIS IS THE ${BRAND_BIO_VARIANT_LABELS[opts.variant]} VERSION. Spec: ${brandBioVariantSpec(opts.variant, opts.profession)}
 
 CURRENT DRAFT:
 ${opts.currentText || "(nothing written yet)"}
@@ -1376,7 +1435,7 @@ ${opts.currentText || "(nothing written yet)"}
 FEEDBACK FROM THE AGENT ON THIS DRAFT:
 ${opts.feedback.trim()}
 
-Rewrite it to address that feedback directly. Keep it in the same voice and tone as requested above, pull from the Voice DNA so it still sounds like this specific person, and still follow the spec exactly (especially any length limit). NEVER use real-estate-agent clichés: no "passionate about," "navigating the market," "your trusted advisor," "dedicated to excellence," or similar. No hyphens used as dashes. First person throughout.${
+Rewrite it to address that feedback directly. Keep it in the same voice and tone as requested above, pull from the Voice DNA so it still sounds like this specific person, and still follow the spec exactly (especially any length limit). NEVER use ${isRE ? "real-estate-agent" : "generic professional-services"} clichés: no "passionate about,"${isRE ? ` "navigating the market,"` : ""} "your trusted advisor," "dedicated to excellence," or similar. No hyphens used as dashes. First person throughout.${
     opts.businessInfo?.contactCta?.trim()
       ? ` Still naturally work in this agent's call-to-action — "${opts.businessInfo.contactCta.trim()}" — phrased to fit this platform, unless the feedback above specifically asks to drop or change it.`
       : ""
@@ -1418,6 +1477,7 @@ export const generateBrandBios = createServerFn({ method: "POST" })
       websiteScan: voiceAnswers?.websiteScan,
       tone: data.tone,
       extraNotes: data.extraNotes,
+      profession: getAgentProfession(voiceAnswers),
     });
 
     const res = await fetch("https://api.anthropic.com/v1/messages", {
@@ -1506,6 +1566,7 @@ export const regenerateBrandBio = createServerFn({ method: "POST" })
       variant: data.variant,
       currentText: data.currentText,
       feedback: data.feedback,
+      profession: getAgentProfession(voiceAnswers),
     });
 
     const res = await fetch("https://api.anthropic.com/v1/messages", {
@@ -1596,6 +1657,8 @@ export const sendBioFeedbackMessage = createServerFn({ method: "POST" })
       .maybeSingle();
     const agentName = row?.full_name ?? "this agent";
     const voiceAnswers = (row?.voice_answers as VoiceDnaAnswers | null) ?? null;
+    const profession = getAgentProfession(voiceAnswers);
+    const isRE = isRealEstateProfession(profession);
 
     await supabaseAdmin.from("agent_chat_messages").insert({
       agent_id: data.agentId,
@@ -1633,14 +1696,15 @@ export const sendBioFeedbackMessage = createServerFn({ method: "POST" })
         voiceSummary: row?.voice_summary ?? null,
         contentBrandingStrategy: voiceAnswers?.contentBrandingStrategy,
         websiteScan: voiceAnswers?.websiteScan,
+        profession,
       })}TONE REQUESTED: ${BRAND_BIO_TONE_DESCRIPTIONS[data.tone]}\n\n` +
-      `SPEC FOR THIS VERSION: ${BRAND_BIO_VARIANT_SPECS[data.variant]}\n\n` +
+      `SPEC FOR THIS VERSION: ${brandBioVariantSpec(data.variant, profession)}\n\n` +
       `CURRENT DRAFT:\n${data.currentText || "(nothing written yet)"}\n\n` +
       "HOW TO RESPOND:\n" +
       "1. Respond like a real collaborator who read exactly what they just said — acknowledge it specifically, don't drift into an unrelated full rewrite.\n" +
       "2. If they're asking for an actual change, make only the change(s) they're asking for, keeping the spec above (especially any length limit).\n" +
-      "3. If they're just asking a question or chatting, respond to that without forcing a rewrite.\n" +
-      '4. When you do revise it: NEVER use real-estate-agent clichés ("passionate about," "navigating the market," "your trusted advisor," etc), no hyphens used as dashes, first person throughout.\n' +
+      `3. If they're just asking a question or chatting, respond to that without forcing a rewrite.\n` +
+      `4. When you do revise it: NEVER use ${isRE ? "real-estate-agent" : "generic professional-services"} clichés ("passionate about,"${isRE ? ' "navigating the market,"' : ""} "your trusted advisor," etc), no hyphens used as dashes, first person throughout.\n` +
       EMOTIONAL_INTELLIGENCE_CHECK +
       "\n\nOutput format — ALWAYS both lines, in this order, nothing else before or after:\n" +
       "REPLY: [your short, conversational response]\n" +
@@ -1731,13 +1795,20 @@ export const clearBioFeedbackThread = createServerFn({ method: "POST" })
 // to crop away.
 export type BrandGraphicTemplate = "bold-split" | "photo-backdrop" | "centered-minimal";
 
+// Profession (2026-12-02) — these 3 briefs used to say "real estate brand,"
+// "real estate team," and "brokerage" by name, baked into pure style/flavor
+// text (not anything literally rendered on the image). Generalized to plain
+// "professional"/"business"/"professional practice" so an attorney's or
+// lender's banner gets the exact same quality of art direction instead of
+// being steered toward a real-estate look — see isRealEstateProfession in
+// marketing.ts and build-status.md's fortieth round.
 const BRAND_GRAPHIC_TEMPLATE_BRIEFS: Record<BrandGraphicTemplate, string> = {
   "bold-split":
-    "STYLE: Bold modern editorial. Deep, rich dark background in the brand color (moody gradient, subtle diagonal light streak or soft geometric shapes for depth — never flat/empty). The headshot sits in a clean circular frame with a thin glowing ring in a light accent color, positioned left-of-center. Large, confident, bold condensed sans-serif typography for the name, in white, immediately to the right of the headshot. A thinner, lighter-weight tagline line beneath the name. This should feel like a premium real estate brand's YouTube channel art — polished, a little dramatic, unmistakably professional.",
+    "STYLE: Bold modern editorial. Deep, rich dark background in the brand color (moody gradient, subtle diagonal light streak or soft geometric shapes for depth — never flat/empty). The headshot sits in a clean circular frame with a thin glowing ring in a light accent color, positioned left-of-center. Large, confident, bold condensed sans-serif typography for the name, in white, immediately to the right of the headshot. A thinner, lighter-weight tagline line beneath the name. This should feel like a premium professional brand's YouTube channel art — polished, a little dramatic, unmistakably professional.",
   "photo-backdrop":
-    "STYLE: Lifestyle photo backdrop. Use the provided website photo as a full-bleed background, subtly darkened/color-graded toward the brand color with a soft gradient overlay so text stays perfectly legible — never leave it bright/uncolored, and never leave text low-contrast. The headshot sits in a clean white-bordered circular badge, with the name and tagline in a semi-opaque rounded card/panel so they read clearly over the photo. This should feel like a real, published real estate team's cover photo — warm, inviting, true to their actual business, not a stock-photo collage.",
+    "STYLE: Lifestyle photo backdrop. Use the provided website photo as a full-bleed background, subtly darkened/color-graded toward the brand color with a soft gradient overlay so text stays perfectly legible — never leave it bright/uncolored, and never leave text low-contrast. The headshot sits in a clean white-bordered circular badge, with the name and tagline in a semi-opaque rounded card/panel so they read clearly over the photo. This should feel like a real, published business's cover photo — warm, inviting, true to their actual business, not a stock-photo collage.",
   "centered-minimal":
-    "STYLE: Clean minimal centered. Soft, airy, light background in a gentle tint of the brand color (think warm cream, soft sage, or pale sand depending on the brand color given — never stark white, never a hard gradient). Headshot centered in a clean circular frame with a soft drop shadow. Name centered beneath it in confident, elegant typography (a refined serif or a clean bold sans — designer's choice), tagline centered below that in a lighter weight. Tasteful, generous whitespace. This should feel like a boutique brokerage's polished About page hero image.",
+    "STYLE: Clean minimal centered. Soft, airy, light background in a gentle tint of the brand color (think warm cream, soft sage, or pale sand depending on the brand color given — never stark white, never a hard gradient). Headshot centered in a clean circular frame with a soft drop shadow. Name centered beneath it in confident, elegant typography (a refined serif or a clean bold sans — designer's choice), tagline centered below that in a lighter weight. Tasteful, generous whitespace. This should feel like a boutique professional practice's polished About page hero image.",
 };
 
 function buildBrandGraphicPrompt(opts: {
@@ -1752,6 +1823,10 @@ function buildBrandGraphicPrompt(opts: {
   template: BrandGraphicTemplate;
   hasLogo: boolean;
   hasBackgroundPhoto: boolean;
+  // Profession (2026-12-02) — see isRealEstateProfession in marketing.ts.
+  // Undefined, or a literal realtor/real-estate-agent value, keeps every
+  // word below exactly as it's always read for a real estate agent.
+  profession?: string | undefined;
 }): string {
   // Added 2026-11-16 per Mike's "that CTA or call to action needs to be
   // embedded through all of the profile headers... so that it's sunk
@@ -1765,11 +1840,14 @@ function buildBrandGraphicPrompt(opts: {
         .filter(Boolean)
         .join("   •   ");
 
-  return `You are a senior graphic designer creating a professional real estate marketing banner (usable as both a YouTube channel banner and a Facebook cover photo) for a real estate agent. Output a single polished, high-end, realistic marketing graphic — not a mockup, not a collage, not a template with placeholder-looking text. This needs to look like it came out of a real design agency.
+  const isRE = isRealEstateProfession(opts.profession);
+  const personLabel = isRE ? "real estate agent" : (opts.profession ?? "").trim() || "real estate agent";
+
+  return `You are a senior graphic designer creating a professional marketing banner (usable as both a YouTube channel banner and a Facebook cover photo) for a ${personLabel}. Output a single polished, high-end, realistic marketing graphic — not a mockup, not a collage, not a template with placeholder-looking text. This needs to look like it came out of a real design agency.
 
 ${BRAND_GRAPHIC_TEMPLATE_BRIEFS[opts.template]}
 
-${opts.brandColorHex ? `BRAND COLOR: Build the entire palette around ${opts.brandColorHex} — this is this agent's real brand color, pulled from their own website. Use it with confidence, not as a token accent.` : "BRAND COLOR: No brand color was given — choose a sophisticated, trustworthy palette (deep navy, warm charcoal, or an editorial green/teal all work well for real estate) and commit to it fully."}
+${opts.brandColorHex ? `BRAND COLOR: Build the entire palette around ${opts.brandColorHex} — this is this agent's real brand color, pulled from their own website. Use it with confidence, not as a token accent.` : `BRAND COLOR: No brand color was given — choose a sophisticated, trustworthy palette (deep navy, warm charcoal, or an editorial green/teal all work well for ${isRE ? "real estate" : "most professional brands"}) and commit to it fully.`}
 
 IMAGES PROVIDED: The first image is this agent's real headshot — use their actual likeness, cropped into the circular frame described above, do not alter their face or replace it with a generic person.${opts.hasLogo ? " The second image is their company/team logo — place it tastefully and small in a corner (top or bottom), preserving its exact design, never redrawn or altered." : ""}${
     opts.hasBackgroundPhoto
@@ -1815,6 +1893,8 @@ function buildBrandGraphicRefinementPrompt(opts: {
   hasLogo: boolean;
   hasBackgroundPhoto: boolean;
   refinementNote: string;
+  // Profession (2026-12-02) — see buildBrandGraphicPrompt above.
+  profession?: string | undefined;
 }): string {
   const contactLine = opts.contactCta.trim()
     ? opts.contactCta.trim()
@@ -1823,7 +1903,11 @@ function buildBrandGraphicRefinementPrompt(opts: {
         .filter(Boolean)
         .join("   •   ");
 
-  return `You are a senior graphic designer. The FIRST image attached is a real estate marketing banner you designed previously for this same agent — do not start over or redesign it from scratch. Make ONLY the specific change requested below, and keep everything else about it (layout, style, colors, typography, headshot placement, logo placement, all text) exactly as it already is unless the requested change itself requires otherwise.
+  const personLabel = isRealEstateProfession(opts.profession)
+    ? "real estate agent"
+    : (opts.profession ?? "").trim() || "real estate agent";
+
+  return `You are a senior graphic designer. The FIRST image attached is a marketing banner you designed previously for this same ${personLabel} — do not start over or redesign it from scratch. Make ONLY the specific change requested below, and keep everything else about it (layout, style, colors, typography, headshot placement, logo placement, all text) exactly as it already is unless the requested change itself requires otherwise.
 
 REQUESTED CHANGE: "${opts.refinementNote.trim()}"
 
@@ -1848,10 +1932,29 @@ CRITICAL COMPOSITION CONSTRAINT (apply this even if the existing design above do
 Landscape orientation. No watermarks, no stock-photo text, no placeholder text of any kind.`;
 }
 
-async function fetchAsBlob(url: string): Promise<Blob> {
+// Added 2026-12-04 per Mike (Puja Yagnik's account): "Generate graphics"
+// failed with OpenAI's own raw error — "Invalid file 'image[1]': unsupported
+// mimetype ('image/svg+xml')" — which named neither which image nor what to
+// do about it. The real fix is the client-side SVG→PNG auto-conversion
+// (convertSvgToPngIfNeeded in voice.tsx) applied the moment a file is
+// uploaded, so no new SVG ever reaches here again — but an asset uploaded
+// BEFORE that fix existed (like Puja's logo) is still sitting in Storage as
+// a raw SVG today, and re-rasterizing it here isn't realistic (that needs a
+// real image library, and this runs in a serverless Cloudflare Workers
+// runtime with no native equivalent available). So this sniffs for that one
+// specific, already-seen failure mode and turns it into a clear, actionable
+// message naming exactly which image and what to do, instead of forwarding
+// a doomed request to OpenAI and relaying back their generic error text.
+async function fetchAsBlob(url: string, label: string): Promise<Blob> {
   const res = await fetch(url);
-  if (!res.ok) throw new Error(`Couldn't load one of your brand images (${res.status}).`);
-  return res.blob();
+  if (!res.ok) throw new Error(`Couldn't load your ${label} (${res.status}).`);
+  const blob = await res.blob();
+  if (blob.type === "image/svg+xml" || url.toLowerCase().endsWith(".svg")) {
+    throw new Error(
+      `Your ${label} is saved as an SVG file, which the banner generator can't use directly — re-upload it above (even the same file works now) and it'll convert automatically.`,
+    );
+  }
+  return blob;
 }
 
 export const generateBrandGraphicAI = createServerFn({ method: "POST" })
@@ -1891,11 +1994,19 @@ export const generateBrandGraphicAI = createServerFn({ method: "POST" })
     const voiceAnswers = (row.voice_answers as VoiceDnaAnswers | null) ?? null;
     const bi = voiceAnswers?.businessInfo;
     const isRefinement = Boolean(data.refinementNote?.trim() && data.baseImageUrl);
+    // Profession (2026-12-02) — same field the Profession toggle set on My
+    // Brand already drives everywhere else; unset/realtor leaves this whole
+    // feature exactly as it's always worked. Also fixes the tagline default
+    // below, which used to say "Real Estate Agent" no matter who you were.
+    const profession = getAgentProfession(voiceAnswers);
+    const defaultTagline = isRealEstateProfession(profession)
+      ? "Real Estate Agent"
+      : (profession ?? "Real Estate Agent");
 
     const prompt = isRefinement
       ? buildBrandGraphicRefinementPrompt({
           name: row.full_name ?? "Your Name",
-          tagline: data.tagline.trim() || "Real Estate Agent",
+          tagline: data.tagline.trim() || defaultTagline,
           phone: row.phone ?? "",
           website: bi?.website ?? "",
           email: bi?.email ?? "",
@@ -1906,10 +2017,11 @@ export const generateBrandGraphicAI = createServerFn({ method: "POST" })
           hasLogo: Boolean(row.logo_url),
           hasBackgroundPhoto: Boolean(data.backgroundImageUrl),
           refinementNote: data.refinementNote ?? "",
+          profession,
         })
       : buildBrandGraphicPrompt({
           name: row.full_name ?? "Your Name",
-          tagline: data.tagline.trim() || "Real Estate Agent",
+          tagline: data.tagline.trim() || defaultTagline,
           phone: row.phone ?? "",
           website: bi?.website ?? "",
           email: bi?.email ?? "",
@@ -1919,6 +2031,7 @@ export const generateBrandGraphicAI = createServerFn({ method: "POST" })
           template: data.template,
           hasLogo: Boolean(row.logo_url),
           hasBackgroundPhoto: Boolean(data.backgroundImageUrl),
+          profession,
         });
 
     // Model pinned here, not hardcoded as a bare literal: OpenAI shut down
@@ -1951,12 +2064,12 @@ export const generateBrandGraphicAI = createServerFn({ method: "POST" })
     // "the first image is the existing design to edit" ordinal language in
     // buildBrandGraphicRefinementPrompt above.
     if (isRefinement && data.baseImageUrl) {
-      formData.append("image[]", await fetchAsBlob(data.baseImageUrl), "previous-design.png");
+      formData.append("image[]", await fetchAsBlob(data.baseImageUrl, "previous design"), "previous-design.png");
     }
-    formData.append("image[]", await fetchAsBlob(row.headshot_url), "headshot.png");
-    if (row.logo_url) formData.append("image[]", await fetchAsBlob(row.logo_url), "logo.png");
+    formData.append("image[]", await fetchAsBlob(row.headshot_url, "headshot"), "headshot.png");
+    if (row.logo_url) formData.append("image[]", await fetchAsBlob(row.logo_url, "logo"), "logo.png");
     if (data.backgroundImageUrl)
-      formData.append("image[]", await fetchAsBlob(data.backgroundImageUrl), "background.png");
+      formData.append("image[]", await fetchAsBlob(data.backgroundImageUrl, "background photo"), "background.png");
 
     const res = await fetch("https://api.openai.com/v1/images/edits", {
       method: "POST",

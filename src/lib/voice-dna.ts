@@ -1808,7 +1808,7 @@ const BRAND_GRAPHIC_TEMPLATE_BRIEFS: Record<BrandGraphicTemplate, string> = {
   "photo-backdrop":
     "STYLE: Lifestyle photo backdrop. Use the provided website photo as a full-bleed background, subtly darkened/color-graded toward the brand color with a soft gradient overlay so text stays perfectly legible — never leave it bright/uncolored, and never leave text low-contrast. The headshot sits in a clean white-bordered circular badge, with the name and tagline in a semi-opaque rounded card/panel so they read clearly over the photo. This should feel like a real, published business's cover photo — warm, inviting, true to their actual business, not a stock-photo collage.",
   "centered-minimal":
-    "STYLE: Clean minimal centered. Soft, airy, light background in a gentle tint of the brand color (think warm cream, soft sage, or pale sand depending on the brand color given — never stark white, never a hard gradient). Headshot centered in a clean circular frame with a soft drop shadow. Name centered beneath it in confident, elegant typography (a refined serif or a clean bold sans — designer's choice), tagline centered below that in a lighter weight. Tasteful, generous whitespace. This should feel like a boutique professional practice's polished About page hero image.",
+    'STYLE: Clean minimal centered. Soft, airy, light background in a gentle tint of the brand color (think warm cream, soft sage, or pale sand depending on the brand color given — never stark white, never a hard gradient). Headshot centered in a clean circular frame with a soft drop shadow. Name centered beneath it in confident, elegant typography (a refined serif or a clean bold sans — designer\'s choice), tagline centered below that in a lighter weight. Tasteful, generous whitespace. This should feel like a boutique professional practice\'s polished About page hero image. IMPORTANT: "centered" and "airy" describe the ARRANGEMENT of the headshot/name/tagline relative to EACH OTHER, not the overall shape of the canvas — the canvas itself is a WIDE landscape banner, not a square or portrait card, and the headshot-plus-text group, taken together, must read as a short, wide horizontal cluster sitting in the middle of a much wider frame (see the composition constraint below for exact proportions) — never a tall stack that would look like a square Instagram post or a phone wallpaper if the sides were trimmed away.',
 };
 
 function buildBrandGraphicPrompt(opts: {
@@ -2084,6 +2084,34 @@ export const generateBrandGraphicAI = createServerFn({ method: "POST" })
     if (!b64) throw new Error("Image generation returned nothing usable — try again.");
 
     const buf = Buffer.from(b64, "base64");
+
+    // Added 2026-12-04 per Mike (Puja Yagnik's account): "the clean minimal
+    // came in a totally different format. All banners need to come out
+    // with the same dimensions." The "1536x1024" size parameter requested
+    // above is a request, not a guarantee — OpenAI's image models can and
+    // sometimes do return a different actual aspect ratio than asked for,
+    // most often when a prompt leans hard toward a centered/symmetric
+    // composition (as "Clean minimal" does) and the model drifts toward a
+    // squarer result that doesn't crop cleanly into a very wide banner.
+    // cropMasterGraphic (voice.tsx) always force-crops to the exact right
+    // OUTPUT pixel dimensions regardless, so a final downloaded file is
+    // never literally the wrong size — but a master image that came back
+    // far from landscape gets cropped badly (heads/text cut off), which is
+    // what actually looked "totally different." PNG's own IHDR chunk
+    // stores width/height in its first 24 bytes, no image library needed —
+    // reading it here catches a badly-shaped result BEFORE it's saved and
+    // shown as a design, with a clear, honest message instead of a broken
+    // preview, rather than catching it only after Mike notices.
+    if (buf.length > 24 && buf.toString("ascii", 12, 16) === "IHDR") {
+      const pngWidth = buf.readUInt32BE(16);
+      const pngHeight = buf.readUInt32BE(20);
+      if (pngWidth > 0 && pngHeight > 0 && pngWidth / pngHeight < 1.3) {
+        throw new Error(
+          "This design came back in the wrong shape (too square/tall for a landscape banner) — this can happen occasionally with this template. Try Generate graphics again.",
+        );
+      }
+    }
+
     const path = `${data.agentId}/brand/ai-graphics/${crypto.randomUUID()}.png`;
     const { error: uploadErr } = await supabaseAdmin.storage
       .from("media")

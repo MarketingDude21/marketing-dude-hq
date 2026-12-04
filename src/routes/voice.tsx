@@ -53,6 +53,7 @@ import {
   listMarketingAgents,
   sortAgentsByLastName,
   getAgentApprovalDots,
+  isRealEstateProfession,
   type MarketingAccess,
   type ChatMessageRow,
 } from "@/lib/marketing";
@@ -708,12 +709,67 @@ function VoiceWorkspace({
     }
   }
 
+  // Added 2026-12-04 per Mike (Puja Yagnik's account): "Generate graphics"
+  // failed with "Invalid file 'image[1]': unsupported mimetype
+  // ('image/svg+xml')" — her logo was uploaded as a plain SVG file, and
+  // generateBrandGraphicAI in voice-dna.ts just forwards whatever bytes are
+  // stored straight to OpenAI's image API, which only accepts JPEG/PNG/
+  // WEBP. Rasterizing SVG needs real image libraries (sharp/canvas) with no
+  // native-code equivalent available in this app's serverless Cloudflare
+  // Workers runtime, so this converts it the one place a real browser
+  // canvas IS available — right here, client-side, the moment someone
+  // picks the file — instead of ever storing a raw SVG in the first place.
+  // Any ordinary logo/headshot/background SVG round-trips through this with
+  // zero visible change to the person uploading it; see the server-side
+  // half of this fix (the SVG sniff in fetchAsBlob, voice-dna.ts) for what
+  // happens to logos that were already stored as SVG before this existed.
+  async function convertSvgToPngIfNeeded(file: File): Promise<File> {
+    const isSvg = file.type === "image/svg+xml" || /\.svg$/i.test(file.name);
+    if (!isSvg) return file;
+    const svgText = await file.text();
+    const url = URL.createObjectURL(new Blob([svgText], { type: "image/svg+xml" }));
+    try {
+      const img = new Image();
+      await new Promise<void>((resolve, reject) => {
+        img.onload = () => resolve();
+        img.onerror = () => reject(new Error("Couldn't read that SVG file — try exporting it as a PNG instead."));
+        img.src = url;
+      });
+      // Most logo SVGs declare a viewBox but no fixed pixel size, so
+      // naturalWidth/Height can come back small (or 0) — rendering at a
+      // sensible minimum keeps the logo crisp for the AI image generator
+      // rather than handing it a postage-stamp image.
+      const MIN_SIZE = 512;
+      let w = img.naturalWidth || MIN_SIZE;
+      let h = img.naturalHeight || MIN_SIZE;
+      if (Math.max(w, h) < MIN_SIZE) {
+        const scale = MIN_SIZE / Math.max(w, h);
+        w = Math.round(w * scale);
+        h = Math.round(h * scale);
+      }
+      const canvas = document.createElement("canvas");
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) throw new Error("Couldn't convert that SVG file — try exporting it as a PNG instead.");
+      ctx.drawImage(img, 0, 0, w, h);
+      const pngBlob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/png"));
+      if (!pngBlob) throw new Error("Couldn't convert that SVG file — try exporting it as a PNG instead.");
+      return new File([pngBlob], file.name.replace(/\.svg$/i, "") + ".png", { type: "image/png" });
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+  }
+
   async function uploadBrandAsset(file: File, kind: "headshot" | "logo") {
     setBrandAssetError(null);
     setUploadingKind(kind);
     try {
-      const { path, token } = await createBrandAssetUploadUrl({ data: { agentId, fileName: file.name, kind } });
-      const { error: uploadErr } = await supabase.storage.from("media").uploadToSignedUrl(path, token, file);
+      const uploadFile = await convertSvgToPngIfNeeded(file);
+      const { path, token } = await createBrandAssetUploadUrl({
+        data: { agentId, fileName: uploadFile.name, kind },
+      });
+      const { error: uploadErr } = await supabase.storage.from("media").uploadToSignedUrl(path, token, uploadFile);
       if (uploadErr) throw uploadErr;
       const result = await finalizeBrandAssetUpload({ data: { agentId, storagePath: path, kind } });
       if (kind === "headshot") setHeadshotUrl(result.url);
@@ -735,10 +791,11 @@ function VoiceWorkspace({
     setGraphicError(null);
     setUploadingCustomBackground(true);
     try {
+      const uploadFile = await convertSvgToPngIfNeeded(file);
       const { path, token } = await createBrandAssetUploadUrl({
-        data: { agentId, fileName: file.name, kind: "customBackground" },
+        data: { agentId, fileName: uploadFile.name, kind: "customBackground" },
       });
-      const { error: uploadErr } = await supabase.storage.from("media").uploadToSignedUrl(path, token, file);
+      const { error: uploadErr } = await supabase.storage.from("media").uploadToSignedUrl(path, token, uploadFile);
       if (uploadErr) throw uploadErr;
       const result = await finalizeBrandAssetUpload({ data: { agentId, storagePath: path, kind: "customBackground" } });
       setCustomBackgrounds((prev) => [...prev, result.url]);
@@ -2665,7 +2722,18 @@ function VoiceWorkspace({
                       { key: "instagram" as const, label: "Instagram bio", counter: true },
                       { key: "facebook" as const, label: "Facebook intro" },
                       { key: "linkedin" as const, label: "LinkedIn about" },
-                      { key: "realtorProfile" as const, label: "Realtor profile (Zillow / Trulia)" },
+                      // Profession (2026-12-02) — this tile's label used to
+                      // always say "Realtor profile (Zillow / Trulia)," even
+                      // for an attorney or lender. Those platforms are real
+                      // estate-only, so a non-realtor now just sees
+                      // "Professional profile" instead of a wrong platform
+                      // name — see isRealEstateProfession in marketing.ts.
+                      {
+                        key: "realtorProfile" as const,
+                        label: isRealEstateProfession(profession)
+                          ? "Realtor profile (Zillow / Trulia)"
+                          : "Professional profile",
+                      },
                       { key: "websiteAbout" as const, label: "Website / YouTube about" },
                     ] satisfies { key: keyof BrandBioResult; label: string; counter?: boolean }[]
                   ).map((variant) => {

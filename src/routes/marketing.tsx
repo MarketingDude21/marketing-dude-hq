@@ -84,6 +84,7 @@ import {
   getCarouselQuota,
   generateCarouselSlides,
   saveCarouselPost,
+  pickMonthlyCarouselCandidates,
   type UploadPostPlatform,
   type MarketingAccess,
   type MediaRow,
@@ -4670,9 +4671,13 @@ function PostCard({
         </div>
 
         {/* Added 2026-11-15 per Mike's screenshot: "beneath each social post
-            there should be a box that says schedule here." Posts only — an
-            email or video script has nothing for Upload-Post to post. */}
-        {post.content_type === "post" && <ScheduleToSocialBox agentId={agentId} post={post} onChanged={onChanged} />}
+            there should be a box that says schedule here." An email or
+            video script has nothing for Upload-Post to post, so this still
+            skips those — but as of 2026-12-06, Carousels can post directly
+            too (see scheduleAgentPostToSocial's own carousel branch). */}
+        {(post.content_type === "post" || post.content_type === "carousel") && (
+          <ScheduleToSocialBox agentId={agentId} post={post} onChanged={onChanged} />
+        )}
 
         {editorOpen && (
           <div className="mt-4 space-y-4 rounded-2xl border border-border bg-background/40 p-4">
@@ -8611,18 +8616,25 @@ function ContentCalendarTab({
     setGeneratingId(m.id);
     setActionErr(m.id, "");
     try {
-      const [scanSettled, calendarSettled] = await Promise.allSettled([
+      // UNIFIED 2026-12-06 alongside MonthWorkspace's own scanAndGenerate —
+      // this quick action only ever runs on a month with no content yet
+      // (see this function's own doc comment above and renderMonthCard
+      // below), so there's no prior-scanned-video list to pass; Reels and
+      // Carousels start this month from zero either way.
+      const [scanSettled, calendarSettled, reelsSettled, carouselsSettled] = await Promise.allSettled([
         scanMediaLibraryForMonth({ data: { agentId, month: m.month } }),
         generateMonthlyBatch({
           data: { agentId, monthId: m.id, month: m.month, useHashtags: false, useEmojis: false },
         }),
+        autoBuildMonthlyVideoReels(agentId, m.month, []),
+        autoBuildMonthlyCarousels(agentId, m.month),
       ]);
       // Land on MonthWorkspace either way — it shows exactly what came of
       // each half (the scan note mentions HEIC/dedup skips same as the
       // standalone Scan button there, and generated calendar items just
-      // show up in the grid). Only surface an error here if BOTH failed;
-      // one succeeding is a real result worth seeing, not a silent partial
-      // failure.
+      // show up in the grid). Only surface an error here if BOTH the photo
+      // scan and the calendar-item generation failed; Reels/Carousels never
+      // block landing on the workspace, same as the other two don't either.
       if (scanSettled.status === "rejected" && calendarSettled.status === "rejected") {
         const reason = scanSettled.reason instanceof Error ? scanSettled.reason.message : String(scanSettled.reason);
         setActionErr(m.id, reason);
@@ -8655,6 +8667,16 @@ function ContentCalendarTab({
           `Photo scan for social posts failed: ${scanSettled.reason instanceof Error ? scanSettled.reason.message : String(scanSettled.reason)}`,
         );
       }
+      parts.push(
+        reelsSettled.status === "fulfilled"
+          ? reelsSettled.value
+          : `Reels failed: ${reelsSettled.reason instanceof Error ? reelsSettled.reason.message : String(reelsSettled.reason)}`,
+      );
+      parts.push(
+        carouselsSettled.status === "fulfilled"
+          ? carouselsSettled.value
+          : `Carousels failed: ${carouselsSettled.reason instanceof Error ? carouselsSettled.reason.message : String(carouselsSettled.reason)}`,
+      );
       setPendingWorkspaceNote(parts.join(" "));
       setActiveMonth(m);
     } finally {
@@ -9103,6 +9125,135 @@ function downloadContentExport(posts: Post[], monthLabel: string) {
   });
 }
 
+// --- Monthly auto-mix helpers (2026-12-06) ---
+// Per Mike: "the content calendar's job is to create 4 reels per month, 2
+// carousels... and then the rest are just the image or the photo posts" —
+// one click of "Scan My Media Library for This Month's Content" should
+// build the WHOLE month, not just the photo posts. These two are module-
+// level (not closures over one component's state) specifically so both
+// entry points that build a month's content — MonthWorkspace's
+// scanAndGenerate() and the Months-list card's generateFromList() — call
+// the exact same logic instead of the two screens quietly drifting apart.
+
+// The Reels half — this used to be its own separate "Scan Videos" button
+// (scanVideos, now folded into scanAndGenerate below); the actual
+// frame-extract/caption/save logic is unchanged, just lifted out so it's
+// no longer tied to one component's state setters.
+const MAX_VIDEO_REELS_PER_MONTH = 4;
+
+async function autoBuildMonthlyVideoReels(
+  agentId: string,
+  month: string,
+  alreadyScannedVideoMediaIds: string[],
+): Promise<string> {
+  try {
+    const remainingSlots = MAX_VIDEO_REELS_PER_MONTH - alreadyScannedVideoMediaIds.length;
+    if (remainingSlots <= 0) {
+      return `This month already has its ${MAX_VIDEO_REELS_PER_MONTH} scanned video Reels — that's the monthly cap.`;
+    }
+    const res = await listAgentScannableVideos({
+      data: { agentId, maxVideos: remainingSlots, excludeFileIds: alreadyScannedVideoMediaIds },
+    });
+    if (!res.videos.length) return "No unused short-form videos found for Reels this month.";
+    const items: {
+      title: string;
+      content: string;
+      source: "library";
+      sourceId: string;
+      thumbnailUrl: string;
+      textOverlaySuggestions: string[];
+      mediaType: "video";
+      mediaUrl: string;
+    }[] = [];
+    const failures: string[] = [];
+    for (const v of res.videos) {
+      try {
+        const frames = await extractVideoFrames(v.url, 5);
+        const caption = await captionVideoFrames({ data: { agentId, frames, mediaId: v.id } });
+        items.push({
+          title: caption.description.slice(0, 60),
+          content: caption.suggestedPost,
+          source: "library",
+          sourceId: v.id,
+          thumbnailUrl: `data:image/jpeg;base64,${frames[0]}`,
+          textOverlaySuggestions: caption.textOverlaySuggestions,
+          mediaType: "video",
+          mediaUrl: v.url,
+        });
+      } catch (e) {
+        failures.push(e instanceof Error ? e.message : String(e));
+      }
+    }
+    if (items.length) {
+      await addPhotoPostsToBatch({ data: { agentId, month, items } });
+    }
+    const madeIt = alreadyScannedVideoMediaIds.length + items.length;
+    const failureSuffix =
+      failures.length > 0
+        ? ` (${failures.length} other video${failures.length === 1 ? "" : "s"} couldn't be read.)`
+        : "";
+    if (items.length === 0) {
+      return failures[0] ? `Reels: ${failures[0]}` : "No new videos could be scanned into Reels.";
+    }
+    return (
+      `Scanned ${items.length} video${items.length === 1 ? "" : "s"} into Reels (${madeIt} of ` +
+      `${MAX_VIDEO_REELS_PER_MONTH} this month).${failureSuffix}`
+    );
+  } catch (e) {
+    return `Scanning videos for Reels failed: ${e instanceof Error ? e.message : String(e)}`;
+  }
+}
+
+// The Carousel half — no "pick a photo, type a topic" step here (that's
+// still exactly what the manual Carousel tab in Individual Content does).
+// pickMonthlyCarouselCandidates does the picking AND the writing in one
+// vision call; this just composites each returned slide's text onto its
+// real photo (same client-side canvas step the manual tab uses, since this
+// server runtime has no image-compositing library available) and saves it.
+async function autoBuildMonthlyCarousels(agentId: string, month: string): Promise<string> {
+  try {
+    const result = await pickMonthlyCarouselCandidates({ data: { agentId, month } });
+    if (!result.picks.length) {
+      return result.remaining <= 0
+        ? "This month's 2 carousels are already built."
+        : "No unused photos were a strong enough fit for a carousel this month.";
+    }
+    let built = 0;
+    for (const pick of result.picks) {
+      const composed: CarouselSlide[] = [];
+      for (let i = 0; i < pick.slides.length; i++) {
+        const blob = await compositeTextOnPhoto(
+          pick.url,
+          [{ text: pick.slides[i]!, xPct: 50, yPct: 85, fontScale: 1.1 }],
+          "box",
+        );
+        const { path, token } = await createMediaUploadUrl({
+          data: { agentId, fileName: `carousel-slide-${i + 1}.jpg` },
+        });
+        const { error: uploadErr } = await supabase.storage.from("media").uploadToSignedUrl(path, token, blob);
+        if (uploadErr) throw uploadErr;
+        const { data: pub } = supabase.storage.from("media").getPublicUrl(path);
+        composed.push({ text: pick.slides[i]!, imageUrl: pub.publicUrl, mediaId: pick.mediaId });
+      }
+      await saveCarouselPost({
+        data: {
+          agentId,
+          month,
+          topic: pick.caption.slice(0, 60) || "Carousel",
+          caption: pick.caption,
+          format: "repeated-photo",
+          slides: composed,
+          sourceMediaId: pick.mediaId,
+        },
+      });
+      built++;
+    }
+    return `Auto-built ${built} carousel${built === 1 ? "" : "s"} from your photos — review ${built === 1 ? "it" : "them"} below.`;
+  } catch (e) {
+    return `Carousel auto-build failed: ${e instanceof Error ? e.message : String(e)}`;
+  }
+}
+
 function MonthWorkspace({
   agentId,
   isAdmin,
@@ -9164,14 +9315,6 @@ function MonthWorkspace({
     if (initialNote) onInitialNoteShown?.();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-  // "Scan Videos" — the Reels counterpart, added 2026-11-15 per Mike: "next
-  // to the blue button that says scan photos, there should just be a scan
-  // videos... it should do the exact same thing as the photo tool does."
-  // Own state for the same reason scanning/scanError/scanNote above are
-  // separate from generating/genError — these two scans run independently.
-  const [scanningVideos, setScanningVideos] = useState(false);
-  const [scanVideoError, setScanVideoError] = useState<string | null>(null);
-  const [scanVideoNote, setScanVideoNote] = useState<string | null>(null);
   const [posts, setPosts] = useState<Post[] | null>(null);
   const [postsError, setPostsError] = useState<string | null>(null);
   // Defaults open (2026-09-18, per Mike: "have it already open... I want that
@@ -9425,16 +9568,36 @@ function MonthWorkspace({
   // either side, never duplicates or replaces. Promise.allSettled so a
   // failure in one half (say, a transient error) never silently swallows
   // the other half's real result.
+  // REBUILT 2026-12-06 per Mike: "the content calendar's job is to create 4
+  // reels per month, 2 carousels... and then the rest are just the image or
+  // the photo posts... I want to put that within the content calendar right
+  // off the bat." This one click now builds the WHOLE month — photo posts,
+  // this month's manually-added calendar items (emails/video scripts),
+  // video Reels (up to 4/month, reusing the exact logic the old standalone
+  // "Scan Videos" button used — see autoBuildMonthlyVideoReels above), and
+  // Carousels (up to 2/month, AI-picked from the library — see
+  // autoBuildMonthlyCarousels above) — instead of needing 2 separate clicks
+  // (this button + the old "Scan Videos" button) plus a manual trip to the
+  // Carousel tab to fill out a complete month. All 4 run in parallel and
+  // never delete anything, so clicking this again just tops up whatever's
+  // still short of its own target.
   async function scanAndGenerate() {
     setScanning(true);
     setScanError(null);
     setScanNote(null);
     try {
-      const [scanSettled, calendarSettled] = await Promise.allSettled([
+      const alreadyScannedVideoIds = batchPosts
+        .filter((p) => p.metadata?.source === "library_video_scan")
+        .map((p) => p.metadata?.media_id)
+        .filter((id): id is string => Boolean(id));
+
+      const [scanSettled, calendarSettled, reelsSettled, carouselsSettled] = await Promise.allSettled([
         runLibraryScan(),
         generateMonthlyBatch({
           data: { agentId, monthId: folder.id, month: folder.month, useHashtags, useEmojis },
         }),
+        autoBuildMonthlyVideoReels(agentId, folder.month, alreadyScannedVideoIds),
+        autoBuildMonthlyCarousels(agentId, folder.month),
       ]);
 
       let newestBatchId: string | null = null;
@@ -9462,6 +9625,17 @@ function MonthWorkspace({
         );
       }
 
+      parts.push(
+        reelsSettled.status === "fulfilled"
+          ? reelsSettled.value
+          : `Reels failed: ${reelsSettled.reason instanceof Error ? reelsSettled.reason.message : String(reelsSettled.reason)}`,
+      );
+      parts.push(
+        carouselsSettled.status === "fulfilled"
+          ? carouselsSettled.value
+          : `Carousels failed: ${carouselsSettled.reason instanceof Error ? carouselsSettled.reason.message : String(carouselsSettled.reason)}`,
+      );
+
       if (newestBatchId) setLastBatchId(newestBatchId);
       setScanNote(parts.join(" "));
       loadPosts();
@@ -9469,114 +9643,6 @@ function MonthWorkspace({
       setScanError(e instanceof Error ? e.message : String(e));
     } finally {
       setScanning(false);
-    }
-  }
-
-  // "Scan Videos" — the Reels counterpart to Scan My Media Library, added
-  // 2026-11-15 per Mike: "next to the blue button that says scan photos,
-  // there should just be a scan videos. And it should do the exact same
-  // thing as the photo tool does." Can't be one server round trip like
-  // scanLibrary above — Claude's vision API reads images, not video bytes,
-  // and this server has no video decoder, so frames have to come from the
-  // browser (extractVideoFrames, same as the existing "Scan my videos" tool
-  // on the Reels chat tab) before a caption call can happen at all. Each
-  // video is captioned and saved as its own round trip; one failing doesn't
-  // stop the rest.
-  //
-  // Capped at 4 PER MONTH, not "4 per click" — per Mike: "we should be able
-  // to scan up to 4 videos per month... as long as it has them, it'll scan
-  // up to 4 per month." Unlike scanLibrary's photos (no ceiling, just click
-  // again for more), this counts how many library-scanned video Reels this
-  // month already has and only asks for the rest, refusing outright once 4
-  // exist — archiving or deleting one frees up a slot for a different video.
-  const MAX_VIDEO_REELS_PER_MONTH = 4;
-
-  async function scanVideos() {
-    setScanningVideos(true);
-    setScanVideoError(null);
-    setScanVideoNote(null);
-    try {
-      const alreadyScanned = batchPosts
-        .filter((p) => p.metadata?.source === "library_video_scan")
-        .map((p) => p.metadata?.media_id)
-        .filter((id): id is string => Boolean(id));
-      const remainingSlots = MAX_VIDEO_REELS_PER_MONTH - alreadyScanned.length;
-      if (remainingSlots <= 0) {
-        setScanVideoNote(
-          `This month already has its ${MAX_VIDEO_REELS_PER_MONTH} scanned video Reels — that's the monthly cap. ` +
-            "Archive or delete one below to make room for a different video.",
-        );
-        return;
-      }
-      const res = await listAgentScannableVideos({
-        data: { agentId, maxVideos: remainingSlots, excludeFileIds: alreadyScanned },
-      });
-      if (!res.videos.length) {
-        setScanVideoNote("No new unused short-form videos found in your Media Library — upload some, then scan again.");
-        return;
-      }
-      const items: {
-        title: string;
-        content: string;
-        source: "library";
-        sourceId: string;
-        thumbnailUrl: string;
-        textOverlaySuggestions: string[];
-        mediaType: "video";
-        mediaUrl: string;
-      }[] = [];
-      const failures: string[] = [];
-      for (const v of res.videos) {
-        try {
-          const frames = await extractVideoFrames(v.url, 5);
-          const caption = await captionVideoFrames({ data: { agentId, frames, mediaId: v.id } });
-          items.push({
-            title: caption.description.slice(0, 60),
-            content: caption.suggestedPost,
-            source: "library",
-            sourceId: v.id,
-            thumbnailUrl: `data:image/jpeg;base64,${frames[0]}`,
-            textOverlaySuggestions: caption.textOverlaySuggestions,
-            mediaType: "video",
-            mediaUrl: v.url,
-          });
-        } catch (e) {
-          failures.push(e instanceof Error ? e.message : String(e));
-        }
-      }
-      if (items.length) {
-        await addPhotoPostsToBatch({
-          data: { agentId, month: folder.month, batchId: activeBatchId ?? undefined, items },
-        });
-        loadPosts();
-      }
-      const madeIt = alreadyScanned.length + items.length;
-      // Honest about partial failure the same way scanLibrary's "created X
-      // of Y" is — a video that failed to extract frames or caption isn't
-      // silently dropped from the count.
-      const failureSuffix =
-        failures.length > 0
-          ? ` (${failures.length} other video${failures.length === 1 ? "" : "s"} couldn't be read.)`
-          : "";
-      if (items.length === 0) {
-        setScanVideoError(failures[0] ?? "Couldn't read any of those videos — try again.");
-      } else if (madeIt < MAX_VIDEO_REELS_PER_MONTH) {
-        setScanVideoNote(
-          `Scanned ${items.length} video${items.length === 1 ? "" : "s"} into Reels (${madeIt} of ` +
-            `${MAX_VIDEO_REELS_PER_MONTH} this month) — review ${items.length === 1 ? "it" : "them"} below. Upload more ` +
-            `short-form video to reach the cap.${failureSuffix}`,
-        );
-      } else {
-        setScanVideoNote(
-          `Scanned ${items.length} video${items.length === 1 ? "" : "s"} into Reels (${madeIt} of ` +
-            `${MAX_VIDEO_REELS_PER_MONTH} this month) — review ${items.length === 1 ? "it" : "them"} below before ` +
-            `anything's scheduled.${failureSuffix}`,
-        );
-      }
-    } catch (e) {
-      setScanVideoError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setScanningVideos(false);
     }
   }
 
@@ -9701,23 +9767,20 @@ function MonthWorkspace({
               <input type="checkbox" checked={useEmojis} onChange={(e) => setUseEmojis(e.target.checked)} />
               Add emojis to content
             </label>
+            {/* UNIFIED 2026-12-06 per Mike: "the content calendar's job is
+                to create 4 reels per month, 2 carousels... and then the
+                rest are just the image or the photo posts" — one click now
+                builds the whole month (photo posts, calendar items, Reels,
+                and Carousels); the separate "Scan Videos" button that used
+                to sit here is gone, its logic folded straight into this one
+                (see scanAndGenerate's own comment). */}
             <Button onClick={scanAndGenerate} disabled={scanning || docs === null}>
               {scanning ? "Scanning…" : "Scan My Media Library for This Month's Content"}
-            </Button>
-            {/* Reels counterpart, added 2026-11-15 per Mike: "next to the
-                blue button that says scan photos, there should just be a
-                scan videos." Same approve/edit/flag review as every other
-                post — nothing publishes itself just because it came from a
-                scan. */}
-            <Button variant="secondary" onClick={scanVideos} disabled={scanningVideos}>
-              {scanningVideos ? "Scanning…" : "Scan Videos"}
             </Button>
           </div>
         </div>
         {scanError && <p className="mt-2 text-xs text-destructive">{scanError}</p>}
         {scanNote && <p className="mt-2 text-xs text-muted-foreground">{scanNote}</p>}
-        {scanVideoError && <p className="mt-2 text-xs text-destructive">{scanVideoError}</p>}
-        {scanVideoNote && <p className="mt-2 text-xs text-muted-foreground">{scanVideoNote}</p>}
       </Card>
 
       {/* Moved here (right under Generate Now) 2026-09-29 per Mike: "Public

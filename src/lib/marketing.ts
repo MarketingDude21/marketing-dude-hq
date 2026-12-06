@@ -6375,6 +6375,11 @@ const BATCH_CONTENT_SOURCES = new Set([
   "drive_photo_scan",
   "library_photo_scan",
   "library_video_scan",
+  // Added 2026-12-06 alongside the same fix on the client (marketing.tsx's
+  // BATCH_SOURCES) — without this, a carousel survived "delete this
+  // month's content" / was skipped by "archive this month's content" below,
+  // since neither one recognized it as part of the month's batch.
+  "library_carousel_scan",
 ]);
 
 // Deletes a month's generated content for one agent so it can be
@@ -8406,6 +8411,16 @@ export const saveCarouselPost = createServerFn({ method: "POST" })
         month: data.month,
         metadata: {
           month: data.month,
+          // Added 2026-12-06 per Mike: a carousel — whether built by hand
+          // here or auto-picked by the monthly scan (autoBuildMonthlyCarousels,
+          // marketing.tsx) — needs to show up on the Content Calendar, not
+          // just under "Create Individual Posts." marketing.tsx's
+          // BATCH_SOURCES set is what decides that (shared by both tabs'
+          // opposite filters), and this metadata.source is how a post
+          // qualifies — without it, every carousel had no `source` at all
+          // and fell through to the wrong tab. See BATCH_SOURCES' own
+          // comment for the match.
+          source: "library_carousel_scan",
           carousel_format: data.format,
           carousel_slides: data.slides,
           media_id: data.sourceMediaId ?? null,

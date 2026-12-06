@@ -29,6 +29,13 @@
       "when": 1795582854501,
       "tag": "0003_add_onboarding_legacy_to_agents",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1796593118118,
+      "tag": "0004_agent_photos_thumbnail_url",
+      "breakpoints": true
     }
   ]
 }

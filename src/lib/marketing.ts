@@ -6459,8 +6459,17 @@ export const scheduleAgentPostToSocial = createServerFn({ method: "POST" })
     if (!post || post.agent_id !== data.agentId) throw new Error("Post not found for this agent.");
 
     const meta = (post.metadata ?? {}) as PostMetadata;
+    // Carousel (added 2026-12-06): every slide's image, in order, each as
+    // its own repeated photos[] field — confirmed against Upload-Post's own
+    // docs that photos[] takes multiple entries per request and Instagram
+    // automatically turns more than one into a real native swipeable
+    // carousel, rather than this app needing to post each slide separately.
+    // Worth a real live test on the first one scheduled, since their public
+    // docs don't spell out the carousel behavior as explicitly as the
+    // single-photo/video case below.
+    const carouselUrls = (meta.carousel_slides ?? []).map((s) => s.imageUrl).filter(Boolean);
     const mediaUrl = meta.media_url || meta.drive_download_url || meta.drive_thumbnail_url;
-    if (!mediaUrl) {
+    if (!carouselUrls.length && !mediaUrl) {
       throw new Error(
         "This post has no photo or video attached yet — Upload-Post needs media to post to Instagram/Facebook.",
       );
@@ -6475,15 +6484,17 @@ export const scheduleAgentPostToSocial = createServerFn({ method: "POST" })
     // and /upload (confirmed against Upload-Post's own docs,
     // docs.upload-post.com/api/upload-video) takes a single `video` field
     // instead of `photos[]`, defaulting Instagram's media_type to REELS.
-    const isVideo = meta.media_type === "video";
+    const isVideo = !carouselUrls.length && meta.media_type === "video";
 
     const form = new FormData();
     form.append("user", username);
     for (const p of data.platforms) form.append("platform[]", p);
-    if (isVideo) {
-      form.append("video", mediaUrl);
+    if (carouselUrls.length) {
+      for (const url of carouselUrls) form.append("photos[]", url);
+    } else if (isVideo) {
+      form.append("video", mediaUrl!);
     } else {
-      form.append("photos[]", mediaUrl);
+      form.append("photos[]", mediaUrl!);
     }
     form.append("title", post.content || post.title || "");
     // Omitted entirely for "Publish now" — see the scheduledDate comment
@@ -8306,6 +8317,16 @@ export const saveCarouselPost = createServerFn({ method: "POST" })
       caption: string;
       format: "multi-photo" | "repeated-photo";
       slides: CarouselSlide[];
+      // Added 2026-12-06 alongside the monthly auto-pick feature below —
+      // for a "repeated-photo" carousel there's exactly one real source
+      // photo, so this records it as the post's own metadata.media_id, the
+      // same field scanMediaLibraryForMonth's cross-month dedup already
+      // reads for every other content type. Without this, the same photo
+      // could get handed out again to a future photo-post scan even though
+      // it's already "used" as a carousel. Optional and harmless for a
+      // multi-photo carousel (several source photos, no single one to
+      // name) — left null there, matching the pre-existing behavior.
+      sourceMediaId?: string | null | undefined;
     }) => data,
   )
   .handler(async ({ data, context }): Promise<{ ok: true; id: string }> => {
@@ -8340,6 +8361,7 @@ export const saveCarouselPost = createServerFn({ method: "POST" })
           month: data.month,
           carousel_format: data.format,
           carousel_slides: data.slides,
+          media_id: data.sourceMediaId ?? null,
         },
       })
       .select("id")
@@ -8347,6 +8369,200 @@ export const saveCarouselPost = createServerFn({ method: "POST" })
     if (error) throw error;
     return { ok: true, id: row.id };
   });
+
+// "Scan My Media Library" auto-builds this month's carousel quota too —
+// added 2026-12-06 per Mike: "the AI should read some of the photos and
+// pick the 2 photos of the month that most likely would resonate into a
+// carousel." Unlike the manual Carousel tab (CarouselCreatorPanel), nobody
+// picks a photo or types a topic here — one vision call does both the
+// picking AND the writing: given a pool of this agent's unused photos, it
+// decides which ones (up to however many of the monthly 2 are left) truly
+// support being broken into a multi-slide "repeated-photo" carousel, and
+// writes each one's full slide breakdown. Deliberately picky, not
+// quota-filling: a photo with nothing to teach should come back unpicked,
+// not forced into a carousel it doesn't deserve — see the prompt's own
+// instruction on this. Always "repeated-photo" format (never multi-photo)
+// — per Mike, "90% of our users won't have multiple photos for the
+// carousel... it's really just a photo, but generation times 5" — so this
+// auto-pick path only ever needs ONE photo per carousel, which is also
+// exactly what makes a single vision call per batch (rather than per
+// carousel) possible. Returns the picks un-composited — slide IMAGES still
+// have to be composited client-side (same reason the manual Carousel tab
+// does it client-side: this server runtime has no image-compositing
+// library available), so the caller composites and calls saveCarouselPost
+// once per pick.
+const CAROUSEL_AUTOPICK_POOL = 10;
+
+export const pickMonthlyCarouselCandidates = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((data: { agentId: string; month: string }) => data)
+  .handler(
+    async ({
+      data,
+      context,
+    }): Promise<{
+      picks: { mediaId: string; url: string; caption: string; slides: string[] }[];
+      remaining: number;
+    }> => {
+      const email = (context.claims as { email?: string } | undefined)?.email;
+      await requireAgentAccess(context.userId, email, data.agentId);
+      const anthropicKey = process.env["ANTHROPIC_API_KEY"];
+      if (!anthropicKey)
+        throw new Error("Carousel Creator needs an ANTHROPIC_API_KEY secret — add it in Lovable Cloud → Secrets.");
+
+      const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+      const { data: existingRows, error: quotaErr } = await supabaseAdmin
+        .from("generated_posts")
+        .select("id")
+        .eq("agent_id", data.agentId)
+        .eq("content_type", "carousel")
+        .eq("month", data.month);
+      if (quotaErr) throw quotaErr;
+      const remaining = Math.max(0, CAROUSEL_MONTHLY_LIMIT - (existingRows?.length ?? 0));
+      if (remaining <= 0) return { picks: [], remaining: 0 };
+
+      const { data: agent } = await supabaseAdmin
+        .from("agents")
+        .select("full_name, market_area, voice_summary, voice_answers")
+        .eq("id", data.agentId)
+        .maybeSingle();
+      const agentName = agent?.full_name ?? undefined;
+      const agentCity = agent?.market_area ?? undefined;
+      const voiceDna = withContentBrandingStrategyOptional(agent?.voice_summary ?? undefined, agent?.voice_answers);
+      const learnedFeedback = await fetchLearnedFeedback(data.agentId);
+      const toneLine = CONTENT_TONE_DESCRIPTIONS[getAgentContentTone(agent?.voice_answers)];
+      const profession = getAgentProfession(agent?.voice_answers);
+      const isRE = isRealEstateProfession(profession);
+      const prof = profession?.trim() || "real estate agent";
+      const personLabel = isRE
+        ? `a real estate agent named ${agentName ?? "the agent"}`
+        : `${agentName ?? "the agent"}, a ${prof},`;
+
+      // Same cross-month/any-status dedup scanMediaLibraryForMonth uses,
+      // plus multi-photo carousel slide ids too (that function only ever
+      // checks a single metadata.media_id, which a multi-photo carousel
+      // never sets) — so a photo already spoken for by ANY generated post,
+      // of ANY content type, is never handed to Claude as a candidate here.
+      const { data: pendingMediaRows, error: pendingMediaErr } = await supabaseAdmin
+        .from("generated_posts")
+        .select("metadata")
+        .eq("agent_id", data.agentId);
+      if (pendingMediaErr) throw pendingMediaErr;
+      const excludeIds = new Set<string>();
+      for (const row of pendingMediaRows ?? []) {
+        const meta = row.metadata as {
+          media_id?: string | null;
+          carousel_slides?: { mediaId?: string | null }[];
+        } | null;
+        if (meta?.media_id) excludeIds.add(meta.media_id);
+        for (const s of meta?.carousel_slides ?? []) {
+          if (s?.mediaId) excludeIds.add(s.mediaId);
+        }
+      }
+
+      const { data: photos, error } = await supabaseAdmin
+        .from("agent_photos")
+        .select("id, url, notes, created_at")
+        .eq("agent_id", data.agentId)
+        .eq("media_type", "photo")
+        .eq("status", "available")
+        .order("created_at", { ascending: true })
+        .limit(60);
+      if (error) throw error;
+      const pool = (photos ?? []).filter((p) => p.url && !excludeIds.has(p.id)).slice(0, CAROUSEL_AUTOPICK_POOL);
+      if (!pool.length) return { picks: [], remaining };
+
+      const photoNotes = pool
+        .map((p, i) => (p.notes ? `Photo ${i + 1} — agent's own note: "${p.notes}"` : null))
+        .filter(Boolean)
+        .join("\n");
+
+      const prompt =
+        `You're deciding which of ${personLabel}'s own photos (if any) would make a genuinely great Instagram/Facebook CAROUSEL — a single photo repeated behind 4-6 slides, with only the on-image text changing each slide (a tip list, a short step-by-step, a myth-vs-fact, "signs you need an agent," that kind of thing).\n\n` +
+        `This format ONLY works well when a photo's content genuinely supports breaking one idea into several distinct points — most everyday photos (a simple posed headshot, a casual snapshot with nothing to teach) are better off as a normal single-caption post instead. Be honest and picky: picking 0 or 1 is completely fine if nothing in this batch truly earns it. Never force a carousel onto a photo that doesn't support one.\n\n` +
+        `VOICE DNA:\n${voiceDna ?? "Warm, authentic, conversational. Sounds like a real person."}\n\n` +
+        `${toneLine}\n\n` +
+        `You're looking at ${pool.length} numbered photos, in order, for ${agentCity ?? "their market"}.\n${photoNotes}\n\n` +
+        `Pick up to ${remaining} of these photos (fewer or zero is fine) that deserve the carousel treatment. For each one you pick, write its full carousel: an overall post caption (1-3 sentences, same voice/rules as any other post: no hyphens, no corporate language, no AI-tell phrases) and 4-6 short slide lines.\n\n` +
+        `${CAROUSEL_STRUCTURE_INSTRUCTION}\n\n` +
+        (learnedFeedback ?? "") +
+        EMOTIONAL_INTELLIGENCE_CHECK +
+        `\n\nRespond with ONLY raw JSON, no markdown fences, no commentary, in exactly this shape:\n` +
+        `{"selections":[{"photoNumber":2,"caption":"...","slides":["...","...","...","..."]}]}\n` +
+        `"selections" can be an empty array. "photoNumber" is 1-indexed, matching the numbered photos above.`;
+
+      let raw = "";
+      // Same "one free retry on a genuinely empty response" pattern used
+      // elsewhere in this file (captionVideoFramesInVoice, generateCarouselSlides).
+      for (let attempt = 0; attempt < 2 && !raw; attempt++) {
+        const imageBlocks = await Promise.all(
+          pool.map(async (p) => {
+            const imgRes = await fetch(p.url as string);
+            if (!imgRes.ok) return null;
+            const arrayBuffer = await imgRes.arrayBuffer();
+            const contentType = imgRes.headers.get("content-type") || "image/jpeg";
+            if (!CLAUDE_SUPPORTED_IMAGE_TYPES.includes(contentType)) return null;
+            return {
+              type: "image" as const,
+              source: {
+                type: "base64" as const,
+                media_type: contentType as "image/jpeg" | "image/png" | "image/gif" | "image/webp",
+                data: Buffer.from(arrayBuffer).toString("base64"),
+              },
+            };
+          }),
+        );
+        const validBlocks = imageBlocks.filter((b): b is NonNullable<(typeof imageBlocks)[number]> => b !== null);
+        if (!validBlocks.length) break;
+        const res = await fetch("https://api.anthropic.com/v1/messages", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "x-api-key": anthropicKey, "anthropic-version": "2023-06-01" },
+          body: JSON.stringify({
+            model: "claude-sonnet-5-5",
+            max_tokens: 1200,
+            messages: [{ role: "user", content: [...validBlocks, { type: "text", text: prompt }] }],
+          }),
+        });
+        const json = (await res.json()) as { content?: { text?: string }[]; error?: { message?: string } };
+        if (!res.ok) throw new Error(json.error?.message ?? `Claude API error (${res.status})`);
+        raw = (json.content ?? [])
+          .map((b) => b.text ?? "")
+          .join("")
+          .trim();
+      }
+      if (!raw) return { picks: [], remaining };
+
+      // Defensive JSON parse — strip a markdown fence if Claude added one
+      // anyway, despite being told not to; never throw on a malformed
+      // response, just come back empty so the caller's note says so
+      // honestly instead of this whole scan failing outright.
+      const cleaned = raw
+        .replace(/^```(?:json)?\s*/i, "")
+        .replace(/```\s*$/i, "")
+        .trim();
+      let parsed: { selections?: { photoNumber?: number; caption?: string; slides?: string[] }[] };
+      try {
+        parsed = JSON.parse(cleaned) as typeof parsed;
+      } catch {
+        return { picks: [], remaining };
+      }
+      const picks: { mediaId: string; url: string; caption: string; slides: string[] }[] = [];
+      const usedIdx = new Set<number>();
+      for (const sel of (parsed.selections ?? []).slice(0, remaining)) {
+        const idx = (sel.photoNumber ?? 0) - 1;
+        if (usedIdx.has(idx)) continue;
+        const photo = pool[idx];
+        const slides = (sel.slides ?? [])
+          .map((s) => String(s).trim())
+          .filter(Boolean)
+          .slice(0, 6);
+        if (!photo || !sel.caption || slides.length < 4) continue;
+        usedIdx.add(idx);
+        picks.push({ mediaId: photo.id, url: photo.url as string, caption: String(sel.caption).trim(), slides });
+      }
+      return { picks, remaining };
+    },
+  );
 
 // Re-runs captionPhotoInVoice on the CURRENT photo attached to a post —
 // added 2026-09-29 per Mike: "you could rescan the photo" (a follow-up on

@@ -83,6 +83,59 @@ async function resizeImage(file: File, maxEdge = 2000, quality = 0.85): Promise<
   return new File([blob], file.name.replace(/\.\w+$/, ".jpg"), { type: "image/jpeg" });
 }
 
+// Captures one real static frame of a video, client-side, at upload time —
+// added 2026-12-06 per Mike's mobile test: "on mobile, I can't see the
+// thumbnail of the videos either." Same helper as the authenticated Media
+// tab's (marketing.tsx), duplicated here rather than shared, matching this
+// file's existing pattern. Best-effort: returns null (never throws) on any
+// failure, so a video that can't be captured just falls back to today's
+// existing <video> behavior.
+async function captureVideoThumbnail(file: File): Promise<Blob | null> {
+  const url = URL.createObjectURL(file);
+  try {
+    const video = document.createElement("video");
+    video.muted = true;
+    video.playsInline = true;
+    video.preload = "auto";
+    video.src = url;
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error("timed out loading video")), 8_000);
+      video.onloadeddata = () => {
+        clearTimeout(timer);
+        resolve();
+      };
+      video.onerror = () => {
+        clearTimeout(timer);
+        reject(new Error("couldn't load this video"));
+      };
+    });
+    const duration = video.duration || 0;
+    const seekTo = Number.isFinite(duration) && duration > 0 ? Math.min(0.5, duration / 4) : 0;
+    await new Promise<void>((resolve) => {
+      const onSeeked = () => {
+        video.removeEventListener("seeked", onSeeked);
+        resolve();
+      };
+      video.addEventListener("seeked", onSeeked);
+      video.currentTime = seekTo;
+      setTimeout(resolve, 2_000);
+    });
+    const width = video.videoWidth || 720;
+    const height = video.videoHeight || 1280;
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return null;
+    ctx.drawImage(video, 0, 0, width, height);
+    return await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.8));
+  } catch {
+    return null;
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
 // FIXED (2026-09-23) — this is the actual root cause of Mike's "it just
 // froze" report. iPhone videos are commonly HEVC-encoded .MOV files, and
 // Safari's `loadedmetadata` event for that format doesn't reliably fire in
@@ -254,8 +307,37 @@ function PublicMediaUploadPage() {
           "Uploading the file",
         );
         if (uploadErr) throw uploadErr;
+
+        // Best-effort real thumbnail capture for videos (2026-12-06) — see
+        // captureVideoThumbnail's own comment. Never blocks or fails the
+        // upload itself if it can't produce one.
+        let thumbnailStoragePath: string | null = null;
+        if (isVideo) {
+          const thumbBlob = await captureVideoThumbnail(file);
+          if (thumbBlob) {
+            try {
+              const thumbFile = new File([thumbBlob], `${toUpload.name.replace(/\.\w+$/, "")}-thumb.jpg`, {
+                type: "image/jpeg",
+              });
+              const { path: thumbPath, uploadToken: thumbToken } = await withTimeout(
+                createPublicMediaUploadUrl({ data: { token, fileName: thumbFile.name } }),
+                STEP_TIMEOUT_MS,
+                "Getting a thumbnail upload slot",
+              );
+              const { error: thumbUploadErr } = await withTimeout(
+                supabase.storage.from("media").uploadToSignedUrl(thumbPath, thumbToken, thumbFile),
+                STEP_TIMEOUT_MS,
+                "Uploading the thumbnail",
+              );
+              if (!thumbUploadErr) thumbnailStoragePath = thumbPath;
+            } catch {
+              // Best-effort — the video still uploads fine with no thumbnail.
+            }
+          }
+        }
+
         await withTimeout(
-          finalizePublicMediaUpload({ data: { token, storagePath: path, mediaType } }),
+          finalizePublicMediaUpload({ data: { token, storagePath: path, mediaType, thumbnailStoragePath } }),
           STEP_TIMEOUT_MS,
           "Saving the upload",
         );
@@ -396,7 +478,19 @@ function PublicMediaUploadPage() {
                     {media.map((m) => (
                       <div key={m.id} className="overflow-hidden rounded-2xl border border-border bg-glass">
                         {m.media_type === "video"
-                          ? m.url && <video src={m.url} controls className="aspect-square w-full object-cover" />
+                          ? m.url && (
+                              // poster added 2026-12-06 per Mike's mobile
+                              // test ("can't see the thumbnail of the
+                              // videos") — see captureVideoThumbnail above.
+                              <video
+                                src={m.url}
+                                controls
+                                poster={m.thumbnail_url ?? undefined}
+                                preload="metadata"
+                                playsInline
+                                className="aspect-square w-full object-cover"
+                              />
+                            )
                           : m.url && (
                               <img src={m.url} alt={m.caption ?? ""} className="aspect-square w-full object-cover" />
                             )}

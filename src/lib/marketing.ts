@@ -405,6 +405,12 @@ export type PostMetadata = {
   // own photos. See the ReelPhoto type and the addReelPhotoFrom.../
   // updateReelPhotoInstructions/removeReelPhoto functions below.
   reel_photos?: ReelPhoto[] | undefined;
+  // Carousel Creator (2026-12-06) — see CarouselSlide/generateCarouselSlides/
+  // saveCarouselPost below. A carousel post (content_type "carousel") has no
+  // single-photo fields above at all — every slide's image lives here,
+  // in order, as its own entry.
+  carousel_format?: "multi-photo" | "repeated-photo" | undefined;
+  carousel_slides?: CarouselSlide[] | undefined;
   // The AI's suggested on-screen-text lines for this post's photo/video,
   // carried over from the Scan My Photos chat bubble that created it (see
   // captionPhotoInVoice) — added 2026-11-06 alongside moving the text-overlay
@@ -444,7 +450,7 @@ export type PostMetadata = {
   upload_post_timezone?: string | null | undefined;
   upload_post_status?: string | null | undefined;
   upload_post_facebook_page_id?: string | null | undefined;
-  [key: string]: string | number | boolean | null | undefined | EmailPhoto[] | ReelPhoto[] | string[];
+  [key: string]: string | number | boolean | null | undefined | EmailPhoto[] | ReelPhoto[] | CarouselSlide[] | string[];
 };
 
 // Fixed tag vocabulary for the native Media library, ported from the old
@@ -804,6 +810,12 @@ function collectUsedMedia(metadata: unknown): { mediaIds: string[]; driveFileIds
   for (const photo of multiPhotos) {
     if (photo.source === "library" && photo.mediaId) mediaIds.push(photo.mediaId);
     if (photo.source === "drive" && photo.driveFileId) driveFileIds.push(photo.driveFileId);
+  }
+
+  // Carousel Creator (2026-12-06) — always library-sourced, see CarouselSlide.
+  const carouselSlides = Array.isArray(meta?.carousel_slides) ? (meta!.carousel_slides as CarouselSlide[]) : [];
+  for (const slide of carouselSlides) {
+    if (slide.mediaId) mediaIds.push(slide.mediaId);
   }
 
   return { mediaIds: Array.from(new Set(mediaIds)), driveFileIds: Array.from(new Set(driveFileIds)) };
@@ -1580,6 +1592,23 @@ export type ReelPhoto = {
   // Same addition as EmailPhoto.mediaId, same day/reason — see its comment.
   mediaId?: string | null | undefined;
   driveFileId?: string | null | undefined;
+};
+
+// Carousel Creator (2026-12-06) — one entry per slide, already in display
+// order. Always library-sourced (the carousel picker only ever offers the
+// agent's own Media Library, not Drive — see generateCarouselSlides below),
+// so unlike EmailPhoto/ReelPhoto there's no driveFileId variant to carry.
+// imageUrl is the FINISHED image (the real photo with this slide's text
+// already composited onto it client-side via compositeTextOnPhoto in
+// marketing.tsx) — not a background to render later, the actual picture.
+export type CarouselSlide = {
+  text: string;
+  imageUrl: string;
+  // The agent_photos.id this slide's photo came from — read by
+  // collectUsedMedia below so approving a carousel marks its underlying
+  // library photos "used," same as every other library-sourced content type.
+  // For "repeated-photo" carousels every slide shares the same mediaId.
+  mediaId?: string | null | undefined;
 };
 
 // Fetches a post, confirms it belongs to this agent AND is actually a
@@ -8067,6 +8096,256 @@ export const addPhotoPostsToBatch = createServerFn({ method: "POST" })
     const { error } = await supabaseAdmin.from("generated_posts").insert(rows);
     if (error) throw error;
     return { ok: true, created: rows.length };
+  });
+
+// ============================================================================
+// Carousel Creator (2026-12-06) — per the individual-posts-hub-scoping.md
+// plan (prepared 2026-09-21, approach confirmed 2026-12-01): two formats,
+// built together. Both use REAL photos from the agent's own Media Library —
+// not an AI-generated background — so there's no new image-generation API
+// call anywhere here: Claude only ever writes the short per-slide text, and
+// that text gets composited onto the real photo client-side via the exact
+// same compositeTextOnPhoto engine the Reels text-overlay tool already uses
+// (marketing.tsx) — "safe text placement, style presets, Voice-DNA-grounded
+// short copy" the scoping doc called out as already proven in production.
+// Format 1 ("multi-photo"): 4-7 real photos, one per slide, Claude SEES all
+// of them together in one vision call so the per-slide lines read as one
+// story, not several unrelated captions. Format 2 ("repeated-photo"): one
+// photo repeats behind every slide and only the text changes (the "Rule 1,
+// Rule 2" idea) — no vision call needed, since the text is about the TOPIC,
+// not what's literally in that one repeated photo.
+// ============================================================================
+
+// Confirmed 2026-12-01: "pull 2/month from each agent's own photo library" —
+// a hard monthly cap (unlike the softer real-estate-nod "budget" above,
+// Mike's own word here was "quota"), counted per saved carousel POST, not
+// per photo/slide — one carousel pulling 7 photos still only counts once.
+const CAROUSEL_MONTHLY_LIMIT = 2;
+
+export const getCarouselQuota = createServerFn({ method: "GET" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((data: { agentId: string; month: string }) => data)
+  .handler(async ({ data, context }): Promise<{ used: number; limit: number; remaining: number }> => {
+    const email = (context.claims as { email?: string } | undefined)?.email;
+    await requireAgentAccess(context.userId, email, data.agentId);
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+    const { data: rows, error } = await supabaseAdmin
+      .from("generated_posts")
+      .select("id")
+      .eq("agent_id", data.agentId)
+      .eq("content_type", "carousel")
+      .eq("month", data.month);
+    if (error) throw error;
+    const used = rows?.length ?? 0;
+    return { used, limit: CAROUSEL_MONTHLY_LIMIT, remaining: Math.max(0, CAROUSEL_MONTHLY_LIMIT - used) };
+  });
+
+const CAROUSEL_STRUCTURE_INSTRUCTION =
+  'Structure it the proven way carousels actually convert: slide 1 is a bold, scroll-stopping HOOK (a question, a bold claim, a number — never a greeting or "Hi everyone"), the middle slides each make ONE clear point building toward the topic, and the LAST slide is a clear call to action ("DM me," "Save this for later," "Which one are you?", or similar). Every single slide\'s text is read on a phone in under a second — keep each one under 10 words, no exceptions, no sentence that needs a second read.';
+
+// Shared CAPTION:/SLIDE n: parser for both formats below.
+function parseCarouselResponse(raw: string, expectedSlides: number): { caption: string; slideTexts: string[] } {
+  const captionMatch = raw.match(/CAPTION:\s*([\s\S]+?)(?=\n\s*SLIDE\s+1\s*:|$)/i);
+  const slideTexts: string[] = [];
+  for (let i = 1; i <= expectedSlides; i++) {
+    const m = raw.match(new RegExp(`SLIDE\\s+${i}\\s*:\\s*(.+)`, "i"));
+    slideTexts.push(m ? m[1]!.trim().replace(/^["'""]+|["'""]+$/g, "") : "");
+  }
+  return { caption: captionMatch ? captionMatch[1]!.trim() : (raw.split("\n")[0] ?? ""), slideTexts };
+}
+
+export const generateCarouselSlides = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator(
+    (data: {
+      agentId: string;
+      month: string;
+      format: "multi-photo" | "repeated-photo";
+      topic: string;
+      // multi-photo: one entry per selected photo, IN SLIDE ORDER (4-7 of
+      // them) — Claude sees all of them in one call. repeated-photo: a
+      // single entry (just so the generated copy has real context on hand,
+      // even though the text itself isn't tied to what's literally in this
+      // one photo) plus a requested slide count.
+      photos: { url: string; mediaId: string }[];
+      slideCount?: number | undefined; // repeated-photo only; ignored for multi-photo (always = photos.length)
+    }) => data,
+  )
+  .handler(async ({ data, context }): Promise<{ caption: string; slides: { text: string }[] }> => {
+    const email = (context.claims as { email?: string } | undefined)?.email;
+    await requireAgentAccess(context.userId, email, data.agentId);
+    const anthropicKey = process.env["ANTHROPIC_API_KEY"];
+    if (!anthropicKey)
+      throw new Error("Carousel Creator needs an ANTHROPIC_API_KEY secret — add it in Lovable Cloud → Secrets.");
+    if (!data.photos.length) throw new Error("Pick at least one photo first.");
+
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+    const { data: existingRows, error: quotaErr } = await supabaseAdmin
+      .from("generated_posts")
+      .select("id")
+      .eq("agent_id", data.agentId)
+      .eq("content_type", "carousel")
+      .eq("month", data.month);
+    if (quotaErr) throw quotaErr;
+    if ((existingRows?.length ?? 0) >= CAROUSEL_MONTHLY_LIMIT) {
+      throw new Error(
+        `You've already created ${CAROUSEL_MONTHLY_LIMIT} carousels this month — that's this month's limit.`,
+      );
+    }
+
+    const { data: agent } = await supabaseAdmin
+      .from("agents")
+      .select("full_name, market_area, voice_summary, voice_answers")
+      .eq("id", data.agentId)
+      .maybeSingle();
+    const agentName = agent?.full_name ?? undefined;
+    const agentCity = agent?.market_area ?? undefined;
+    const voiceDna = withContentBrandingStrategyOptional(agent?.voice_summary ?? undefined, agent?.voice_answers);
+    const learnedFeedback = await fetchLearnedFeedback(data.agentId);
+    const toneLine = CONTENT_TONE_DESCRIPTIONS[getAgentContentTone(agent?.voice_answers)];
+    const profession = getAgentProfession(agent?.voice_answers);
+    const isRE = isRealEstateProfession(profession);
+    const prof = profession?.trim() || "real estate agent";
+    const personLabel = isRE
+      ? `a real estate agent named ${agentName ?? "the agent"}`
+      : `${agentName ?? "the agent"}, a ${prof},`;
+    const topic = data.topic.trim() || "something true to who you are, your market, or your work this month";
+
+    if (data.format === "multi-photo") {
+      const slideCount = data.photos.length;
+      const prompt =
+        `You are creating an Instagram/Facebook CAROUSEL post (a multi-slide swipe post) for ${personLabel} in ${agentCity ?? "their city"}.\n\n` +
+        `VOICE DNA:\n${voiceDna ?? "Warm, authentic, conversational. Sounds like a real person."}\n\n` +
+        `${toneLine}\n\n` +
+        `The ${slideCount} images above are this agent's own real photos, given to you IN ORDER — this image order IS the slide order (image 1 = slide 1, image 2 = slide 2, and so on). Look at all ${slideCount} together and write ONE short line of on-image text for each slide so the whole set tells one story or makes one point about this topic: "${topic}" — grounded in what's actually in these photos, not generic.\n\n` +
+        `${CAROUSEL_STRUCTURE_INSTRUCTION}\n\n` +
+        "Also write one short overall caption for the post itself (1-3 sentences, the thing that shows under the carousel, not on any slide) — same voice, same rules as any other post: no hyphens, no corporate language, no AI-tell phrases.\n\n" +
+        (learnedFeedback ?? "") +
+        EMOTIONAL_INTELLIGENCE_CHECK +
+        `\n\nOutput format EXACTLY:\nCAPTION: [the overall post caption]\n${Array.from({ length: slideCount }, (_, i) => `SLIDE ${i + 1}: [short on-image text for slide ${i + 1}]`).join("\n")}`;
+
+      let raw = "";
+      // Same "one free retry on a genuinely empty response" pattern as
+      // captionVideoFramesInVoice above — re-fetches the photos fresh each
+      // attempt rather than caching bytes across the loop, since this is at
+      // most 2 attempts and keeps the code simple.
+      for (let attempt = 0; attempt < 2 && !raw; attempt++) {
+        const imageBlocks = await Promise.all(
+          data.photos.map(async (p) => {
+            const imgRes = await fetch(p.url);
+            if (!imgRes.ok) throw new Error(`Couldn't load one of these photos (${imgRes.status}).`);
+            const arrayBuffer = await imgRes.arrayBuffer();
+            const contentType = imgRes.headers.get("content-type") || "image/jpeg";
+            if (!CLAUDE_SUPPORTED_IMAGE_TYPES.includes(contentType)) {
+              throw new Error(`One of these photos is a format Claude can't read directly (${contentType}).`);
+            }
+            return {
+              type: "image" as const,
+              source: {
+                type: "base64" as const,
+                media_type: contentType as "image/jpeg" | "image/png" | "image/gif" | "image/webp",
+                data: Buffer.from(arrayBuffer).toString("base64"),
+              },
+            };
+          }),
+        );
+        const res = await fetch("https://api.anthropic.com/v1/messages", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "x-api-key": anthropicKey, "anthropic-version": "2023-06-01" },
+          body: JSON.stringify({
+            model: "claude-sonnet-5-5",
+            max_tokens: 700,
+            messages: [{ role: "user", content: [...imageBlocks, { type: "text", text: prompt }] }],
+          }),
+        });
+        const json = (await res.json()) as { content?: { text?: string }[]; error?: { message?: string } };
+        if (!res.ok) throw new Error(json.error?.message ?? `Claude API error (${res.status})`);
+        raw = (json.content ?? [])
+          .map((b) => b.text ?? "")
+          .join("")
+          .trim();
+      }
+      if (!raw) throw new Error("Carousel generation came back empty — try again.");
+      const { caption, slideTexts } = parseCarouselResponse(raw, slideCount);
+      if (!caption || slideTexts.every((t) => !t)) {
+        throw new Error("Carousel generation didn't come back usable — try again.");
+      }
+      return { caption, slides: slideTexts.map((text, i) => ({ text: text || `Slide ${i + 1}` })) };
+    }
+
+    // repeated-photo: no vision call needed — see the block comment above
+    // this whole section for why.
+    const slideCount = Math.min(6, Math.max(4, data.slideCount ?? 5));
+    const prompt =
+      `You are creating an Instagram/Facebook CAROUSEL post (a multi-slide swipe post) for ${personLabel} in ${agentCity ?? "their city"}. One photo repeats behind every slide — only the short on-image text changes each slide (think "Rule 1 / Rule 2 / Rule 3" or "Lesson 1 / Lesson 2").\n\n` +
+      `VOICE DNA:\n${voiceDna ?? "Warm, authentic, conversational. Sounds like a real person."}\n\n` +
+      `${toneLine}\n\n` +
+      `Write exactly ${slideCount} short lines breaking down this topic: "${topic}"\n\n` +
+      `${CAROUSEL_STRUCTURE_INSTRUCTION}\n\n` +
+      "Also write one short overall caption for the post itself (1-3 sentences, the thing that shows under the carousel, not on any slide) — same voice, same rules as any other post: no hyphens, no corporate language, no AI-tell phrases.\n\n" +
+      (learnedFeedback ?? "") +
+      EMOTIONAL_INTELLIGENCE_CHECK +
+      `\n\nOutput format EXACTLY:\nCAPTION: [the overall post caption]\n${Array.from({ length: slideCount }, (_, i) => `SLIDE ${i + 1}: [short on-image text for slide ${i + 1}]`).join("\n")}`;
+
+    const raw = await callClaude(anthropicKey, prompt, 700);
+    if (!raw) throw new Error("Carousel generation came back empty — try again.");
+    const { caption, slideTexts } = parseCarouselResponse(raw, slideCount);
+    if (!caption || slideTexts.every((t) => !t)) {
+      throw new Error("Carousel generation didn't come back usable — try again.");
+    }
+    return { caption, slides: slideTexts.map((text, i) => ({ text: text || `Slide ${i + 1}` })) };
+  });
+
+export const saveCarouselPost = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator(
+    (data: {
+      agentId: string;
+      month: string;
+      topic: string;
+      caption: string;
+      format: "multi-photo" | "repeated-photo";
+      slides: CarouselSlide[];
+    }) => data,
+  )
+  .handler(async ({ data, context }): Promise<{ ok: true; id: string }> => {
+    const email = (context.claims as { email?: string } | undefined)?.email;
+    await requireAgentAccess(context.userId, email, data.agentId);
+    if (!data.slides.length) throw new Error("Nothing to save — generate the slides first.");
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+    // Re-checked here too (not just in generateCarouselSlides) — the save is
+    // the moment this actually counts against the quota for good.
+    const { data: existingRows, error: quotaErr } = await supabaseAdmin
+      .from("generated_posts")
+      .select("id")
+      .eq("agent_id", data.agentId)
+      .eq("content_type", "carousel")
+      .eq("month", data.month);
+    if (quotaErr) throw quotaErr;
+    if ((existingRows?.length ?? 0) >= CAROUSEL_MONTHLY_LIMIT) {
+      throw new Error(
+        `You've already created ${CAROUSEL_MONTHLY_LIMIT} carousels this month — that's this month's limit.`,
+      );
+    }
+    const { data: row, error } = await supabaseAdmin
+      .from("generated_posts")
+      .insert({
+        agent_id: data.agentId,
+        content: data.caption.trim(),
+        content_type: "carousel",
+        title: data.topic.trim().slice(0, 60) || "Carousel",
+        status: "pending",
+        month: data.month,
+        metadata: {
+          month: data.month,
+          carousel_format: data.format,
+          carousel_slides: data.slides,
+        },
+      })
+      .select("id")
+      .single();
+    if (error) throw error;
+    return { ok: true, id: row.id };
   });
 
 // Re-runs captionPhotoInVoice on the CURRENT photo attached to a post —

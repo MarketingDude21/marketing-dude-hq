@@ -930,8 +930,16 @@ function PublicEmailPhotosPanel({
                         }`}
                       >
                         {m.media_type === "video" ? (
-                          m.url ? (
-                            <video src={m.url} className="aspect-square w-full object-cover" />
+                          m.thumbnail_url ? (
+                            <img src={m.thumbnail_url} alt="" className="aspect-square w-full object-cover" />
+                          ) : m.url ? (
+                            <video
+                              src={m.url}
+                              className="aspect-square w-full object-cover"
+                              muted
+                              playsInline
+                              preload="metadata"
+                            />
                           ) : (
                             <div className="flex aspect-square w-full items-center justify-center bg-muted text-[10px] text-muted-foreground">
                               video
@@ -1408,8 +1416,16 @@ function PublicReelPhotosPanel({
                         }`}
                       >
                         {m.media_type === "video" ? (
-                          m.url ? (
-                            <video src={m.url} className="aspect-square w-full object-cover" />
+                          m.thumbnail_url ? (
+                            <img src={m.thumbnail_url} alt="" className="aspect-square w-full object-cover" />
+                          ) : m.url ? (
+                            <video
+                              src={m.url}
+                              className="aspect-square w-full object-cover"
+                              muted
+                              playsInline
+                              preload="metadata"
+                            />
                           ) : (
                             <div className="flex aspect-square w-full items-center justify-center bg-muted text-[10px] text-muted-foreground">
                               video
@@ -1880,8 +1896,16 @@ function PublicPostCard({
                               }`}
                             >
                               {m.media_type === "video" ? (
-                                m.url ? (
-                                  <video src={m.url} className="aspect-square w-full object-cover" />
+                                m.thumbnail_url ? (
+                                  <img src={m.thumbnail_url} alt="" className="aspect-square w-full object-cover" />
+                                ) : m.url ? (
+                                  <video
+                                    src={m.url}
+                                    className="aspect-square w-full object-cover"
+                                    muted
+                                    playsInline
+                                    preload="metadata"
+                                  />
                                 ) : (
                                   <div className="flex aspect-square w-full items-center justify-center bg-muted text-[10px] text-muted-foreground">
                                     video

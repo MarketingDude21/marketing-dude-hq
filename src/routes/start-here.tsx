@@ -170,8 +170,30 @@ function StepsChecklist({ agentId }: { agentId: string }) {
             linkTo="/media"
             linkLabel="Upload"
           />
+          {/* Step 3/4 swapped 2026-12-06 per Mike: "Make Build Your Database
+          Step 4 not step 3, Create first months content is step 3." Asked
+          him directly first since the app has no separate way to tell
+          whether content has actually been created yet — it only knows a
+          client is "ready for content" once their database is built — and
+          he picked the simple relabel/reorder over building a real,
+          independent "has content been created" check: Build Your Database
+          (now Step 4, shown second of this pair) still has to finish before
+          Create your first month's content (now Step 3, shown first) counts
+          as done/unlocked, same as it always has — the lockedNote below
+          says so plainly instead of pointing at "Step 3," which would now
+          be circular. */}
           <StepRow
             stepNumber={3}
+            title="Create your first month's content"
+            description="Once your database is built, your team generates your first month's content, and Create My Monthly Content + Individual Content both unlock."
+            done={progress.step3Database}
+            locked={!progress.step3Database}
+            lockedNote="Finish Build Your Database first."
+            linkTo={progress.step3Database ? "/marketing" : undefined}
+            linkLabel="Open"
+          />
+          <StepRow
+            stepNumber={4}
             title="Build Your Database"
             description="Upload your contacts so your team can build out your real database for you."
             done={progress.step3Database}
@@ -179,16 +201,6 @@ function StepsChecklist({ agentId }: { agentId: string }) {
             lockedNote="Upload your photos first."
             linkTo="/database"
             linkLabel="Upload"
-          />
-          <StepRow
-            stepNumber={4}
-            title="Create your first month's content"
-            description="Once your database is built, your team generates your first month's content, and Create My Monthly Content + Individual Content both unlock."
-            done={progress.step3Database}
-            locked={!progress.step3Database}
-            lockedNote="Finish Step 3 first."
-            linkTo={progress.step3Database ? "/marketing" : undefined}
-            linkLabel="Open"
           />
         </div>
       </Card>

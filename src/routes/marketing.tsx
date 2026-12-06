@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from "react";
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { useServerFn } from "@tanstack/react-start";
 import { AppShell, useOnboardingProgressContext } from "@/components/AppShell";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { supabase } from "@/integrations/supabase/client";
@@ -82,6 +81,9 @@ import {
   scheduleAgentPostToSocial,
   cancelAgentPostSchedule,
   refreshAgentPostScheduleStatus,
+  getCarouselQuota,
+  generateCarouselSlides,
+  saveCarouselPost,
   type UploadPostPlatform,
   type MarketingAccess,
   type MediaRow,
@@ -93,6 +95,7 @@ import {
   type UnsplashResult,
   type EmailPhoto,
   type ReelPhoto,
+  type CarouselSlide,
   type ArchivedBatchSummary,
   type ChatMode,
   type ChatMessageRow,
@@ -104,7 +107,6 @@ import {
   getAgentApprovalDots,
 } from "@/lib/marketing";
 import { getStoredAdminAgent, setStoredAdminAgent } from "@/lib/admin-agent-selection";
-import { sendEmailToSweetAssist } from "@/lib/sweet-assist-draft.functions";
 // Connect status lives in voice-dna.ts (the "Connect Facebook & Instagram"
 // card on My Brand writes it) — read-only here, just to know whether the
 // schedule box below should show platform options or a "connect first"
@@ -183,9 +185,9 @@ type Post = {
 // (2026-09-18) for a clearer, more obviously-categorized layout with icons.
 // Order is fixed: posts, then Canva templates, then emails, then video
 // scripts.
-type ContentCategory = "post" | "canva" | "email" | "video";
+type ContentCategory = "post" | "canva" | "email" | "video" | "carousel";
 
-const CATEGORY_ORDER: ContentCategory[] = ["post", "canva", "email", "video"];
+const CATEGORY_ORDER: ContentCategory[] = ["post", "canva", "email", "video", "carousel"];
 
 // The three metadata.source values that mean "this post belongs to a
 // month's calendar batch" — already fully reviewable on the "Generate My
@@ -230,9 +232,16 @@ const CATEGORY_META: Record<ContentCategory, { label: string; icon: string; acce
     icon: "🎬",
     accent: "border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300",
   },
+  // Added 2026-12-06 — see CarouselCreatorPanel/saveCarouselPost.
+  carousel: {
+    label: "Carousels",
+    icon: "🖼️",
+    accent: "border-rose-500/30 bg-rose-500/10 text-rose-700 dark:text-rose-300",
+  },
 };
 
 function categorizePost(post: Post): ContentCategory {
+  if (post.content_type === "carousel") return "carousel";
   if (post.content_type === "email") return "email";
   if (post.content_type === "video") return "video";
   // Widened 2026-11-15 per Mike, re: the new "Scan Videos" button: "The
@@ -2047,6 +2056,301 @@ async function extractVideoFrames(url: string, frameCount = 5): Promise<string[]
   return frames;
 }
 
+// Carousel Creator (2026-12-06) — per individual-posts-hub-scoping.md
+// (prepared 2026-09-21, both formats confirmed 2026-12-01). Deliberately
+// NOT built on gpt-image-1/2 AI-generated backgrounds — both formats use
+// the agent's own REAL photos, so this is just text generation
+// (generateCarouselSlides in marketing.ts) plus the exact same client-side
+// compositeTextOnPhoto engine the Reels text-overlay tool already uses —
+// zero new per-image API cost, and the agent's brand kit (their own real
+// photos) is already "on brand" by definition, no template needed.
+const CAROUSEL_MULTI_MIN = 4;
+const CAROUSEL_MULTI_MAX = 7;
+
+function CarouselCreatorPanel({ agentId, onSaved }: { agentId: string; onSaved: () => void }) {
+  const month = new Date().toISOString().slice(0, 7);
+  const [quota, setQuota] = useState<{ used: number; limit: number; remaining: number } | null>(null);
+  const [photos, setPhotos] = useState<MediaRow[] | null>(null);
+  const [format, setFormat] = useState<"multi-photo" | "repeated-photo">("multi-photo");
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [topic, setTopic] = useState("");
+  const [overlayStyle, setOverlayStyle] = useState<TextOverlayStyle>("box");
+  const [generating, setGenerating] = useState(false);
+  const [compositing, setCompositing] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [saved, setSaved] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [caption, setCaption] = useState("");
+  const [slides, setSlides] = useState<CarouselSlide[] | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    getCarouselQuota({ data: { agentId, month } })
+      .then((q) => {
+        if (!cancelled) setQuota(q);
+      })
+      .catch(() => {
+        /* quota display is a nice-to-have — generate/save still enforce it server-side either way */
+      });
+    listMarketingMedia({ data: { agentId, status: "available" } })
+      .then((rows) => {
+        if (!cancelled) setPhotos(rows.filter((r) => r.media_type === "photo" && r.url));
+      })
+      .catch((e) => {
+        if (!cancelled) setError(e instanceof Error ? e.message : String(e));
+      });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [agentId]);
+
+  function togglePhoto(id: string) {
+    setSelectedIds((prev) => {
+      if (format === "repeated-photo") return prev.includes(id) ? [] : [id];
+      if (prev.includes(id)) return prev.filter((x) => x !== id);
+      if (prev.length >= CAROUSEL_MULTI_MAX) return prev;
+      return [...prev, id];
+    });
+  }
+
+  function switchFormat(f: "multi-photo" | "repeated-photo") {
+    setFormat(f);
+    setSelectedIds((prev) => (f === "repeated-photo" ? prev.slice(0, 1) : prev));
+    setCaption("");
+    setSlides(null);
+    setSaved(false);
+    setError(null);
+  }
+
+  async function handleGenerate() {
+    if (!photos) return;
+    const chosen = selectedIds
+      .map((id) => photos.find((p) => p.id === id))
+      .filter((p): p is MediaRow => Boolean(p?.url));
+    if (format === "multi-photo" && chosen.length < CAROUSEL_MULTI_MIN) {
+      setError(`Pick at least ${CAROUSEL_MULTI_MIN} photos for this format.`);
+      return;
+    }
+    if (format === "repeated-photo" && chosen.length !== 1) {
+      setError("Pick one photo for this format.");
+      return;
+    }
+    setGenerating(true);
+    setError(null);
+    setSlides(null);
+    setSaved(false);
+    try {
+      const result = await generateCarouselSlides({
+        data: {
+          agentId,
+          month,
+          format,
+          topic,
+          photos: chosen.map((p) => ({ url: p.url!, mediaId: p.id })),
+          slideCount: format === "repeated-photo" ? 5 : undefined,
+        },
+      });
+      setCaption(result.caption);
+      setGenerating(false);
+      setCompositing(true);
+      // Composite each slide onto its real photo right here in the browser
+      // — bottom-center placement, same safe-feeling default the Reels
+      // text-overlay tool uses, then upload the FINISHED image (reusing the
+      // existing signed-upload-URL pattern — no new Storage plumbing).
+      const composed: CarouselSlide[] = [];
+      for (let i = 0; i < result.slides.length; i++) {
+        const photo = format === "multi-photo" ? chosen[i]! : chosen[0]!;
+        const blob = await compositeTextOnPhoto(
+          photo.url!,
+          [{ text: result.slides[i]!.text, xPct: 50, yPct: 85, fontScale: 1.1 }],
+          overlayStyle,
+        );
+        const { path, token } = await createMediaUploadUrl({
+          data: { agentId, fileName: `carousel-slide-${i + 1}.jpg` },
+        });
+        const { error: uploadErr } = await supabase.storage.from("media").uploadToSignedUrl(path, token, blob);
+        if (uploadErr) throw uploadErr;
+        const { data: pub } = supabase.storage.from("media").getPublicUrl(path);
+        composed.push({ text: result.slides[i]!.text, imageUrl: pub.publicUrl, mediaId: photo.id });
+      }
+      setSlides(composed);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setGenerating(false);
+      setCompositing(false);
+    }
+  }
+
+  async function handleSave() {
+    if (!slides || !slides.length) return;
+    setSaving(true);
+    setError(null);
+    try {
+      await saveCarouselPost({ data: { agentId, month, topic, caption, format, slides } });
+      setSaved(true);
+      setSlides(null);
+      setSelectedIds([]);
+      setTopic("");
+      setCaption("");
+      getCarouselQuota({ data: { agentId, month } })
+        .then(setQuota)
+        .catch(() => {});
+      onSaved();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  const atLimit = quota ? quota.remaining <= 0 : false;
+
+  return (
+    <div className="mt-4 space-y-4 rounded-2xl border border-border bg-background/40 p-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="text-xs text-muted-foreground">
+          A multi-slide swipe post built from your own real photos — one photo per slide, or one photo repeated with
+          changing text each slide.
+        </p>
+        {quota && (
+          <p className="shrink-0 text-xs font-semibold text-muted-foreground">
+            {quota.used} of {quota.limit} used this month
+          </p>
+        )}
+      </div>
+
+      {atLimit && !slides && !saved && (
+        <p className="rounded-xl border border-border bg-glass p-3 text-xs text-muted-foreground">
+          You've used this month's {quota!.limit} carousels already — more open up next month.
+        </p>
+      )}
+
+      {saved && (
+        <p className="text-sm font-semibold text-primary">
+          Saved — open it from the Content Calendar below to review, approve, or flag it.
+        </p>
+      )}
+
+      {!atLimit && !saved && (
+        <>
+          <div className="flex gap-1 rounded-full border border-border bg-glass p-1 w-fit">
+            {(["multi-photo", "repeated-photo"] as const).map((f) => (
+              <button
+                key={f}
+                onClick={() => switchFormat(f)}
+                className={`rounded-full px-4 py-1.5 text-sm font-medium transition-colors ${
+                  format === f ? "bg-secondary text-foreground" : "text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                {f === "multi-photo" ? "Multiple photos" : "One photo, repeated"}
+              </button>
+            ))}
+          </div>
+
+          <div>
+            <span className="text-xs font-medium text-muted-foreground">
+              {format === "multi-photo"
+                ? `Pick ${CAROUSEL_MULTI_MIN}-${CAROUSEL_MULTI_MAX} photos, in the order you want them to appear`
+                : "Pick one photo to repeat behind every slide"}
+            </span>
+            {photos === null ? (
+              <p className="mt-2 text-sm text-muted-foreground">Loading your photos…</p>
+            ) : photos.length === 0 ? (
+              <p className="mt-2 text-sm text-muted-foreground">No available photos yet — add some in Media first.</p>
+            ) : (
+              <div className="mt-2 flex flex-wrap gap-2">
+                {photos.map((p) => {
+                  const idx = selectedIds.indexOf(p.id);
+                  const selected = idx !== -1;
+                  return (
+                    <button
+                      key={p.id}
+                      onClick={() => togglePhoto(p.id)}
+                      className={`relative h-16 w-16 shrink-0 overflow-hidden rounded-lg border-2 transition-colors ${
+                        selected ? "border-primary" : "border-transparent hover:border-border"
+                      }`}
+                    >
+                      <img src={p.url ?? ""} alt="" className="size-full object-cover" />
+                      {selected && format === "multi-photo" && (
+                        <span className="absolute right-1 top-1 flex size-5 items-center justify-center rounded-full bg-primary text-[10px] font-bold text-primary-foreground">
+                          {idx + 1}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          <label className="block">
+            <span className="text-xs font-medium text-muted-foreground">Topic or angle</span>
+            <input
+              value={topic}
+              onChange={(e) => setTopic(e.target.value)}
+              placeholder={format === "multi-photo" ? "Our top 5 moving tips" : "Why staging matters"}
+              className="mt-1 w-full rounded-xl border border-border bg-background/60 px-3 py-2 text-sm outline-none ring-ring transition focus:ring-2"
+            />
+          </label>
+
+          <div>
+            <span className="text-xs font-medium text-muted-foreground">Text style</span>
+            <div className="mt-1.5 flex flex-wrap gap-1 rounded-full border border-border bg-glass p-1 w-fit">
+              {(["white", "box", "yellow", "outline"] as TextOverlayStyle[]).map((s) => (
+                <button
+                  key={s}
+                  onClick={() => setOverlayStyle(s)}
+                  className={`rounded-full px-3 py-1 text-xs font-medium capitalize transition-colors ${
+                    overlayStyle === s ? "bg-secondary text-foreground" : "text-muted-foreground hover:text-foreground"
+                  }`}
+                >
+                  {s}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <Button onClick={handleGenerate} disabled={generating || compositing}>
+            {generating ? "Writing your slides…" : compositing ? "Building your slides…" : "Generate carousel"}
+          </Button>
+        </>
+      )}
+
+      {error && <p className="text-xs text-destructive">{error}</p>}
+
+      {slides && slides.length > 0 && (
+        <div className="space-y-3 rounded-2xl border border-border bg-glass p-4">
+          <p className="text-sm font-semibold">Preview</p>
+          <p className="text-sm text-muted-foreground">{caption}</p>
+          <div className="flex gap-3 overflow-x-auto pb-1">
+            {slides.map((s, i) => (
+              <div key={i} className="w-32 shrink-0 overflow-hidden rounded-xl border border-border bg-muted">
+                <img src={s.imageUrl} alt={`Slide ${i + 1}`} className="aspect-[4/5] w-full object-cover" />
+              </div>
+            ))}
+          </div>
+          <div className="flex items-center gap-3">
+            <Button onClick={handleSave} disabled={saving}>
+              {saving ? "Saving…" : "Save as draft post"}
+            </Button>
+            <button
+              onClick={() => {
+                setSlides(null);
+                setCaption("");
+              }}
+              className="text-xs font-medium text-muted-foreground underline hover:text-foreground"
+            >
+              Discard and start over
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 function ChatHub({
   agentId,
   driveFolderId,
@@ -2074,6 +2378,14 @@ function ChatHub({
   const [confirmingClear, setConfirmingClear] = useState(false);
   const [clearing, setClearing] = useState(false);
   const bottomRef = useRef<HTMLDivElement>(null);
+  // Carousel Creator (2026-12-06) — unlike every other tab here, Carousel
+  // isn't a chat thread at all (no topic fits a back-and-forth conversation
+  // the way "write me a post" does — it's pick photos, pick a topic,
+  // generate, save), so it gets its own panel instead of plugging into the
+  // agent_chat_messages thread machinery above. Kept as a separate boolean
+  // rather than adding "carousel" to ChatMode so none of that machinery
+  // (loadMessages, send, clearThread) needs to know this tab exists.
+  const [showCarousel, setShowCarousel] = useState(false);
 
   // Scoped to the active mode (2026-11-13) — switching tabs now loads THAT
   // tab's own thread, not a shared one across every mode.
@@ -2223,8 +2535,9 @@ function ChatHub({
       <h3 className="font-display text-sm font-semibold">What Kind Of Content Do You Want To Create?</h3>
       <p className="mt-1 text-xs text-muted-foreground">
         Each tab below is its own thread, grounded in your Voice DNA — brainstorm in Idea Factory, ask for an email or a
-        video script, get local Reel ideas, or scan your photos. Everything here is a draft until you save it as a post.
-        Tap the mic and just talk — that's the fastest way to feed your Marketing Dude.
+        video script, get local Reel ideas, scan your photos, or build a multi-slide Carousel. Everything here is a
+        draft until you save it as a post. Tap the mic and just talk — that's the fastest way to feed your Marketing
+        Dude.
       </p>
 
       {/* REDESIGNED 2026-11-15 per Mike, off a screenshot of this wrapping
@@ -2245,114 +2558,132 @@ function ChatHub({
         {(["post", "email", "video_script", "reels", "photo_scan"] as ChatMode[]).map((m) => (
           <button
             key={m}
-            onClick={() => setMode(m)}
+            onClick={() => {
+              setShowCarousel(false);
+              setMode(m);
+            }}
             className={`shrink-0 whitespace-nowrap rounded-full px-4 py-1.5 text-sm font-medium transition-colors ${
-              mode === m ? "bg-secondary text-foreground" : "text-muted-foreground hover:text-foreground"
+              !showCarousel && mode === m
+                ? "bg-secondary text-foreground"
+                : "text-muted-foreground hover:text-foreground"
             }`}
           >
             {CHAT_MODE_LABELS[m]}
           </button>
         ))}
+        {/* Unlocked 2026-12-06 — see individual-posts-hub-scoping.md: both
+            formats confirmed 2026-12-01 (default to each agent's own brand
+            kit, no hand-designed template needed), so this is no longer
+            blocked on anything from Mike. */}
         <button
-          disabled
-          title="Coming soon — unlocks once a carousel brand/template direction is set"
-          className="shrink-0 cursor-not-allowed whitespace-nowrap rounded-full px-4 py-1.5 text-sm font-medium text-muted-foreground/50"
+          onClick={() => setShowCarousel(true)}
+          className={`shrink-0 whitespace-nowrap rounded-full px-4 py-1.5 text-sm font-medium transition-colors ${
+            showCarousel ? "bg-secondary text-foreground" : "text-muted-foreground hover:text-foreground"
+          }`}
         >
-          Carousel (coming soon)
+          Carousel
         </button>
       </div>
 
-      <div className="mt-2 flex justify-end">
-        {messages !== null &&
-          messages.length > 0 &&
-          (confirmingClear ? (
-            <div className="flex items-center gap-2 text-xs">
-              <span className="text-muted-foreground">Clear this {CHAT_MODE_LABELS[mode].toLowerCase()} thread?</span>
-              <Button variant="danger" onClick={clearThread} disabled={clearing}>
-                {clearing ? "Clearing…" : "Yes, clear"}
+      {showCarousel ? (
+        <CarouselCreatorPanel agentId={agentId} onSaved={onSavedPost} />
+      ) : (
+        <>
+          <div className="mt-2 flex justify-end">
+            {messages !== null &&
+              messages.length > 0 &&
+              (confirmingClear ? (
+                <div className="flex items-center gap-2 text-xs">
+                  <span className="text-muted-foreground">
+                    Clear this {CHAT_MODE_LABELS[mode].toLowerCase()} thread?
+                  </span>
+                  <Button variant="danger" onClick={clearThread} disabled={clearing}>
+                    {clearing ? "Clearing…" : "Yes, clear"}
+                  </Button>
+                  <button
+                    onClick={() => setConfirmingClear(false)}
+                    className="text-muted-foreground underline hover:text-foreground"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              ) : (
+                <button
+                  onClick={() => setConfirmingClear(true)}
+                  title="Starts this thread fresh — nothing is ever deleted, your Marketing Dude still remembers everything"
+                  className="text-xs font-medium text-muted-foreground underline hover:text-foreground"
+                >
+                  Clear thread
+                </button>
+              ))}
+          </div>
+
+          <div className="mt-4 max-h-[420px] min-h-[160px] space-y-3 overflow-y-auto rounded-2xl border border-border bg-background/40 p-4">
+            {messages === null && <p className="text-sm text-muted-foreground">Loading your thread…</p>}
+            {messages !== null && messages.length === 0 && (
+              <p className="text-sm text-muted-foreground">
+                Nothing here yet — say what you want made, or switch to "Scan my photos" below.
+              </p>
+            )}
+            {(messages ?? []).map((m) => (
+              <ChatMessageBubble key={m.id} msg={m} agentId={agentId} onSaved={onSavedPost} />
+            ))}
+            <div ref={bottomRef} />
+          </div>
+
+          {error && <p className="mt-2 text-xs text-destructive">{error}</p>}
+
+          {mode === "photo_scan" ? (
+            <div className="mt-3">
+              <Button onClick={scanPhotos} disabled={scanning}>
+                {scanning ? "Scanning…" : "Scan my photos"}
               </Button>
-              <button
-                onClick={() => setConfirmingClear(false)}
-                className="text-muted-foreground underline hover:text-foreground"
-              >
-                Cancel
-              </button>
             </div>
           ) : (
-            <button
-              onClick={() => setConfirmingClear(true)}
-              title="Starts this thread fresh — nothing is ever deleted, your Marketing Dude still remembers everything"
-              className="text-xs font-medium text-muted-foreground underline hover:text-foreground"
-            >
-              Clear thread
-            </button>
-          ))}
-      </div>
-
-      <div className="mt-4 max-h-[420px] min-h-[160px] space-y-3 overflow-y-auto rounded-2xl border border-border bg-background/40 p-4">
-        {messages === null && <p className="text-sm text-muted-foreground">Loading your thread…</p>}
-        {messages !== null && messages.length === 0 && (
-          <p className="text-sm text-muted-foreground">
-            Nothing here yet — say what you want made, or switch to "Scan my photos" below.
-          </p>
-        )}
-        {(messages ?? []).map((m) => (
-          <ChatMessageBubble key={m.id} msg={m} agentId={agentId} onSaved={onSavedPost} />
-        ))}
-        <div ref={bottomRef} />
-      </div>
-
-      {error && <p className="mt-2 text-xs text-destructive">{error}</p>}
-
-      {mode === "photo_scan" ? (
-        <div className="mt-3">
-          <Button onClick={scanPhotos} disabled={scanning}>
-            {scanning ? "Scanning…" : "Scan my photos"}
-          </Button>
-        </div>
-      ) : (
-        <div className="mt-3 space-y-2">
-          {/* Added 2026-11-14 per Mike: "the reels section has to have the
-              ability to scan videos and create the text from it based on
-              what they are doing in video... just like scan your photos
-              works now." Sits above the normal chat input rather than
-              replacing it — brainstorming reel ideas by chatting and
-              scanning an actual filmed video are two different ways into
-              this same tab, not alternatives to each other. */}
-          {mode === "reels" && (
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-dashed border-border bg-background/40 px-3 py-2">
-              <p className="text-xs text-muted-foreground">
-                Or let your Marketing Dude watch a short-form video you haven't used yet and write the idea straight
-                from what's actually happening in it.
-              </p>
-              <Button variant="secondary" onClick={scanVideos} disabled={scanningVideos}>
-                {scanningVideos ? "Watching…" : "Scan my videos"}
+            <div className="mt-3 space-y-2">
+              {/* Added 2026-11-14 per Mike: "the reels section has to have the
+                  ability to scan videos and create the text from it based on
+                  what they are doing in video... just like scan your photos
+                  works now." Sits above the normal chat input rather than
+                  replacing it — brainstorming reel ideas by chatting and
+                  scanning an actual filmed video are two different ways into
+                  this same tab, not alternatives to each other. */}
+              {mode === "reels" && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-dashed border-border bg-background/40 px-3 py-2">
+                  <p className="text-xs text-muted-foreground">
+                    Or let your Marketing Dude watch a short-form video you haven't used yet and write the idea straight
+                    from what's actually happening in it.
+                  </p>
+                  <Button variant="secondary" onClick={scanVideos} disabled={scanningVideos}>
+                    {scanningVideos ? "Watching…" : "Scan my videos"}
+                  </Button>
+                </div>
+              )}
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                  {mode === "email"
+                    ? "What's the email about"
+                    : mode === "video_script"
+                      ? "What's the video about"
+                      : mode === "reels"
+                        ? "I need reel ideas for…"
+                        : "What's on your mind"}
+                </span>
+                <MicButton value={draft} onChange={setDraft} />
+              </div>
+              <AutoResizeTextarea
+                value={draft}
+                onChange={setDraft}
+                minHeightPx={60}
+                placeholder="Talk to your Marketing Dude…"
+                className="min-h-[60px] w-full rounded-xl border border-border bg-glass px-3 py-2 text-sm outline-none"
+              />
+              <Button onClick={send} disabled={sending || !draft.trim()}>
+                {sending ? "Writing…" : "Send"}
               </Button>
             </div>
           )}
-          <div className="flex items-center justify-between">
-            <span className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-              {mode === "email"
-                ? "What's the email about"
-                : mode === "video_script"
-                  ? "What's the video about"
-                  : mode === "reels"
-                    ? "I need reel ideas for…"
-                    : "What's on your mind"}
-            </span>
-            <MicButton value={draft} onChange={setDraft} />
-          </div>
-          <AutoResizeTextarea
-            value={draft}
-            onChange={setDraft}
-            minHeightPx={60}
-            placeholder="Talk to your Marketing Dude…"
-            className="min-h-[60px] w-full rounded-xl border border-border bg-glass px-3 py-2 text-sm outline-none"
-          />
-          <Button onClick={send} disabled={sending || !draft.trim()}>
-            {sending ? "Writing…" : "Send"}
-          </Button>
-        </div>
+        </>
       )}
     </Card>
   );
@@ -3498,46 +3829,6 @@ function ReelPhotosPanel({
   );
 }
 
-// "Send to Sweet Assist" (2026-12-03) — saved emails only; the server loads
-// the post, owner email, subject and body itself from the post id.
-const SA_DRAFT_MESSAGES = {
-  ok: "Draft created in Sweet Assist. Open Video Email > Drafts.",
-  not_enabled: "Video Email is not enabled on this Sweet Assist account.",
-  not_found: "No Sweet Assist account found for this email.",
-  failed: "Could not send to Sweet Assist. Please try again.",
-} as const;
-
-function SendToSweetAssistButton({ postId }: { postId: string }) {
-  const send = useServerFn(sendEmailToSweetAssist);
-  const [sending, setSending] = useState(false);
-  const [msg, setMsg] = useState<{ text: string; ok: boolean } | null>(null);
-  async function onClick() {
-    setSending(true);
-    setMsg(null);
-    try {
-      const { result, message } = await send({ data: { postId } });
-      const text = result === "not_enabled" && message ? message : SA_DRAFT_MESSAGES[result];
-      setMsg({ text, ok: result === "ok" });
-    } catch {
-      setMsg({ text: SA_DRAFT_MESSAGES.failed, ok: false });
-    } finally {
-      setSending(false);
-    }
-  }
-  return (
-    <>
-      <button
-        onClick={onClick}
-        disabled={sending}
-        className="ml-2 mt-2 rounded-full border border-border bg-glass px-3 py-1 text-xs font-semibold transition-colors hover:bg-secondary disabled:opacity-50"
-      >
-        {sending ? "Sending..." : "Send to Sweet Assist"}
-      </button>
-      {msg && <p className={`mt-1 text-xs ${msg.ok ? "text-primary" : "text-destructive"}`}>{msg.text}</p>}
-    </>
-  );
-}
-
 function PostCard({
   post,
   agentId,
@@ -3968,6 +4259,33 @@ function PostCard({
         {isReel && (
           <ReelPhotosPanel post={post} agentId={agentId} driveFolderId={driveFolderId} onChanged={onChanged} />
         )}
+        {/* Carousel (2026-12-06) — read-only slide strip for now. Every
+            slide's text is already baked into its image (composited
+            client-side when it was generated — see CarouselCreatorPanel),
+            so there's nothing to edit here yet; changing a slide means
+            building a new carousel. Approve/Flag/Delete below still work on
+            the post as a whole, same as any other content type. */}
+        {post.content_type === "carousel" && (
+          <div className="mb-3">
+            <div className="flex gap-2 overflow-x-auto pb-1">
+              {(post.metadata?.carousel_slides ?? []).map((slide, i) => (
+                <a
+                  key={i}
+                  href={slide.imageUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="w-28 shrink-0 overflow-hidden rounded-xl border border-border bg-muted"
+                  title="Open full size"
+                >
+                  <img src={slide.imageUrl} alt={`Slide ${i + 1}`} className="aspect-[4/5] w-full object-cover" />
+                </a>
+              ))}
+            </div>
+            <p className="mt-1.5 text-[11px] text-muted-foreground">
+              {(post.metadata?.carousel_slides ?? []).length} slides · tap one to open it full size
+            </p>
+          </div>
+        )}
         {post.content_type === "post" && !isReel && (
           <div className="mb-3">
             {photoUrl && (
@@ -4284,7 +4602,6 @@ function PostCard({
         >
           {copied ? "Copied!" : "Copy"}
         </button>
-        {post.content_type === "email" && <SendToSweetAssistButton postId={post.id} />}
 
         {post.metadata?.canva_link && (
           <>
@@ -8511,6 +8828,7 @@ const DOCX_SECTION_TITLE: Record<ContentCategory, string> = {
   canva: "REELS", // relabeled from "CANVA TEMPLATES" 2026-09-30, see CATEGORY_META above
   email: "EMAILS",
   video: "VIDEO SCRIPTS",
+  carousel: "CAROUSELS", // added 2026-12-06 for the new Carousel Creator content type
 };
 
 // FIXED (2026-10-22) per Mike: "the links need to be the image or video
@@ -8704,6 +9022,37 @@ async function buildContentDocxBlob(batchPosts: Post[], monthLabel: string): Pro
             }),
           );
           children.push(new Paragraph({ text: `Photo 1: ${p.metadata.unsplash_photographer}` }));
+        }
+      }
+
+      // Carousel slides — added 2026-12-06 alongside the Carousel Creator
+      // feature. Each slide's text is already baked into its image, so a
+      // VA just needs the slide images in order to post them as one
+      // carousel; same "download link per item" shape as EMAIL PHOTOS
+      // above.
+      if (cat === "carousel") {
+        const carouselSlides = p.metadata?.carousel_slides ?? [];
+        if (carouselSlides.length > 0) {
+          children.push(
+            new Paragraph({
+              spacing: { before: 100 },
+              children: [new TextRun({ text: "CAROUSEL SLIDES (in order):", bold: true })],
+            }),
+          );
+          carouselSlides.forEach((slide, idx) => {
+            children.push(
+              new Paragraph({
+                spacing: { before: 60 },
+                children: [
+                  new TextRun({ text: `Slide ${idx + 1}:  `, bold: true }),
+                  new ExternalHyperlink({
+                    link: slide.imageUrl,
+                    children: [new TextRun({ text: "⬇ View/Download", style: "Hyperlink" })],
+                  }),
+                ],
+              }),
+            );
+          });
         }
       }
     });

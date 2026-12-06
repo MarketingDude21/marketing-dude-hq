@@ -3179,8 +3179,16 @@ function EmailPhotosPanel({
                         }`}
                       >
                         {m.media_type === "video" ? (
-                          m.url ? (
-                            <video src={m.url} className="aspect-square w-full object-cover" />
+                          m.thumbnail_url ? (
+                            <img src={m.thumbnail_url} alt="" className="aspect-square w-full object-cover" />
+                          ) : m.url ? (
+                            <video
+                              src={m.url}
+                              className="aspect-square w-full object-cover"
+                              muted
+                              playsInline
+                              preload="metadata"
+                            />
                           ) : (
                             <div className="flex aspect-square w-full items-center justify-center bg-muted text-[10px] text-muted-foreground">
                               video
@@ -3726,8 +3734,16 @@ function ReelPhotosPanel({
                         }`}
                       >
                         {m.media_type === "video" ? (
-                          m.url ? (
-                            <video src={m.url} className="aspect-square w-full object-cover" />
+                          m.thumbnail_url ? (
+                            <img src={m.thumbnail_url} alt="" className="aspect-square w-full object-cover" />
+                          ) : m.url ? (
+                            <video
+                              src={m.url}
+                              className="aspect-square w-full object-cover"
+                              muted
+                              playsInline
+                              preload="metadata"
+                            />
                           ) : (
                             <div className="flex aspect-square w-full items-center justify-center bg-muted text-[10px] text-muted-foreground">
                               video
@@ -4466,8 +4482,16 @@ function PostCard({
                               }`}
                             >
                               {m.media_type === "video" ? (
-                                m.url ? (
-                                  <video src={m.url} className="aspect-square w-full object-cover" />
+                                m.thumbnail_url ? (
+                                  <img src={m.thumbnail_url} alt="" className="aspect-square w-full object-cover" />
+                                ) : m.url ? (
+                                  <video
+                                    src={m.url}
+                                    className="aspect-square w-full object-cover"
+                                    muted
+                                    playsInline
+                                    preload="metadata"
+                                  />
                                 ) : (
                                   <div className="flex aspect-square w-full items-center justify-center bg-muted text-[10px] text-muted-foreground">
                                     video
@@ -6369,7 +6393,17 @@ function TextOverlayEditor({
                       className="overflow-hidden rounded-lg border border-border transition-colors hover:border-primary"
                     >
                       {m.media_type === "video" ? (
-                        <video src={m.url} className="aspect-square w-full object-cover" muted />
+                        m.thumbnail_url ? (
+                          <img src={m.thumbnail_url} alt="" className="aspect-square w-full object-cover" />
+                        ) : (
+                          <video
+                            src={m.url}
+                            className="aspect-square w-full object-cover"
+                            muted
+                            playsInline
+                            preload="metadata"
+                          />
+                        )
                       ) : (
                         <img src={m.url} alt="" className="aspect-square w-full object-cover" />
                       )}
@@ -6977,6 +7011,109 @@ function getVideoDuration(file: File): Promise<number> {
 
 const MAX_VIDEO_SECONDS = 120;
 
+// Generic timeout wrapper for a network call — same pattern already proven
+// on the public media-upload page (media-upload.$token.tsx), brought over
+// 2026-12-06 for the admin Media tab's own upload box below. One slow/stuck
+// step on a flaky mobile connection used to be able to hang forever with no
+// feedback; now it fails that one step after `ms` so the batch keeps moving
+// and the person sees an honest "skipped" count instead of a frozen screen.
+function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`${label} timed out`)), ms);
+    promise.then(
+      (v) => {
+        clearTimeout(timer);
+        resolve(v);
+      },
+      (e) => {
+        clearTimeout(timer);
+        reject(e);
+      },
+    );
+  });
+}
+
+// Runs `worker` over `items` with at most `limit` in flight at once — same
+// pattern already proven on the public media-upload page. Replaces the admin
+// Media tab's old fully-sequential for-loop below (2026-12-06, per Mike's
+// mobile upload test: uploads ran one file at a time, each needing 3 full
+// round trips before the next file even started, directly measured at
+// ~16-20s for two tiny files). Not a single Promise.all either — that would
+// fire every file at once, rough on a mobile connection and on Storage.
+async function runWithConcurrency<T>(items: T[], limit: number, worker: (item: T, index: number) => Promise<void>) {
+  let next = 0;
+  async function runOne() {
+    while (next < items.length) {
+      const index = next++;
+      await worker(items[index]!, index);
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, runOne));
+}
+
+const MEDIA_UPLOAD_CONCURRENCY = 3;
+const MEDIA_STEP_TIMEOUT_MS = 30_000;
+
+// Captures one real static frame of a video, client-side, at upload time —
+// added 2026-12-06 per Mike's mobile test: "on mobile, I can't see the
+// thumbnail of the videos either." Root cause was that every video tile in
+// this app relied entirely on the browser's own first-frame rendering, which
+// is inconsistent (often blank) especially on phones. Doing the capture once
+// here, on whatever device the video is originally uploaded from, means it
+// only ever needs to succeed once — every viewer afterward sees this same
+// real picture even if THEIR device can't decode that exact video file.
+// Best-effort: returns null (never throws) on any failure, so a video that
+// can't be captured just falls back to today's existing <video> behavior —
+// no regression, strictly additive.
+async function captureVideoThumbnail(file: File): Promise<Blob | null> {
+  const url = URL.createObjectURL(file);
+  try {
+    const video = document.createElement("video");
+    video.muted = true;
+    video.playsInline = true;
+    video.preload = "auto";
+    video.src = url;
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error("timed out loading video")), 8_000);
+      video.onloadeddata = () => {
+        clearTimeout(timer);
+        resolve();
+      };
+      video.onerror = () => {
+        clearTimeout(timer);
+        reject(new Error("couldn't load this video"));
+      };
+    });
+    const duration = video.duration || 0;
+    const seekTo = Number.isFinite(duration) && duration > 0 ? Math.min(0.5, duration / 4) : 0;
+    await new Promise<void>((resolve) => {
+      const onSeeked = () => {
+        video.removeEventListener("seeked", onSeeked);
+        resolve();
+      };
+      video.addEventListener("seeked", onSeeked);
+      video.currentTime = seekTo;
+      // Some browsers never fire "seeked" for a freshly loaded video sitting
+      // at currentTime 0 — fall back after a short wait rather than hanging.
+      setTimeout(resolve, 2_000);
+    });
+    const width = video.videoWidth || 720;
+    const height = video.videoHeight || 1280;
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return null;
+    ctx.drawImage(video, 0, 0, width, height);
+    const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.8));
+    return blob;
+  } catch {
+    return null;
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
 // Added 2026-09-21 per Mike: "photos in all libraries should be
 // downloadable." A plain <a href> works for a same-origin file (Media
 // Library items, on Supabase Storage) but the browser's `download`
@@ -7222,6 +7359,9 @@ export function MediaTab({ agentId, isAdmin }: { agentId: string; isAdmin: boole
   const [media, setMedia] = useState<MediaRow[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
+  // Added 2026-12-06 per Mike's mobile upload test — replaces the old static
+  // "Uploading…" text, which gave no sign of progress on a slow connection.
+  const [uploadProgress, setUploadProgress] = useState<{ done: number; total: number } | null>(null);
   const [uploadNote, setUploadNote] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   // Added 2026-09-30 — same fix as the post/email pickers' Library grid: a
@@ -7269,13 +7409,25 @@ export function MediaTab({ agentId, isAdmin }: { agentId: string; isAdmin: boole
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [agentId, status]);
 
+  // REWRITTEN 2026-12-06 per Mike's mobile upload test ("it's very hard to
+  // upload them when I hit the upload button. They like just don't show
+  // up... the upload speed is very slow too"). This used to be a strictly
+  // sequential for-loop — each file waiting on the full 3-round-trip chain
+  // of the file before it, directly measured at ~16-20s for two tiny files.
+  // Now runs with bounded concurrency (same proven pattern as the public
+  // media-upload page), times out a stuck step instead of hanging forever,
+  // shows real progress instead of a static "Uploading…", and captures a
+  // real video thumbnail at upload time (see captureVideoThumbnail above).
   async function handleFiles(fileList: FileList | null) {
     if (!fileList || !fileList.length) return;
+    const files = Array.from(fileList);
     setUploading(true);
     setUploadNote(null);
+    setUploadProgress({ done: 0, total: files.length });
     let uploaded = 0;
     let skipped = 0;
-    for (const file of Array.from(fileList)) {
+
+    await runWithConcurrency(files, MEDIA_UPLOAD_CONCURRENCY, async (file) => {
       try {
         const isVideo = file.type.startsWith("video/");
         const mediaType: "photo" | "video" = isVideo ? "video" : "photo";
@@ -7284,7 +7436,7 @@ export function MediaTab({ agentId, isAdmin }: { agentId: string; isAdmin: boole
           const duration = await getVideoDuration(file);
           if (duration > MAX_VIDEO_SECONDS) {
             skipped++;
-            continue;
+            return;
           }
         }
 
@@ -7298,24 +7450,66 @@ export function MediaTab({ agentId, isAdmin }: { agentId: string; isAdmin: boole
         // to the unconverted original on that one specific error keeps
         // today's "something always gets uploaded" behavior unchanged.
         const toUpload = isVideo ? file : await resizeImage(file).catch(() => file);
-        const { path, token } = await createMediaUploadUrl({
-          data: { agentId, fileName: toUpload.name },
-        });
-        const { error: uploadErr } = await supabase.storage.from("media").uploadToSignedUrl(path, token, toUpload);
+        const { path, token } = await withTimeout(
+          createMediaUploadUrl({ data: { agentId, fileName: toUpload.name } }),
+          MEDIA_STEP_TIMEOUT_MS,
+          "Getting an upload slot",
+        );
+        const { error: uploadErr } = await withTimeout(
+          supabase.storage.from("media").uploadToSignedUrl(path, token, toUpload),
+          MEDIA_STEP_TIMEOUT_MS,
+          "Uploading the file",
+        );
         if (uploadErr) throw uploadErr;
-        await finalizeMediaUpload({ data: { agentId, storagePath: path, mediaType } });
+
+        // Best-effort real thumbnail capture for videos — never blocks or
+        // fails the upload itself if it can't produce one.
+        let thumbnailStoragePath: string | null = null;
+        if (isVideo) {
+          const thumbBlob = await captureVideoThumbnail(file);
+          if (thumbBlob) {
+            try {
+              const thumbFile = new File([thumbBlob], `${toUpload.name.replace(/\.\w+$/, "")}-thumb.jpg`, {
+                type: "image/jpeg",
+              });
+              const { path: thumbPath, token: thumbToken } = await withTimeout(
+                createMediaUploadUrl({ data: { agentId, fileName: thumbFile.name } }),
+                MEDIA_STEP_TIMEOUT_MS,
+                "Getting a thumbnail upload slot",
+              );
+              const { error: thumbUploadErr } = await withTimeout(
+                supabase.storage.from("media").uploadToSignedUrl(thumbPath, thumbToken, thumbFile),
+                MEDIA_STEP_TIMEOUT_MS,
+                "Uploading the thumbnail",
+              );
+              if (!thumbUploadErr) thumbnailStoragePath = thumbPath;
+            } catch {
+              // Best-effort — the video still uploads fine with no thumbnail.
+            }
+          }
+        }
+
+        await withTimeout(
+          finalizeMediaUpload({ data: { agentId, storagePath: path, mediaType, thumbnailStoragePath } }),
+          MEDIA_STEP_TIMEOUT_MS,
+          "Saving the upload",
+        );
         uploaded++;
       } catch (e) {
         skipped++;
         // eslint-disable-next-line no-console
         console.error("Media upload failed:", e);
+      } finally {
+        setUploadProgress((cur) => (cur ? { done: cur.done + 1, total: cur.total } : cur));
       }
-    }
+    });
+
     setUploading(false);
+    setUploadProgress(null);
     if (fileInputRef.current) fileInputRef.current.value = "";
     setUploadNote(
       skipped > 0
-        ? `Uploaded ${uploaded}, skipped ${skipped} (a video over ${MAX_VIDEO_SECONDS}s, or a file that failed to upload).`
+        ? `Uploaded ${uploaded}, skipped ${skipped} (a video over ${MAX_VIDEO_SECONDS}s, a slow connection, or a file that failed).`
         : `Uploaded ${uploaded} file${uploaded === 1 ? "" : "s"}.`,
     );
     if (status === "available") reload();
@@ -7486,8 +7680,26 @@ export function MediaTab({ agentId, isAdmin }: { agentId: string; isAdmin: boole
             disabled={uploading}
             className="text-sm text-muted-foreground file:mr-3 file:rounded-full file:border-0 file:bg-primary file:px-4 file:py-2 file:text-sm file:font-semibold file:text-primary-foreground"
           />
-          {uploading && <span className="text-xs text-muted-foreground">Uploading…</span>}
         </div>
+        {/* Real progress banner (2026-12-06), replacing a static "Uploading…"
+            that gave no sign anything was happening on a slow connection —
+            per Mike's mobile test, same fix already proven on the public
+            upload-link page below. */}
+        {uploading && uploadProgress && (
+          <div className="mt-3 rounded-2xl border border-primary/40 bg-primary/10 p-3">
+            <p className="text-xs font-semibold text-foreground">
+              Uploading… {uploadProgress.done} of {uploadProgress.total} done
+            </p>
+            <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-muted">
+              <div
+                className="h-full rounded-full bg-primary transition-all"
+                style={{
+                  width: `${uploadProgress.total ? Math.round((uploadProgress.done / uploadProgress.total) * 100) : 0}%`,
+                }}
+              />
+            </div>
+          </div>
+        )}
         {uploadNote && <p className="mt-2 text-xs text-muted-foreground">{uploadNote}</p>}
       </Card>
 
@@ -7534,7 +7746,21 @@ export function MediaTab({ agentId, isAdmin }: { agentId: string; isAdmin: boole
           {media.map((m) => (
             <div key={m.id} className="overflow-hidden rounded-2xl border border-border bg-glass">
               {m.media_type === "video" ? (
-                m.url && <video src={m.url} controls className="aspect-square w-full object-cover" />
+                m.url && (
+                  // poster added 2026-12-06 per Mike's mobile test ("can't
+                  // see the thumbnail of the videos") — see
+                  // captureVideoThumbnail's comment. Falls back to the
+                  // browser's own first-frame rendering for a video
+                  // uploaded before this existed (thumbnail_url null).
+                  <video
+                    src={m.url}
+                    controls
+                    poster={m.thumbnail_url ?? undefined}
+                    preload="metadata"
+                    playsInline
+                    className="aspect-square w-full object-cover"
+                  />
+                )
               ) : m.url && !failedThumbs.has(m.id) ? (
                 <img
                   src={m.url}

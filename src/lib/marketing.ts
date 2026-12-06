@@ -2167,6 +2167,16 @@ export type MediaRow = {
   status: "available" | "used";
   created_at: string;
   used_at: string | null;
+  // Added 2026-12-06 per Mike's mobile upload test ("on mobile, I can't see
+  // the thumbnail of the videos either"). A real static frame captured
+  // client-side at upload time (see captureVideoThumbnail in marketing.tsx)
+  // — null for every video uploaded before this existed, and always null
+  // for photos. Everywhere this renders a video tile, a present
+  // thumbnail_url is preferred over the old bare <video> element, which
+  // relied entirely on the browser's own (mobile-unreliable) first-frame
+  // rendering. Run media-thumbnail-migration.sql once before this column
+  // exists.
+  thumbnail_url: string | null;
 };
 
 export const listMarketingMedia = createServerFn({ method: "GET" })
@@ -2178,7 +2188,7 @@ export const listMarketingMedia = createServerFn({ method: "GET" })
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
     let query = supabaseAdmin
       .from("agent_photos")
-      .select("id, url, caption, tags, notes, media_type, source, status, created_at, used_at")
+      .select("id, url, caption, tags, notes, media_type, source, status, created_at, used_at, thumbnail_url")
       .eq("agent_id", data.agentId)
       .order("created_at", { ascending: false });
     if (data.status) query = query.eq("status", data.status);
@@ -2214,7 +2224,20 @@ export const createMediaUploadUrl = createServerFn({ method: "POST" })
 export const finalizeMediaUpload = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .inputValidator(
-    (data: { agentId: string; storagePath: string; mediaType: "photo" | "video"; caption?: string }) => data,
+    (data: {
+      agentId: string;
+      storagePath: string;
+      mediaType: "photo" | "video";
+      caption?: string;
+      // Added 2026-12-06 alongside the mobile-upload fixes — a sibling
+      // Storage object holding the real captured video frame (see
+      // captureVideoThumbnail in marketing.tsx). A path, not a URL: never
+      // trust a public URL the browser hands back about its own upload,
+      // same reasoning as storagePath above — this re-derives the real
+      // public URL server-side after checking it actually belongs to this
+      // agent.
+      thumbnailStoragePath?: string | null;
+    }) => data,
   )
   .handler(async ({ data, context }): Promise<{ ok: true; id: string }> => {
     const email = (context.claims as { email?: string } | undefined)?.email;
@@ -2222,8 +2245,14 @@ export const finalizeMediaUpload = createServerFn({ method: "POST" })
     if (!data.storagePath.startsWith(`${data.agentId}/`)) {
       throw new Error("Upload path does not belong to this agent.");
     }
+    if (data.thumbnailStoragePath && !data.thumbnailStoragePath.startsWith(`${data.agentId}/`)) {
+      throw new Error("Thumbnail path does not belong to this agent.");
+    }
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
     const { data: pub } = supabaseAdmin.storage.from("media").getPublicUrl(data.storagePath);
+    const thumbnailUrl = data.thumbnailStoragePath
+      ? supabaseAdmin.storage.from("media").getPublicUrl(data.thumbnailStoragePath).data.publicUrl
+      : null;
     const { data: row, error } = await supabaseAdmin
       .from("agent_photos")
       .insert({
@@ -2235,6 +2264,7 @@ export const finalizeMediaUpload = createServerFn({ method: "POST" })
         status: "available",
         caption: data.caption ?? null,
         tags: [],
+        thumbnail_url: thumbnailUrl,
       })
       .select("id")
       .single();
@@ -2527,14 +2557,30 @@ export const createPublicMediaUploadUrl = createServerFn({ method: "POST" })
 // Public — records the row once the browser's direct upload succeeds, same
 // shape as finalizeMediaUpload, resolved via the token instead of a session.
 export const finalizePublicMediaUpload = createServerFn({ method: "POST" })
-  .inputValidator((data: { token: string; storagePath: string; mediaType: "photo" | "video" }) => data)
+  .inputValidator(
+    (data: {
+      token: string;
+      storagePath: string;
+      mediaType: "photo" | "video";
+      // Added 2026-12-06 — see the matching field on finalizeMediaUpload
+      // above for why this is a path, re-resolved to a public URL
+      // server-side, rather than a URL handed back by the browser.
+      thumbnailStoragePath?: string | null;
+    }) => data,
+  )
   .handler(async ({ data }): Promise<{ ok: true }> => {
     const { agentId } = await resolveAgentIdFromUploadToken(data.token);
     if (!data.storagePath.startsWith(`${agentId}/`)) {
       throw new Error("Upload path does not belong to this agent.");
     }
+    if (data.thumbnailStoragePath && !data.thumbnailStoragePath.startsWith(`${agentId}/`)) {
+      throw new Error("Thumbnail path does not belong to this agent.");
+    }
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
     const { data: pub } = supabaseAdmin.storage.from("media").getPublicUrl(data.storagePath);
+    const thumbnailUrl = data.thumbnailStoragePath
+      ? supabaseAdmin.storage.from("media").getPublicUrl(data.thumbnailStoragePath).data.publicUrl
+      : null;
     const { error } = await supabaseAdmin.from("agent_photos").insert({
       agent_id: agentId,
       url: pub.publicUrl,
@@ -2543,6 +2589,7 @@ export const finalizePublicMediaUpload = createServerFn({ method: "POST" })
       source: "upload",
       status: "available",
       tags: [],
+      thumbnail_url: thumbnailUrl,
     });
     if (error) throw error;
     return { ok: true };
@@ -2564,7 +2611,7 @@ export const listPublicMedia = createServerFn({ method: "POST" })
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
     const { data: rows, error } = await supabaseAdmin
       .from("agent_photos")
-      .select("id, url, caption, tags, media_type, source, status, created_at, used_at")
+      .select("id, url, caption, tags, media_type, source, status, created_at, used_at, thumbnail_url")
       .eq("agent_id", agentId)
       .eq("status", "available")
       .order("created_at", { ascending: false });

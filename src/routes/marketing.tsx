@@ -206,6 +206,14 @@ const BATCH_SOURCES = new Set([
   // categorization as library_photo_scan, since it's the same kind of
   // scanned-content batch, just video instead of a still photo.
   "library_video_scan",
+  // Added 2026-12-06 — see saveCarouselPost's own metadata.source comment.
+  // Without this, every carousel (auto-picked by the monthly scan AND ones
+  // built by hand in the Carousel tab) had no `source` at all, so it never
+  // matched this set and fell through to "Create Individual Posts" instead
+  // of showing on the Content Calendar where it belongs — exactly Mike's
+  // report (2026-12-06): "the two carousels... appeared as drafts under
+  // the individual agent profile."
+  "library_carousel_scan",
 ]);
 
 const CATEGORY_META: Record<ContentCategory, { label: string; icon: string; accent: string }> = {
@@ -4228,12 +4236,31 @@ function PostCard({
     }
   }
 
-  const typeLabel = post.content_type === "email" ? "Email" : post.content_type === "video" ? "Video script" : "Post";
+  // FIXED 2026-12-06 per Mike: "the videos label reels. Right now they're
+  // still labeled posts." A scanned-from-footage Reel (metadata.media_type
+  // === "video") and a Canva-template Reel (metadata.canva_link) are both
+  // content_type "post" rows underneath — categorizePost above already
+  // buckets either one as "Reels" for the docx export, but this card's own
+  // header badge never got the same update when the real-footage Reel path
+  // was added, so it kept falling through to the generic "Post" label.
+  // Same test as categorizePost, reused here so the two can never disagree.
+  const isReelLike = !!post.metadata?.canva_link || post.metadata?.media_type === "video";
+  const typeLabel =
+    post.content_type === "email"
+      ? "Email"
+      : post.content_type === "video"
+        ? "Video script"
+        : post.content_type === "post" && isReelLike
+          ? "Reel"
+          : "Post";
   // A Reel is a content_type "post" row with a canva_link (same test as
   // categorizePost above) — it gets its own multi-photo flow (see
   // ReelPhotosPanel) instead of the single-photo block just below, added
   // 2026-09-30 per Mike: "Canva posts should have ability to add multiple
-  // posts to it since it's a reel."
+  // posts to it since it's a reel." Deliberately narrower than isReelLike
+  // above — a real scanned video already has its own correct <video>
+  // preview in the plain "post" branch below, so it doesn't need (and
+  // shouldn't get) ReelPhotosPanel's multi-photo-grid editing flow.
   const isReel = post.content_type === "post" && !!post.metadata?.canva_link;
   const photoUrl = post.metadata?.media_url || post.metadata?.drive_thumbnail_url || null;
   // The IMAGE actually rendered for a Drive-sourced photo — prefers the
@@ -6600,8 +6627,23 @@ function TextOverlayEditor({
 
         {photoClip ? (
           <>
-            <div ref={photoBoxRef} className="relative mt-3 touch-none select-none overflow-hidden rounded-lg bg-muted">
-              <img src={photoClip.url} alt="" className="block max-h-[50vh] w-full object-contain" draggable={false} />
+            {/* FIXED 2026-12-06 per Mike's screenshot: text dragged "into
+                the frame" visually overflowed outside the actual photo for
+                a vertical image, because this box used to stay full-width
+                even when the image itself (max-h-[50vh], preserving its own
+                aspect ratio) rendered narrower than that, leaving a gray
+                dead-zone strip on either side that was still part of THIS
+                div — every text block's left/top % was being measured
+                against that wider box, not the visible picture. w-fit makes
+                this div hug the image's own rendered box exactly (no more
+                dead zone to land in), so left/top % now always lines up
+                with what's actually visible, for any photo's aspect ratio —
+                portrait, landscape, or square — not just a hardcoded shape. */}
+            <div
+              ref={photoBoxRef}
+              className="relative mx-auto mt-3 w-fit max-w-full touch-none select-none overflow-hidden rounded-lg bg-muted"
+            >
+              <img src={photoClip.url} alt="" className="block max-h-[50vh] w-auto max-w-full" draggable={false} />
               {photoClip.texts.map((t) => (
                 <div
                   key={t.id}
@@ -6751,13 +6793,32 @@ function TextOverlayEditor({
           </>
         ) : videoClip ? (
           <>
-            <div ref={videoBoxRef} className="relative mt-3 touch-none select-none overflow-hidden rounded-lg bg-muted">
+            {/* FIXED 2026-12-06 per Mike's screenshot ("the text is still
+                way outside the vertical" / "text is only got to appear
+                within the video frame"): this box used to stay full-width
+                even for a vertical phone video, which renders narrower than
+                that inside max-h-[50vh] (preserving its own aspect ratio) —
+                leaving a gray dead-zone strip on either side that was still
+                part of THIS div. Every text block's left/top % (and the
+                drag math in dragHandlers, which measures this same div) was
+                being measured against that wider box, not the visible
+                video — so a block dragged to look centered in the picture
+                could land outside it once rendered. w-fit makes this div
+                hug the video's own rendered box exactly, for whatever its
+                real aspect ratio is (vertical, square, or landscape), so
+                on-screen position always matches the actual frame — which
+                is also what the real render (Shotstack, against the
+                video's real pixel size) already used underneath. */}
+            <div
+              ref={videoBoxRef}
+              className="relative mx-auto mt-3 w-fit max-w-full touch-none select-none overflow-hidden rounded-lg bg-muted"
+            >
               <video
                 key={videoClip.id}
                 ref={videoRef}
                 src={videoClip.url}
                 controls
-                className="block max-h-[50vh] w-full"
+                className="block max-h-[50vh] w-auto max-w-full"
                 onLoadedMetadata={(e) => {
                   e.currentTarget.currentTime = videoClip.trimStartSec;
                 }}

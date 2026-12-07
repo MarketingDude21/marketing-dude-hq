@@ -7,6 +7,7 @@ import type { TablesInsert } from "@/integrations/supabase/types";
 // captionPhotoInVoice below share one definition of the 4 tone labels
 // instead of two that could quietly drift apart.
 import type { BrandBioTone } from "@/lib/voice-dna";
+import { carouselConceptInput, carouselReplacementInput, replaceCarouselMetadata } from "@/lib/carousel-concept";
 
 // ============================================================================
 // Monthly Marketing — native integration
@@ -1609,6 +1610,7 @@ export type CarouselSlide = {
   // library photos "used," same as every other library-sourced content type.
   // For "repeated-photo" carousels every slide shares the same mediaId.
   mediaId?: string | null | undefined;
+  style?: "white" | "box" | "yellow" | "outline" | undefined;
 };
 
 // Fetches a post, confirms it belongs to this agent AND is actually a
@@ -8435,6 +8437,18 @@ export const generateCarouselSlides = createServerFn({ method: "POST" })
   .handler(async ({ data, context }): Promise<{ caption: string; slides: { text: string }[] }> => {
     const email = (context.claims as { email?: string } | undefined)?.email;
     await requireAgentAccess(context.userId, email, data.agentId);
+    return generateCarouselSlidesForAgent(data);
+  });
+
+// Shared generation helper; editing an existing post does not consume a new quota slot.
+async function generateCarouselSlidesForAgent(data: {
+  agentId: string;
+  month: string;
+  format: "multi-photo" | "repeated-photo";
+  topic: string;
+  photos: { url: string; mediaId: string }[];
+  slideCount?: number | undefined;
+}, editing = false): Promise<{ caption: string; slides: { text: string }[] }> {
     const anthropicKey = process.env["ANTHROPIC_API_KEY"];
     if (!anthropicKey)
       throw new Error("Carousel Creator needs an ANTHROPIC_API_KEY secret — add it in Lovable Cloud → Secrets.");
@@ -8448,7 +8462,7 @@ export const generateCarouselSlides = createServerFn({ method: "POST" })
       .eq("content_type", "carousel")
       .eq("month", data.month);
     if (quotaErr) throw quotaErr;
-    if ((existingRows?.length ?? 0) >= CAROUSEL_MONTHLY_LIMIT) {
+    if (!editing && (existingRows?.length ?? 0) >= CAROUSEL_MONTHLY_LIMIT) {
       throw new Error(
         `You've already created ${CAROUSEL_MONTHLY_LIMIT} carousels this month — that's this month's limit.`,
       );
@@ -8555,7 +8569,7 @@ export const generateCarouselSlides = createServerFn({ method: "POST" })
       throw new Error("Carousel generation didn't come back usable — try again.");
     }
     return { caption, slides: slideTexts.map((text, i) => ({ text: text || `Slide ${i + 1}` })) };
-  });
+}
 
 export const saveCarouselPost = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
@@ -8668,6 +8682,61 @@ export const updateCarouselSlide = createServerFn({ method: "POST" })
       .update({ metadata: { ...meta, carousel_slides: slides } })
       .eq("id", data.postId);
     if (updateErr) throw updateErr;
+    return { ok: true };
+  });
+
+export const regenerateCarouselConcept = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((data: unknown) => carouselConceptInput.parse(data))
+  .handler(async ({ data, context }): Promise<{ caption: string; slides: { text: string }[] }> => {
+    const email = (context.claims as { email?: string } | undefined)?.email;
+    await requireAgentAccess(context.userId, email, data.agentId);
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+    const { data: row, error } = await supabaseAdmin.from("generated_posts")
+      .select("content_type, content, title, month, metadata")
+      .eq("id", data.postId).eq("agent_id", data.agentId).single();
+    if (error) throw error;
+    if (!row || row.content_type !== "carousel") throw new Error("That post isn't a carousel.");
+    const meta = (row.metadata ?? {}) as { carousel_slides?: CarouselSlide[]; carousel_format?: string };
+    const slides = meta.carousel_slides ?? [];
+    if (!slides.length) throw new Error("This carousel has no slides to rescan.");
+    const mediaIds = slides.map((s) => s.mediaId).filter((id): id is string => !!id);
+    if (mediaIds.length !== slides.length) throw new Error("An original photo is missing — edit that slide instead.");
+    const { data: media, error: mediaError } = await supabaseAdmin.from("agent_photos")
+      .select("id, url").eq("agent_id", data.agentId).in("id", mediaIds);
+    if (mediaError) throw mediaError;
+    const photos = slides.map((slide) => {
+      const source = media?.find((m) => m.id === slide.mediaId);
+      if (!source?.url) throw new Error("An original photo is missing — edit that slide instead.");
+      return { url: source.url, mediaId: source.id };
+    });
+    const format = meta.carousel_format === "multi-photo" ? "multi-photo" : "repeated-photo";
+    return generateCarouselSlidesForAgent({
+      agentId: data.agentId,
+      month: row.month ?? "",
+      format,
+      photos: format === "multi-photo" ? photos : photos.slice(0, 1),
+      slideCount: slides.length,
+      topic: `Create a genuinely different concept from the previous one, not a paraphrase. Previous title: ${row.title ?? "Carousel"}. Previous caption: ${row.content ?? ""}. Previous slide text: ${slides.map((s) => s.text).join(" / ")}`,
+    }, true);
+  });
+
+export const replaceCarouselConcept = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((data: unknown) => carouselReplacementInput.parse(data))
+  .handler(async ({ data, context }): Promise<{ ok: true }> => {
+    const email = (context.claims as { email?: string } | undefined)?.email;
+    await requireAgentAccess(context.userId, email, data.agentId);
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+    const { data: row, error } = await supabaseAdmin.from("generated_posts")
+      .select("content_type, metadata").eq("id", data.postId).eq("agent_id", data.agentId).single();
+    if (error) throw error;
+    if (!row || row.content_type !== "carousel") throw new Error("That post isn't a carousel.");
+    const metadata = replaceCarouselMetadata((row.metadata ?? {}) as Record<string, unknown>, data.slides);
+    const { error: updateError } = await supabaseAdmin.from("generated_posts")
+      .update({ content: data.caption, metadata: metadata as NonNullable<TablesInsert<"generated_posts">["metadata"]> })
+      .eq("id", data.postId).eq("agent_id", data.agentId);
+    if (updateError) throw updateError;
     return { ok: true };
   });
 

@@ -1,0 +1,28 @@
+import { describe, expect, it } from "vitest";
+import { carouselReplacementInput, replaceCarouselMetadata } from "./carousel-concept";
+
+const slide = { text: "A new concept", imageUrl: "https://example.com/slide.jpg", style: "outline" as const };
+
+describe("carousel concept replacement", () => {
+  it("keeps calendar placement and source data when replacing slides", () => {
+    const metadata = { month: "2026-12", source: "library_carousel_scan", media_id: "original", carousel_slides: [{ text: "Old" }] };
+    expect(replaceCarouselMetadata(metadata, [slide])).toEqual({ ...metadata, carousel_slides: [slide] });
+    expect(metadata.carousel_slides).toEqual([{ text: "Old" }]);
+  });
+
+  it("rejects a replacement if the saved slide count changed", () => {
+    expect(() => replaceCarouselMetadata({ carousel_slides: [{}, {}] }, [slide])).toThrow("slides changed");
+  });
+
+  it("retains each supported text style and permits older slides without one", () => {
+    for (const style of ["white", "box", "yellow", "outline", undefined]) {
+      const parsed = carouselReplacementInput.parse({
+        agentId: "00000000-0000-4000-8000-000000000001",
+        postId: "00000000-0000-4000-8000-000000000002",
+        caption: "New caption",
+        slides: [{ text: slide.text, imageUrl: slide.imageUrl, ...(style ? { style } : {}) }],
+      });
+      expect(parsed.slides[0]?.style).toBe(style);
+    }
+  });
+});

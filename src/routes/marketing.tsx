@@ -5833,8 +5833,26 @@ function widthResizeHandlers(
 // previewed here matches what actually renders).
 type OverlayStyle = "white" | "box" | "yellow" | "outline";
 
-function overlayTextStyle(style: OverlayStyle, fontScale: number): React.CSSProperties {
-  const fontSize = `${Math.round(20 * Math.min(3, Math.max(0.4, fontScale || 1)))}px`;
+// FIXED 2026-12-07 per Mike: "This photo, the text you see on screen here...
+// was nowhere near this big when I saved it inside of the photo editor. It
+// was way smaller than this." Confirmed and root-caused: this used to be a
+// flat 20px no matter what, regardless of how big the actual photo/video
+// really is or how big this editor happens to be drawing its preview on
+// screen — while the REAL output (compositeTextOnPhoto for photos,
+// shotstackTextAsset in marketing.ts for video, both just fixed to match)
+// sizes its text as a FIXED PERCENTAGE of the real photo/frame's own pixel
+// width (6.5%). A modern phone photo is routinely 3000-4000+ real pixels
+// wide while this editor only ever draws its preview a few hundred CSS
+// pixels wide — so the preview's old flat 20px was a much SMALLER share of
+// the picture than what the real output would end up using, and the
+// finished text came out looking far bigger than expected. Taking in the
+// preview's own actual on-screen width (previewFrameWidthPx, measured live
+// by a ResizeObserver below) and applying that exact same 6.5% ratio to IT
+// instead of a flat number means the text previewed here is always the
+// same PROPORTION of the picture as what actually renders — true for any
+// real photo resolution and at any size this editor happens to be drawn.
+function overlayTextStyle(style: OverlayStyle, fontScale: number, previewFrameWidthPx = 300): React.CSSProperties {
+  const fontSize = `${Math.max(10, Math.round((previewFrameWidthPx || 300) * 0.065 * Math.min(3, Math.max(0.4, fontScale || 1))))}px`;
   if (style === "box" || style === "yellow") {
     return {
       color: "#15171c",
@@ -6058,17 +6076,20 @@ function TextOverlayEditor({
   // only ever generates the real AI music track as part of an actual
   // render (there's no separate "just generate the audio" API elsewhere),
   // so "preview it" here means a real, but small and audio-only, Shotstack
-  // render — same AI model, same description, same length as what the real
-  // video would use — rendered as a quick standalone mp3 so it can actually
-  // be listened to before committing to a full video render. musicPreviewUrl
+  // render, rendered as a quick standalone mp3 so it can actually be
+  // listened to before committing to a full video render. musicPreviewUrl
   // holds the finished preview's playable link; musicPreviewSignature
-  // fingerprints exactly what it was generated from (the prompt, the
-  // volume, and the Reel's total length) so that if any of those change
-  // after previewing, the stale preview is never silently reused — see
-  // the signature check in startRender below. If the signature still
-  // matches at Finalize time, that EXACT previewed audio file is reused as
-  // the real video's background track (so what Mike heard is what he
-  // gets) instead of generating a brand-new, different-sounding take.
+  // fingerprints exactly what it was generated from (the prompt and the
+  // volume) so that if either changes after previewing, the stale preview
+  // is never silently shown as current — see musicPreviewStillValid below.
+  // SHORTENED 2026-12-07 per Mike: "it takes way too long for it to
+  // preview... got to be fixed" — this preview used to render at the
+  // Reel's real full length specifically so the exact same file could be
+  // reused verbatim as Finalize's actual background track (what Mike heard
+  // is what he'd get). It's now always a short, fast sample instead — see
+  // generateMusicPreview's own comment — purely for telling moods apart;
+  // Finalize always asks for its own fresh, full-length take from the same
+  // prompt/volume (see startRender), never the literal previewed file.
   const [musicPreviewUrl, setMusicPreviewUrl] = useState<string | null>(null);
   const [musicPreviewSignature, setMusicPreviewSignature] = useState<string | null>(null);
   const [musicPreviewState, setMusicPreviewState] = useState<"idle" | "rendering" | "error">("idle");
@@ -6159,17 +6180,25 @@ function TextOverlayEditor({
 
   // Same per-clip length math `startRender` already uses when it builds
   // backgroundClips (photo: its own photoDurationSec; video: trimmed
-  // length) — summed here so the preview can be generated at the Reel's
-  // real total length instead of some arbitrary short teaser, which is
-  // what makes it safe to reuse verbatim as the actual background track.
+  // length) — still sent along to generateMusicPreview as a rough hint,
+  // though the server now caps the actual preview render to a short sample
+  // regardless (see its own comment) rather than rendering this full
+  // length.
   const totalReelDurationSec = clips.reduce(
     (sum, c) =>
       sum + (c.kind === "photo" ? c.photoDurationSec : Math.max(MIN_SEGMENT_SECONDS, c.trimEndSec - c.trimStartSec)),
     0,
   );
 
+  // CHANGED 2026-12-07 — no longer includes the Reel's total length. That
+  // was only ever part of this fingerprint because a length change used to
+  // mean the previously-rendered preview could no longer be reused verbatim
+  // as the real background track (see the dropped musicPreviewAudioUrl
+  // comment on startRender below) — previews are short samples now, always,
+  // so adding another clip or re-trimming one no longer has any bearing on
+  // whether an already-sampled mood is still good to show/reuse from cache.
   function musicSignature() {
-    return `${musicPrompt.trim()}|${musicVolume}|${Math.round(totalReelDurationSec * 100)}`;
+    return `${musicPrompt.trim()}|${musicVolume}`;
   }
 
   async function previewMusic() {
@@ -6405,6 +6434,26 @@ function TextOverlayEditor({
   // ---- Video text segments + trim -----------------------------------------
   const videoRef = useRef<HTMLVideoElement>(null);
   const videoBoxRef = useRef<HTMLDivElement>(null);
+
+  // ADDED 2026-12-07 alongside the overlayTextStyle fix above — measures
+  // whichever preview box (photo or video) is actually on screen right now,
+  // in real CSS pixels, so the text overlay's font size can be computed as
+  // a percentage of THIS, not a flat guess. Starts at a reasonable 300
+  // before the very first real measurement lands (ResizeObserver reports
+  // asynchronously), and re-measures on every resize and every time the
+  // active clip changes (switching to a differently-shaped photo/video
+  // changes how wide this box actually renders).
+  const [previewFrameWidthPx, setPreviewFrameWidthPx] = useState(300);
+  useEffect(() => {
+    const el = activeClip.kind === "photo" ? photoBoxRef.current : videoBoxRef.current;
+    if (!el) return;
+    const measure = () => setPreviewFrameWidthPx(el.getBoundingClientRect().width || 300);
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeClipId, activeClip.kind]);
   const timelineRef = useRef<HTMLDivElement>(null);
   const trimRef = useRef<HTMLDivElement>(null);
   const [currentTime, setCurrentTime] = useState(0);
@@ -6441,6 +6490,22 @@ function TextOverlayEditor({
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeClipId]);
+
+  // FIXED 2026-12-07 per Mike: "When I turn off all sound on the original
+  // video, on the dial there, it should also go off... The sound is coming
+  // through." The ORIGINAL VIDEO AUDIO slider (videoAudioVolume) was only
+  // ever being sent to the real render (startRender below) — it never
+  // touched the actual <video> element sitting right here in the preview,
+  // so dragging it to 0 correctly silenced the finished video but did
+  // nothing for what you hear hitting play on this screen, which reads as
+  // the mute not working at all. This keeps the live preview's own volume
+  // in lockstep with that slider — and re-applies it whenever the preview
+  // switches to a different clip too, since swapping clips swaps in a
+  // whole new <video> element (one per clip, via its key prop) that would
+  // otherwise quietly reset back to full volume on its own.
+  useEffect(() => {
+    if (videoRef.current) videoRef.current.volume = videoAudioVolume;
+  }, [videoAudioVolume, activeClipId]);
 
   // ---- "Preview full Reel" — added 2026-12-01 per Mike's "see it before
   // you render" ask. A single clip already previews live (the drag canvas
@@ -6818,11 +6883,12 @@ function TextOverlayEditor({
           musicPrompt: musicPrompt.trim() || undefined,
           musicVolume,
           videoAudioVolume,
-          // Reuse the exact previewed take (see musicSignature/previewMusic
-          // above) when nothing's changed since it was generated — so what
-          // Mike heard in "Preview music" is literally what ends up in the
-          // finished video, not a fresh, different-sounding AI take.
-          musicPreviewAudioUrl: musicPreviewStillValid ? (musicPreviewUrl ?? undefined) : undefined,
+          // CHANGED 2026-12-07 — used to send musicPreviewAudioUrl here so
+          // Finalize could reuse the exact previewed take verbatim. Previews
+          // are short samples now (see generateMusicPreview's own comment),
+          // so Finalize always asks for its own fresh, full-length take from
+          // this same musicPrompt/musicVolume instead — the preview is for
+          // choosing a mood, not for being the literal file that renders.
           clips: clips.map((c) =>
             c.kind === "photo"
               ? {
@@ -7158,16 +7224,17 @@ function TextOverlayEditor({
           )}
           {/* Added 2026-12-02, then upgraded same day per Mike's follow-up:
               "We need to be able to at least hear the sound what is it
-              doesnt fit?" — a plain explanatory note wasn't enough once he
-              pushed back, so this is now a real "Preview music" button: it
-              runs a small, real, audio-only Shotstack render (same AI
-              model/description/length the actual video would use) and
-              plays the result right here. If he finalizes without changing
-              anything after previewing, that EXACT clip is what gets used
-              as the background track — see musicPreviewStillValid above —
-              so there's no surprise mismatch between what he heard and
-              what he gets. Each preview is a real (small) Shotstack render,
-              so it's a deliberate button click, never automatic. */}
+              doesnt fit?" — a real "Preview music" button: it runs a small,
+              real, audio-only Shotstack render and plays the result right
+              here. CHANGED 2026-12-07 per Mike: "it takes way too long for
+              it to preview... got to be fixed" — this used to render at the
+              Reel's full real length so it could be reused verbatim as the
+              actual background track; now it's always a short, fast sample
+              (see generateMusicPreview's own comment) purely for telling
+              moods apart, and Finalize generates its own fresh full-length
+              take from the same prompt/volume — see startRender. Each
+              preview is still a real (now small and quick) Shotstack
+              render, so it's a deliberate button click, never automatic. */}
           {musicPrompt.trim() && (
             <div className="mt-2">
               <button
@@ -7199,7 +7266,7 @@ function TextOverlayEditor({
                 <div className="mt-1.5">
                   <audio controls src={musicPreviewUrl ?? ""} className="h-8 w-full max-w-xs" />
                   <p className="mt-1 text-[11px] text-muted-foreground">
-                    Like it? Finalize Video will use this exact take.
+                    Like this mood? Finalize Video will generate its own full-length take in this same style.
                   </p>
                 </div>
               )}
@@ -7322,7 +7389,7 @@ function TextOverlayEditor({
                 >
                   <span
                     className="whitespace-pre-wrap break-words text-lg font-extrabold leading-tight"
-                    style={overlayTextStyle(style, t.fontScale)}
+                    style={overlayTextStyle(style, t.fontScale, previewFrameWidthPx)}
                   >
                     {t.text || "Drag me"}
                   </span>
@@ -7527,7 +7594,7 @@ function TextOverlayEditor({
                   >
                     <span
                       className="whitespace-pre-wrap break-words text-base font-extrabold leading-tight"
-                      style={overlayTextStyle(style, s.fontScale)}
+                      style={overlayTextStyle(style, s.fontScale, previewFrameWidthPx)}
                     >
                       {s.text || "Drag me"}
                     </span>
@@ -9603,7 +9670,10 @@ function ContentCalendarTab({
       const photoReelFallbackNeeded = MAX_VIDEO_REELS_PER_MONTH - reelsTotalAfter;
       const fallbackNote = await autoBuildMonthlyPhotoReelFallback(agentId, m.month, photoReelFallbackNeeded, []);
       const [scanSettled, calendarSettled] = await Promise.allSettled([
-        scanMediaLibraryForMonth({ data: { agentId, month: m.month } }),
+        // targetCount: 8 — see runLibraryScan's matching comment; this
+        // quick action (per its own doc comment above) only ever runs on a
+        // month with no content yet, so it's always that first-scan case.
+        scanMediaLibraryForMonth({ data: { agentId, month: m.month, targetCount: 8 } }),
         generateMonthlyBatch({
           data: { agentId, monthId: m.id, month: m.month, useHashtags: false, useEmojis: false },
         }),
@@ -10556,8 +10626,22 @@ function MonthWorkspace({
       .filter((p) => p.metadata?.source === "library_photo_scan")
       .map((p) => p.metadata?.media_id)
       .filter((id): id is string => Boolean(id));
+    // ADDED 2026-12-07 per Mike's standard monthly output request: "2
+    // Carousels, 4 reels, 8 Photos. Then have the ability to scan more if
+    // they want. The system would scan another 5." Reels (4) and Carousels
+    // (2) already had their own hard monthly numbers (MAX_VIDEO_REELS_PER_MONTH,
+    // CAROUSEL_MONTHLY_LIMIT) — photos never had an explicit one here at
+    // all, this call always just took the server's own default (10)
+    // whether it was this month's very first scan or a repeat click for
+    // more. This is the one shared place both paths go through, so it's
+    // also the one place to give photos their own two-tier number: 8 for a
+    // month's first scan (the new baseline, matching Carousels/Reels), 5
+    // for every "scan for more" click after that (every subsequent run
+    // here already has a non-empty alreadyScanned list, so that's exactly
+    // the signal for which case this is).
+    const targetCount = alreadyScanned.length === 0 ? 8 : 5;
     const res = await scanMediaLibraryForMonth({
-      data: { agentId, month: folder.month, excludeFileIds: alreadyScanned },
+      data: { agentId, month: folder.month, excludeFileIds: alreadyScanned, targetCount },
     });
     // Added 2026-11-24 per Mike: "it's only giving me 1 photo scanned when
     // I have several in there." A photo still sitting as raw HEIC (never

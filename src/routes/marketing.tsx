@@ -84,6 +84,8 @@ import {
   refreshAgentPostScheduleStatus,
   getCarouselQuota,
   generateCarouselSlides,
+  regenerateCarouselConcept,
+  replaceCarouselConcept,
   saveCarouselPost,
   updateCarouselSlide,
   pickMonthlyCarouselCandidates,
@@ -4345,29 +4347,51 @@ function PostCard({
   const [carouselMediaError, setCarouselMediaError] = useState<string | null>(null);
   const [editingSlideIndex, setEditingSlideIndex] = useState<number | null>(null);
   const [slideTextDraft, setSlideTextDraft] = useState("");
+  // Added 2026-12-07 per Mike: "Is it see-through? Is it the white box? Is
+  // it black? ... should be able to be edited per slide as well." Same
+  // 4-preset picker the Reel text editor already has (see OverlayStyle/
+  // overlayTextStyle above) — defaults to "box" to match every slide's
+  // look before this existed.
+  const [slideStyleDraft, setSlideStyleDraft] = useState<OverlayStyle>("box");
   const [slidePhotoPickerOpen, setSlidePhotoPickerOpen] = useState(false);
   const [slideBusy, setSlideBusy] = useState(false);
   const [slideError, setSlideError] = useState<string | null>(null);
+  // "Rescan this carousel" — added 2026-12-07 directly per Mike: "what if
+  // they just don't like that photo in general... rescan the carousel and
+  // the whole concept. No differently than we can rescan a photo." A
+  // carousel-wide sibling to the per-slide editor just above: one button
+  // that gets a completely fresh caption + fresh text for every slide at
+  // once (regenerateCarouselConcept, marketing.ts), re-composites each
+  // slide with that new text over its CURRENT photo and style, and saves
+  // all of it back in one shot (replaceCarouselConcept).
+  const [carouselRescanBusy, setCarouselRescanBusy] = useState(false);
+  const [carouselRescanError, setCarouselRescanError] = useState<string | null>(null);
+
+  async function ensureCarouselMediaLoaded(): Promise<MediaRow[]> {
+    if (carouselMedia) return carouselMedia;
+    const rows = await listMarketingMedia({ data: { agentId } });
+    setCarouselMedia(rows);
+    return rows;
+  }
 
   async function openSlideEditor(index: number, currentText: string) {
+    const slide = (post.metadata?.carousel_slides ?? [])[index];
     setEditingSlideIndex(index);
     setSlideTextDraft(currentText);
+    setSlideStyleDraft((slide?.style as OverlayStyle | undefined) ?? "box");
     setSlidePhotoPickerOpen(false);
     setSlideError(null);
-    if (!carouselMedia) {
-      try {
-        const rows = await listMarketingMedia({ data: { agentId } });
-        setCarouselMedia(rows);
-      } catch (e) {
-        setCarouselMediaError(e instanceof Error ? e.message : String(e));
-      }
+    try {
+      await ensureCarouselMediaLoaded();
+    } catch (e) {
+      setCarouselMediaError(e instanceof Error ? e.message : String(e));
     }
   }
 
   // Re-composites slide `index` with either a newly-picked photo
-  // (newMediaId/newPhotoUrl) or its existing one, and either the edited
-  // text draft or its existing text, then persists just that one slide.
-  // The slide's OWN current photo is looked up by mediaId from
+  // (newMediaId/newPhotoUrl) or its existing one, the edited text draft (or
+  // its existing text), and the chosen style, then persists just that one
+  // slide. The slide's OWN current photo is looked up by mediaId from
   // carouselMedia's un-composited agent_photos.url — never from the
   // slide's own imageUrl, which already has the OLD text baked onto it;
   // re-compositing new text onto an already-composited image would stack
@@ -4392,7 +4416,7 @@ function PostCard({
       const blob = await compositeTextOnPhoto(
         rawUrl,
         [{ text, xPct: 50, yPct: 85, fontScale: 1.1, widthPct: 92 }],
-        "box",
+        slideStyleDraft,
       );
       const { path, token } = await createMediaUploadUrl({
         data: { agentId, fileName: `carousel-slide-${index + 1}-edit.jpg` },
@@ -4405,7 +4429,7 @@ function PostCard({
           agentId,
           postId: post.id,
           slideIndex: index,
-          slide: { text, imageUrl: pub.publicUrl, mediaId },
+          slide: { text, imageUrl: pub.publicUrl, mediaId, style: slideStyleDraft },
         },
       });
       setEditingSlideIndex(null);
@@ -4415,6 +4439,50 @@ function PostCard({
       setSlideError(e instanceof Error ? e.message : String(e));
     } finally {
       setSlideBusy(false);
+    }
+  }
+
+  async function rescanCarousel() {
+    setCarouselRescanBusy(true);
+    setCarouselRescanError(null);
+    try {
+      const slides = post.metadata?.carousel_slides ?? [];
+      if (!slides.length) throw new Error("This carousel has no slides to rescan.");
+      const media = await ensureCarouselMediaLoaded();
+      const { caption, slides: newTexts } = await regenerateCarouselConcept({
+        data: { agentId, postId: post.id },
+      });
+      const rebuilt: CarouselSlide[] = [];
+      for (let i = 0; i < slides.length; i++) {
+        const oldSlide = slides[i]!;
+        const text = newTexts[i]?.text || oldSlide.text;
+        const style = (oldSlide.style as OverlayStyle | undefined) ?? "box";
+        const rawUrl = oldSlide.mediaId ? media.find((m) => m.id === oldSlide.mediaId)?.url : undefined;
+        if (!rawUrl) {
+          throw new Error(
+            `Slide ${i + 1}'s original photo is missing from your Media Library — edit that slide by hand instead.`,
+          );
+        }
+        const blob = await compositeTextOnPhoto(
+          rawUrl,
+          [{ text, xPct: 50, yPct: 85, fontScale: 1.1, widthPct: 92 }],
+          style,
+        );
+        const { path, token } = await createMediaUploadUrl({
+          data: { agentId, fileName: `carousel-slide-${i + 1}-rescan.jpg` },
+        });
+        const { error: uploadErr } = await supabase.storage.from("media").uploadToSignedUrl(path, token, blob);
+        if (uploadErr) throw uploadErr;
+        const { data: pub } = supabase.storage.from("media").getPublicUrl(path);
+        rebuilt.push({ text, imageUrl: pub.publicUrl, mediaId: oldSlide.mediaId, style });
+      }
+      await replaceCarouselConcept({ data: { agentId, postId: post.id, caption, slides: rebuilt } });
+      setEditingSlideIndex(null);
+      onChanged();
+    } catch (e) {
+      setCarouselRescanError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setCarouselRescanBusy(false);
     }
   }
 
@@ -4474,8 +4542,13 @@ function PostCard({
                     (m.status !== "used" || m.id === slide.mediaId),
                 );
                 const isEditing = editingSlideIndex === i;
+                // WIDENED 2026-12-07 per Mike: "It's a little small to
+                // choose from... make those larger" — bumped from w-40/
+                // size-10 to w-56/size-16 for both the slide itself and its
+                // photo-picker thumbnails, so a photo is actually
+                // recognizable instead of a guess.
                 return (
-                  <div key={i} className="w-40 shrink-0">
+                  <div key={i} className="w-56 shrink-0">
                     <a
                       href={slide.imageUrl}
                       target="_blank"
@@ -4501,6 +4574,44 @@ function PostCard({
                           className="w-full rounded-lg border border-border bg-glass px-2 py-1 text-xs outline-none"
                           placeholder="Text for this slide…"
                         />
+                        {/* Added 2026-12-07 per Mike: "Is it see-through? Is
+                            it the white box? Is it black? ... should be
+                            able to be edited per slide as well." Same
+                            4-preset picker as the Reel text editor's own
+                            Style row, each pill previewing its real look. */}
+                        <div className="flex flex-wrap items-center gap-1">
+                          <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                            Style
+                          </span>
+                          {(
+                            [
+                              { id: "white", label: "See-through" },
+                              { id: "box", label: "White box" },
+                              { id: "yellow", label: "Yellow box" },
+                              { id: "outline", label: "Outline" },
+                            ] as { id: OverlayStyle; label: string }[]
+                          ).map((opt) => (
+                            <button
+                              key={opt.id}
+                              onClick={() => setSlideStyleDraft(opt.id)}
+                              className={`flex items-center gap-1 rounded-full border px-1.5 py-0.5 text-[10px] transition-colors ${
+                                slideStyleDraft === opt.id
+                                  ? "border-primary bg-primary/10 text-primary"
+                                  : "border-border text-muted-foreground"
+                              }`}
+                            >
+                              <span className="flex h-4 items-center rounded bg-neutral-800 px-1">
+                                <span
+                                  className="text-[9px] font-extrabold leading-none"
+                                  style={overlayTextStyle(opt.id, 1)}
+                                >
+                                  Aa
+                                </span>
+                              </span>
+                              {opt.label}
+                            </button>
+                          ))}
+                        </div>
                         {carouselMediaError && (
                           <p className="text-[11px] rounded bg-destructive px-1.5 py-0.5 text-white">
                             {carouselMediaError}
@@ -4511,7 +4622,7 @@ function PostCard({
                         )}
                         {slidePhotoPickerOpen ? (
                           <div className="space-y-1">
-                            <div className="flex flex-wrap gap-1">
+                            <div className="flex flex-wrap gap-1.5">
                               {carouselMedia === null ? (
                                 <p className="text-[11px] text-muted-foreground">Loading photos…</p>
                               ) : candidates.length === 0 ? (
@@ -4524,7 +4635,7 @@ function PostCard({
                                     key={m.id}
                                     disabled={slideBusy}
                                     onClick={() => saveSlideEdit(i, m.id, m.url ?? undefined)}
-                                    className={`size-10 shrink-0 overflow-hidden rounded-md border-2 transition-colors disabled:opacity-50 ${
+                                    className={`size-16 shrink-0 overflow-hidden rounded-md border-2 transition-colors disabled:opacity-50 ${
                                       m.id === slide.mediaId
                                         ? "border-primary"
                                         : "border-transparent hover:border-border"
@@ -4587,6 +4698,25 @@ function PostCard({
               {(post.metadata?.carousel_slides ?? []).length} slides · tap one to open it full size, or Edit to swap its
               photo or rewrite its text
             </p>
+            {/* "Rescan this carousel" — added 2026-12-07 directly per Mike:
+                "what if they just don't like that photo in general...
+                rescan the carousel and the whole concept. No differently
+                than we can rescan a photo." Whole-carousel sibling to the
+                per-slide Edit above — gets a fresh caption and fresh text
+                for every slide at once, instead of rewriting each one by
+                hand. */}
+            <button
+              onClick={() => void rescanCarousel()}
+              disabled={carouselRescanBusy}
+              className="mt-2 flex items-center gap-1.5 rounded-full border border-primary px-3 py-1.5 text-xs font-semibold text-primary transition-colors hover:bg-primary/10 disabled:opacity-50"
+            >
+              {carouselRescanBusy ? "Rescanning…" : "🔄 Rescan this carousel"}
+            </button>
+            {carouselRescanError && (
+              <p className="mt-1 rounded-md bg-destructive px-2 py-1 text-xs font-medium text-white">
+                {carouselRescanError}
+              </p>
+            )}
           </div>
         )}
         {post.content_type === "post" && !isReel && (
@@ -5665,25 +5795,35 @@ function widthResizeHandlers(
   getWidthPct: () => number,
   onResize: (widthPct: number) => void,
 ) {
-  let startClientX = 0;
-  let startWidthPct = 80;
   return {
     onPointerDown: (e: React.PointerEvent<HTMLDivElement>) => {
       e.stopPropagation();
       e.currentTarget.setPointerCapture(e.pointerId);
-      startClientX = e.clientX;
-      startWidthPct = getWidthPct();
     },
     onPointerMove: (e: React.PointerEvent<HTMLDivElement>) => {
       e.stopPropagation();
       if (e.buttons !== 1) return;
       const rect = containerRef.current?.getBoundingClientRect();
       if (!rect || !rect.width) return;
-      // The block is horizontally centered on its own xPct, so dragging its
-      // right-hand corner out by `d` pixels widens the block by `2d` (the
-      // left edge moves out to match, to stay centered) — hence the *2.
-      const deltaPct = ((e.clientX - startClientX) / rect.width) * 100 * 2;
-      onResize(Math.min(98, Math.max(20, Math.round(startWidthPct + deltaPct))));
+      // FIXED 2026-12-07 per Mike: "drag on the video doesn't work, i see it
+      // now but it doesn't grab it when you click." Reproduced this live:
+      // the old version remembered where the drag started and how wide the
+      // block was then, in two plain variables set only once, in
+      // onPointerDown. But every width change here also saves this block's
+      // new width, which redraws the whole editor — and redrawing calls
+      // this function again from scratch, handing the handle a BRAND NEW
+      // pair of those remembered variables (reset to their defaults)
+      // WHILE THE SAME DRAG WAS STILL HAPPENING. Every move of the mouse
+      // after the very first one was then measured from the wrong, reset
+      // starting point, so the box would barely move, snap to the wrong
+      // size, or appear to not respond at all depending on exactly when
+      // that redraw landed — which matched exactly what Mike was seeing.
+      // The browser's own e.movementX (how far the pointer moved since the
+      // LAST move, not since the drag began) and reading the block's width
+      // fresh each time via getWidthPct() need no remembered starting point
+      // at all, so a redraw mid-drag can no longer throw the math off.
+      const deltaPct = (e.movementX / rect.width) * 100 * 2;
+      onResize(Math.min(98, Math.max(20, Math.round(getWidthPct() + deltaPct))));
     },
   };
 }
@@ -5934,6 +6074,26 @@ function TextOverlayEditor({
   const [musicPreviewState, setMusicPreviewState] = useState<"idle" | "rendering" | "error">("idle");
   const [musicPreviewError, setMusicPreviewError] = useState<string | null>(null);
   const musicPreviewPollRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  // ADDED 2026-12-07 per Mike, after live-testing the Shotstack fix: "I
+  // switched the type of music, and it didn't switch. It stayed on the one
+  // I originally chose... You need to be able to shut down the music and
+  // be able to play a variety of different samples before you come in and
+  // pick one." Two real things were going on here. First, picking a
+  // different mood pill only changes `musicPrompt` — it was never supposed
+  // to auto-preview (each preview is a real, billed Shotstack render, see
+  // the comment below), but the OLD preview's player kept sitting there
+  // looking completely unchanged, with only a small muted-gray caption
+  // underneath explaining it was now stale — easy to miss, and it genuinely
+  // LOOKS like nothing happened. Second, actually hearing several moods
+  // back-to-back meant a real render (several seconds) for every single
+  // one, even flipping back to a mood already previewed a minute ago. This
+  // cache fixes the second part directly: every finished preview is kept
+  // here, keyed by its exact signature (mood/prompt + volume + Reel length,
+  // same fingerprint musicPreviewStillValid already uses), so switching
+  // back to a mood already sampled this session plays it back instantly
+  // instead of re-rendering. The first part is fixed below by no longer
+  // showing the stale player at all once the signature no longer matches.
+  const musicPreviewCacheRef = useRef<Map<string, string>>(new Map());
 
   useEffect(() => {
     return () => {
@@ -6016,10 +6176,22 @@ function TextOverlayEditor({
     const prompt = musicPrompt.trim();
     if (!prompt) return;
     if (musicPreviewPollRef.current) clearInterval(musicPreviewPollRef.current);
-    setMusicPreviewState("rendering");
     setMusicPreviewError(null);
-    setMusicPreviewUrl(null);
     const signature = musicSignature();
+    // Instant replay for a mood already sampled this session — see the
+    // cache's own comment above for why. Skips the render+poll round trip
+    // entirely, which is exactly what makes flipping between several
+    // already-heard moods feel immediate instead of a ~10 second wait each
+    // time.
+    const cached = musicPreviewCacheRef.current.get(signature);
+    if (cached) {
+      setMusicPreviewUrl(cached);
+      setMusicPreviewSignature(signature);
+      setMusicPreviewState("idle");
+      return;
+    }
+    setMusicPreviewState("rendering");
+    setMusicPreviewUrl(null);
     try {
       const { renderId } = await generateMusicPreview({
         data: { agentId, musicPrompt: prompt, musicVolume, lengthSec: totalReelDurationSec },
@@ -6029,6 +6201,7 @@ function TextOverlayEditor({
           const status = await checkVideoTextRenderStatus({ data: { agentId, renderId } });
           if (status.status === "done" && status.url) {
             if (musicPreviewPollRef.current) clearInterval(musicPreviewPollRef.current);
+            musicPreviewCacheRef.current.set(signature, status.url);
             setMusicPreviewUrl(status.url);
             setMusicPreviewSignature(signature);
             setMusicPreviewState("idle");
@@ -7007,15 +7180,33 @@ function TextOverlayEditor({
               {musicPreviewState === "error" && (
                 <p className="mt-1 text-[11px] rounded bg-destructive px-1.5 py-0.5 text-white">{musicPreviewError}</p>
               )}
-              {musicPreviewUrl && musicPreviewState !== "rendering" && (
+              {/* CHANGED 2026-12-07 per Mike: "I switched the type of
+                  music, and it didn't switch. It stayed on the one I
+                  originally chose." This used to show the player for ANY
+                  musicPreviewUrl, stale or not, with just a small caption
+                  explaining it was outdated — which reads exactly like "it
+                  didn't switch" even though it technically had (the app
+                  correctly knew it was stale; it just kept showing the old
+                  one anyway). Now the player for a STALE preview (a
+                  different mood/volume/length than what's currently picked)
+                  doesn't show at all — switching moods visibly clears what
+                  you're looking at, same instinct as Mike's "shut down the
+                  music" ask, and the button + a clear prompt to preview the
+                  new pick is all that's left. musicPreviewCacheRef above
+                  means that re-click is instant for anything already heard
+                  this session. */}
+              {musicPreviewStillValid && musicPreviewState !== "rendering" && (
                 <div className="mt-1.5">
-                  <audio controls src={musicPreviewUrl} className="h-8 w-full max-w-xs" />
+                  <audio controls src={musicPreviewUrl ?? ""} className="h-8 w-full max-w-xs" />
                   <p className="mt-1 text-[11px] text-muted-foreground">
-                    {musicPreviewStillValid
-                      ? "Like it? Finalize Video will use this exact take."
-                      : "You've changed something since this preview — Finalize Video will generate a fresh take."}
+                    Like it? Finalize Video will use this exact take.
                   </p>
                 </div>
+              )}
+              {!musicPreviewStillValid && musicPreviewUrl && musicPreviewState !== "rendering" && (
+                <p className="mt-1.5 text-[11px] text-muted-foreground">
+                  You picked something different — click "Preview this music" to hear it.
+                </p>
               )}
               <p className="mt-1 text-[11px] text-muted-foreground">
                 Each preview is a short real render, so it takes a little while — same as the finished video.
@@ -7111,13 +7302,26 @@ function TextOverlayEditor({
                     // corner." t.widthPct is the live, per-block value the
                     // handle below drags; ?? 90 keeps any text block saved
                     // before this feature existed looking exactly as it did.
-                    maxWidth: `${t.widthPct ?? 90}%`,
+                    // CHANGED 2026-12-07 from maxWidth to a real width,
+                    // alongside the widthResizeHandlers fix above — maxWidth
+                    // only caps how wide this box is ALLOWED to get; the
+                    // browser still shrinks it to whatever this text needs
+                    // on its own, based on how much room is left between
+                    // this block's left edge and the picture's own right
+                    // edge (not its visual, re-centered position) — so for
+                    // any block placed at or right of center, that room ran
+                    // out fast and widening the drag handle had no visible
+                    // effect, exactly as Mike described. A real width has no
+                    // such "how much room is left" guesswork — it's simply
+                    // this percentage of the picture, however this block is
+                    // centered.
+                    width: `${t.widthPct ?? 90}%`,
                     transform: "translate(-50%, -50%)",
                     animation: "ymdTextPop 0.35s ease-out",
                   }}
                 >
                   <span
-                    className="whitespace-pre-wrap text-lg font-extrabold leading-tight"
+                    className="whitespace-pre-wrap break-words text-lg font-extrabold leading-tight"
                     style={overlayTextStyle(style, t.fontScale)}
                   >
                     {t.text || "Drag me"}
@@ -7304,19 +7508,25 @@ function TextOverlayEditor({
                     style={{
                       left: `${s.xPct}%`,
                       top: `${s.yPct}%`,
-                      // See the matching maxWidth comment on the photo
-                      // preview above — same fix, same number, same
-                      // reason (this is the clip shown in Mike's screenshot).
+                      // See the matching width comment on the photo
+                      // preview above — same fix, same reason (this is the
+                      // clip shown in Mike's screenshot). CHANGED 2026-12-07
+                      // from maxWidth to a real width, same as the photo
+                      // block — maxWidth alone let the browser shrink this
+                      // box down to whatever the text needed based on room
+                      // left to the frame's edge, not its visual re-centered
+                      // spot, so the drag handle had no visible effect for
+                      // any block at or right of center.
                       // Draggable via s.widthPct since 2026-12-06 — same
                       // corner-drag feature as the photo block above.
-                      maxWidth: `${s.widthPct ?? 90}%`,
+                      width: `${s.widthPct ?? 90}%`,
                       transform: "translate(-50%, -50%)",
                       animation: "ymdTextPop 0.35s ease-out",
                     }}
                     title={`Text block ${i + 1}`}
                   >
                     <span
-                      className="whitespace-pre-wrap text-base font-extrabold leading-tight"
+                      className="whitespace-pre-wrap break-words text-base font-extrabold leading-tight"
                       style={overlayTextStyle(style, s.fontScale)}
                     >
                       {s.text || "Drag me"}

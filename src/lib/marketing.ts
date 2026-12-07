@@ -7231,12 +7231,37 @@ function parseVoiceCaptionResponse(raw: string): {
   const textOverlaySuggestions = overlaysMatch
     ? overlaysMatch[1]!
         .split("\n")
-        .map(
-          (line) =>
-            line
-              .replace(/^\s*\d+[.)]\s*/, "") // strip a leading "1. " / "1) "
-              .trim()
-              .replace(/^["'""]+|["'""]+$/g, ""), // strip wrapping quotes, if any
+        .map((line) =>
+          line
+            .replace(/^\s*\d+[.)]\s*/, "") // strip a leading "1. " / "1) "
+            .trim()
+            // CLEANED UP 2026-12-06 per Mike's screenshot: a rendered Reel
+            // showed on-screen text reading literally `"Hands up?" /
+            // "Never let go.` — stray quote marks and a slash baked right
+            // onto the video. Root cause: TEXT_ON_SCREEN_FRAMEWORKS'
+            // "Situational" example is itself written as quoted dialogue
+            // ("I got the job." / "You got lucky."), to show the MODEL
+            // what that style sounds like — but the model then sometimes
+            // echoes that exact literal punctuation back as its answer,
+            // and the old wrapping-quote strip below only ever stripped
+            // quotes at the very start/end of the whole line, so an
+            // internal pair like this sailed straight through untouched.
+            // This now strips every quote character anywhere in the line
+            // (nothing in any framework's real output is supposed to
+            // include a literal quote mark baked onto the video), and
+            // turns that dialogue "/" into a plain space so the two beats
+            // read as one clean line — "Hands up? Never let go." — instead
+            // of showing a stray slash. A space (not a line break) keeps
+            // this looking IDENTICAL in the live preview and the actual
+            // finished video: Shotstack's own text box is plain HTML with
+            // no white-space:pre styling, so an embedded line break would
+            // render fine on screen here but silently collapse back into
+            // a single line in the real render — exactly the kind of
+            // preview/final mismatch the 2026-12-06 frame-fit fix above
+            // was written to prevent.
+            .replace(/["'""]+/g, "")
+            .replace(/\s*\/\s*/g, " ")
+            .trim(),
         )
         .filter(Boolean)
         .slice(0, 3)
@@ -9052,6 +9077,13 @@ type VideoTextSegmentInput = {
   // rather than rejected outright — this is cosmetic, not worth failing a
   // whole render over a stray value.
   fontScale: number;
+  // 0-100, how wide this one text block wraps, as a percentage of the
+  // output frame. Added 2026-12-06 per Mike: "grab the corner of the copy
+  // so it would expand vertical or horizontal... pinching the corner."
+  // Optional/undefined for any text block created before this feature
+  // existed — shotstackTextAsset below falls back to the old hardcoded 90
+  // in that case, so old renders are unaffected.
+  widthPct?: number | undefined;
 };
 
 type ReelClipInput =
@@ -9059,7 +9091,7 @@ type ReelClipInput =
       kind: "photo";
       url: string;
       lengthSec: number;
-      texts: { text: string; xPct: number; yPct: number; fontScale: number }[];
+      texts: { text: string; xPct: number; yPct: number; fontScale: number; widthPct?: number | undefined }[];
     }
   | {
       kind: "video";
@@ -9071,7 +9103,18 @@ type ReelClipInput =
 
 function shotstackBase(): string {
   const env = (process.env["SHOTSTACK_ENV"] ?? "stage").trim() || "stage";
-  return `https://api.shotstack.io/${env}`;
+  // FIXED 2026-12-06 — found by actually logging into Mike's Shotstack
+  // dashboard with him: their real Edit API path is
+  // https://api.shotstack.io/edit/{stage|v1}/render, with an "/edit/"
+  // segment this app's URL was missing ever since Shotstack was first wired
+  // in. Confirmed against Shotstack's own current docs (shotstack.io/docs/
+  // api/ and their render-your-first-video tutorial, which explicitly warns
+  // that older examples "may also call an endpoint that omits the /edit
+  // service path" — exactly what this was doing). This is the real reason
+  // Mike's render/preview calls kept coming back "403" even after he added
+  // his production API key and set SHOTSTACK_ENV=v1 correctly: the key and
+  // environment were both right, the URL they were being sent to was wrong.
+  return `https://api.shotstack.io/edit/${env}`;
 }
 
 function shotstackKey(): string {
@@ -9151,6 +9194,11 @@ function shotstackTextAsset(
   scale: number,
   outputWidthPx: number,
   outputHeightPx: number,
+  // Added 2026-12-06 — the corner-drag width-resize feature's server-side
+  // half. Optional and defaulted to 90 (the old hardcoded number) below, so
+  // every existing call that hasn't been updated to pass it still renders
+  // byte-for-byte the same text box size as before this feature existed.
+  widthPct?: number,
 ) {
   const escaped = text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
   const fontSize = Math.round(54 * Math.min(3, Math.max(0.4, scale || 1)));
@@ -9160,7 +9208,8 @@ function shotstackTextAsset(
     yellow: `p { font-family: Arial, sans-serif; font-weight: 800; font-size: ${fontSize}px; color: #15171c; background: #ffd400; border-radius: 10px; padding: 0.3em 0.6em; display: inline-block; text-align: center; }`,
     outline: `p { font-family: Arial, sans-serif; font-weight: 900; font-size: ${fontSize}px; color: #ffffff; -webkit-text-stroke: 2px #000000; text-shadow: 0 0 6px rgba(0,0,0,0.6); text-align: center; }`,
   };
-  const frameWidth = Math.max(100, Math.round((outputWidthPx || 1280) * 0.9));
+  const clampedWidthPct = Math.min(98, Math.max(20, widthPct ?? 90));
+  const frameWidth = Math.max(100, Math.round((outputWidthPx || 1280) * (clampedWidthPct / 100)));
   const frameHeight = Math.max(80, Math.round((outputHeightPx || 720) * 0.6));
   return {
     type: "html" as const,
@@ -9298,6 +9347,7 @@ export const submitReelRender = createServerFn({ method: "POST" })
                   seg.fontScale,
                   outputSize.width,
                   outputSize.height,
+                  seg.widthPct,
                 ),
                 start: Math.round((cursor + seg.startSec) * 100) / 100,
                 length: Math.round((seg.endSec - seg.startSec) * 100) / 100,
@@ -9328,7 +9378,14 @@ export const submitReelRender = createServerFn({ method: "POST" })
           textTracks.push({
             clips: [
               {
-                asset: shotstackTextAsset(t.text.trim(), data.style, t.fontScale, outputSize.width, outputSize.height),
+                asset: shotstackTextAsset(
+                  t.text.trim(),
+                  data.style,
+                  t.fontScale,
+                  outputSize.width,
+                  outputSize.height,
+                  t.widthPct,
+                ),
                 start: Math.round(cursor * 100) / 100,
                 length: Math.round(length * 100) / 100,
                 position,

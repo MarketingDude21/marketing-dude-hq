@@ -110,6 +110,7 @@ import {
   type OnboardingProgress,
   sortAgentsByLastName,
   getAgentApprovalDots,
+  cleanOverlayLine,
 } from "@/lib/marketing";
 import { getStoredAdminAgent, setStoredAdminAgent } from "@/lib/admin-agent-selection";
 // Connect status lives in voice-dna.ts (the "Connect Facebook & Instagram"
@@ -4790,7 +4791,14 @@ function PostCard({
                 agentId={agentId}
                 mediaUrl={displayPhotoUrl ?? photoUrl}
                 mediaType={post.metadata?.media_type === "video" ? "video" : "photo"}
-                suggestions={post.metadata?.text_overlay_suggestions ?? []}
+                // FIXED 2026-12-07, round 3 — re-cleaned here, not just at
+                // generation time (see cleanOverlayLine's own comment in
+                // marketing.ts for why): this is the one spot that feeds a
+                // saved post's suggestions straight into the editor's very
+                // first on-screen text, so it's the one spot that needs to
+                // catch an old, never-cleaned label on a post scanned
+                // before that generation-time fix existed.
+                suggestions={(post.metadata?.text_overlay_suggestions ?? []).map(cleanOverlayLine).filter(Boolean)}
                 onClose={() => setEditingPhotoOpen(false)}
                 onReplaced={replaceSinglePhoto}
               />

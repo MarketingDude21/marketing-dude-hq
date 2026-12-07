@@ -71,6 +71,7 @@ import {
   logPhotoScanToChat,
   listAgentScannableVideos,
   captionVideoFrames,
+  captionReelSequence,
   applyRegeneratedVideoCaption,
   getReviewLink,
   regenerateReviewLink,
@@ -84,6 +85,7 @@ import {
   getCarouselQuota,
   generateCarouselSlides,
   saveCarouselPost,
+  updateCarouselSlide,
   pickMonthlyCarouselCandidates,
   type UploadPostPlatform,
   type MarketingAccess,
@@ -214,6 +216,11 @@ const BATCH_SOURCES = new Set([
   // report (2026-12-06): "the two carousels... appeared as drafts under
   // the individual agent profile."
   "library_carousel_scan",
+  // Added 2026-12-07 — see autoBuildMonthlyPhotoReelFallback's own comment:
+  // a photo standing in for a missing video Reel slot needs the same
+  // Content-Calendar placement as every other scanned batch item, same
+  // reasoning as library_carousel_scan just above.
+  "library_photo_reel_scan",
 ]);
 
 const CATEGORY_META: Record<ContentCategory, { label: string; icon: string; accent: string }> = {
@@ -261,7 +268,15 @@ function categorizePost(post: Post): ContentCategory {
   // shows under "Reels," never "Posts." This also reclassifies the
   // existing "Scan my videos" (Reels chat tab) posts the same way, since
   // they were always conceptually Reels too, just never bucketed as one.
-  return post.metadata?.canva_link || post.metadata?.media_type === "video" ? "canva" : "post";
+  // Widened again 2026-12-07 — a photo standing in for a missing video Reel
+  // slot (autoBuildMonthlyPhotoReelFallback, metadata.source ===
+  // "library_photo_reel_scan") is conceptually a Reel too, same as the two
+  // cases above, even though its media_type is "image" like any other photo.
+  return post.metadata?.canva_link ||
+    post.metadata?.media_type === "video" ||
+    post.metadata?.source === "library_photo_reel_scan"
+    ? "canva"
+    : "post";
 }
 
 // Lightweight markdown handling for AI-written content (2026-11-17) — per
@@ -935,7 +950,7 @@ function MarketingPage() {
       <AppShell>
         <PageHeader />
         <Card className="mt-5">
-          <p className="text-sm text-destructive">{accessError}</p>
+          <p className="text-sm rounded bg-destructive px-1.5 py-0.5 text-white">{accessError}</p>
         </Card>
       </AppShell>
     );
@@ -995,7 +1010,7 @@ function MarketingPage() {
           <p className="mt-1 text-sm text-muted-foreground">
             Pick who you're working on behalf of. Every action you take here is logged against their account, not yours.
           </p>
-          {deleteError && <p className="mt-2 text-xs text-destructive">{deleteError}</p>}
+          {deleteError && <p className="mt-2 text-xs rounded bg-destructive px-1.5 py-0.5 text-white">{deleteError}</p>}
           <div className="mt-4 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
             {agents.map((a) => {
               // Flags a duplicate display name — added 2026-09-18 while
@@ -1077,7 +1092,7 @@ function MarketingPage() {
               Permanently delete {agents.find((ag) => ag.id === confirmDeleteId)?.name ?? "this agent"}? Their posts,
               photos, and Voice DNA go too — this can't be undone.
             </p>
-            {deleteError && <p className="text-xs text-destructive">{deleteError}</p>}
+            {deleteError && <p className="text-xs rounded bg-destructive px-1.5 py-0.5 text-white">{deleteError}</p>}
             <div className="flex justify-end gap-2">
               <button
                 type="button"
@@ -1198,7 +1213,7 @@ export function OnboardingGate({
   if (error)
     return (
       <Card className="mt-5">
-        <p className="text-sm text-destructive">{error}</p>
+        <p className="text-sm rounded bg-destructive px-1.5 py-0.5 text-white">{error}</p>
       </Card>
     );
   if (!progress)
@@ -1327,7 +1342,7 @@ export function AgentScopedPage({
       <AppShell>
         <PageHeader title={title} tagline={tagline} />
         <Card className="mt-5">
-          <p className="text-sm text-destructive">{accessError}</p>
+          <p className="text-sm rounded bg-destructive px-1.5 py-0.5 text-white">{accessError}</p>
         </Card>
       </AppShell>
     );
@@ -1366,7 +1381,7 @@ export function AgentScopedPage({
           <p className="mt-1 text-sm text-muted-foreground">
             Pick who you're working on behalf of. Every action you take here is logged against their account, not yours.
           </p>
-          {deleteError && <p className="mt-2 text-xs text-destructive">{deleteError}</p>}
+          {deleteError && <p className="mt-2 text-xs rounded bg-destructive px-1.5 py-0.5 text-white">{deleteError}</p>}
           <div className="mt-4 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
             {agents.map((a) => {
               const isDuplicateName = agents.filter((o) => o.name === a.name).length > 1;
@@ -1433,7 +1448,7 @@ export function AgentScopedPage({
               Permanently delete {agents.find((ag) => ag.id === confirmDeleteId)?.name ?? "this agent"}? Their posts,
               photos, and Voice DNA go too — this can't be undone.
             </p>
-            {deleteError && <p className="text-xs text-destructive">{deleteError}</p>}
+            {deleteError && <p className="text-xs rounded bg-destructive px-1.5 py-0.5 text-white">{deleteError}</p>}
             <div className="flex justify-end gap-2">
               <button
                 type="button"
@@ -1735,7 +1750,7 @@ export function PostsTab({ agentId }: { agentId: string; isAdmin: boolean }) {
   if (error) {
     return (
       <Card>
-        <p className="text-sm text-destructive">{error}</p>
+        <p className="text-sm rounded bg-destructive px-1.5 py-0.5 text-white">{error}</p>
       </Card>
     );
   }
@@ -1783,7 +1798,7 @@ export function PostsTab({ agentId }: { agentId: string; isAdmin: boolean }) {
 
       {approveNote && <p className="text-xs text-muted-foreground">{approveNote}</p>}
       {sendNote && <p className="text-xs text-muted-foreground">{sendNote}</p>}
-      {actionError && <p className="text-xs text-destructive">{actionError}</p>}
+      {actionError && <p className="text-xs rounded bg-destructive px-1.5 py-0.5 text-white">{actionError}</p>}
 
       {posts === null && (
         <Card>
@@ -1992,7 +2007,7 @@ function ChatMessageBubble({ msg, agentId, onSaved }: { msg: ChatMessageRow; age
             )}
           </div>
         )}
-        {error && <p className="mt-1 text-xs text-destructive">{error}</p>}
+        {error && <p className="mt-1 text-xs rounded bg-destructive px-1.5 py-0.5 text-white">{error}</p>}
       </div>
     </div>
   );
@@ -2063,6 +2078,38 @@ async function extractVideoFrames(url: string, frameCount = 5): Promise<string[]
     frames.push(dataUrl.replace(/^data:image\/jpeg;base64,/, ""));
   }
   return frames;
+}
+
+// ADDED 2026-12-07 for "Rescan all clips" (see that button in
+// TextOverlayEditor) — a photo clip's single "frame" for the multi-clip
+// sequence vision call. Same scaling/encoding as extractVideoFrames above
+// (960px max edge, JPEG, base64 with no "data:" prefix) so a photo clip and
+// a video clip look the same to the caption call either way.
+async function imageUrlToFrame(url: string): Promise<string> {
+  const img = new Image();
+  img.crossOrigin = "anonymous";
+  await new Promise<void>((resolve, reject) => {
+    img.onload = () => resolve();
+    img.onerror = () => reject(new Error("Couldn't load this photo to look at it."));
+    img.src = url;
+  });
+  const maxEdge = 960;
+  const scale = Math.min(1, maxEdge / Math.max(img.naturalWidth || maxEdge, img.naturalHeight || maxEdge));
+  const width = Math.max(1, Math.round((img.naturalWidth || maxEdge) * scale));
+  const height = Math.max(1, Math.round((img.naturalHeight || maxEdge) * scale));
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) throw new Error("Couldn't prepare this photo to look at.");
+  ctx.drawImage(img, 0, 0, width, height);
+  let dataUrl: string;
+  try {
+    dataUrl = canvas.toDataURL("image/jpeg", 0.8);
+  } catch {
+    throw new Error("Couldn't read this photo (a browser security restriction) — try re-uploading it.");
+  }
+  return dataUrl.replace(/^data:image\/jpeg;base64,/, "");
 }
 
 // Carousel Creator (2026-12-06) — per individual-posts-hub-scoping.md
@@ -2172,7 +2219,10 @@ function CarouselCreatorPanel({ agentId, onSaved }: { agentId: string; onSaved: 
         const photo = format === "multi-photo" ? chosen[i]! : chosen[0]!;
         const blob = await compositeTextOnPhoto(
           photo.url!,
-          [{ text: result.slides[i]!.text, xPct: 50, yPct: 85, fontScale: 1.1 }],
+          // widthPct: 92 — carousel captions are usually a short single
+          // caption rather than a user-dragged block, so a wider default
+          // wrap than the Reels-editor default (84) reads better here.
+          [{ text: result.slides[i]!.text, xPct: 50, yPct: 85, fontScale: 1.1, widthPct: 92 }],
           overlayStyle,
         );
         const { path, token } = await createMediaUploadUrl({
@@ -2327,7 +2377,7 @@ function CarouselCreatorPanel({ agentId, onSaved }: { agentId: string; onSaved: 
         </>
       )}
 
-      {error && <p className="text-xs text-destructive">{error}</p>}
+      {error && <p className="text-xs rounded bg-destructive px-1.5 py-0.5 text-white">{error}</p>}
 
       {slides && slides.length > 0 && (
         <div className="space-y-3 rounded-2xl border border-border bg-glass p-4">
@@ -2640,7 +2690,7 @@ function ChatHub({
             <div ref={bottomRef} />
           </div>
 
-          {error && <p className="mt-2 text-xs text-destructive">{error}</p>}
+          {error && <p className="mt-2 text-xs rounded bg-destructive px-1.5 py-0.5 text-white">{error}</p>}
 
           {mode === "photo_scan" ? (
             <div className="mt-3">
@@ -3092,7 +3142,7 @@ function EmailPhotosPanel({
         </div>
       )}
 
-      {error && <p className="mb-2 text-xs text-destructive">{error}</p>}
+      {error && <p className="mb-2 text-xs rounded bg-destructive px-1.5 py-0.5 text-white">{error}</p>}
 
       {photos.length < MAX_PHOTOS && (
         <Button variant="secondary" onClick={openPicker} disabled={busy}>
@@ -3152,7 +3202,9 @@ function EmailPhotosPanel({
             <div className="mt-3">
               {mediaError && (
                 <div className="mb-2 flex items-center justify-between gap-2 rounded-lg bg-destructive/10 px-3 py-2">
-                  <p className="text-xs text-destructive">Couldn't load your library — {mediaError}</p>
+                  <p className="text-xs rounded bg-destructive px-1.5 py-0.5 text-white">
+                    Couldn't load your library — {mediaError}
+                  </p>
                   <button onClick={openPicker} className="shrink-0 text-xs font-semibold text-primary hover:underline">
                     Retry
                   </button>
@@ -3232,7 +3284,7 @@ function EmailPhotosPanel({
             <div className="mt-3">
               {driveOptionsError && (
                 <div className="mb-2 flex items-center justify-between gap-2 rounded-lg bg-destructive/10 px-3 py-2">
-                  <p className="text-xs text-destructive">{driveOptionsError}</p>
+                  <p className="text-xs rounded bg-destructive px-1.5 py-0.5 text-white">{driveOptionsError}</p>
                   <button
                     onClick={openDriveTab}
                     className="shrink-0 text-xs font-semibold text-primary hover:underline"
@@ -3308,7 +3360,9 @@ function EmailPhotosPanel({
                   {unsplashLoading ? "Searching…" : "Search"}
                 </Button>
               </div>
-              {unsplashError && <p className="mt-2 text-xs text-destructive">{unsplashError}</p>}
+              {unsplashError && (
+                <p className="mt-2 text-xs rounded bg-destructive px-1.5 py-0.5 text-white">{unsplashError}</p>
+              )}
               {!unsplashError && unsplashResults !== null && unsplashResults.length === 0 && !unsplashLoading && (
                 <p className="mt-2 text-xs text-muted-foreground">No results — try a different search.</p>
               )}
@@ -3662,7 +3716,7 @@ function ReelPhotosPanel({
         </div>
       )}
 
-      {error && <p className="mb-2 text-xs text-destructive">{error}</p>}
+      {error && <p className="mb-2 text-xs rounded bg-destructive px-1.5 py-0.5 text-white">{error}</p>}
 
       {photos.length < MAX_PHOTOS && (
         <Button variant="secondary" onClick={openPicker} disabled={busy}>
@@ -3708,7 +3762,9 @@ function ReelPhotosPanel({
             <div className="mt-3">
               {mediaError && (
                 <div className="mb-2 flex items-center justify-between gap-2 rounded-lg bg-destructive/10 px-3 py-2">
-                  <p className="text-xs text-destructive">Couldn't load your library — {mediaError}</p>
+                  <p className="text-xs rounded bg-destructive px-1.5 py-0.5 text-white">
+                    Couldn't load your library — {mediaError}
+                  </p>
                   <button onClick={openPicker} className="shrink-0 text-xs font-semibold text-primary hover:underline">
                     Retry
                   </button>
@@ -3787,7 +3843,7 @@ function ReelPhotosPanel({
             <div className="mt-3">
               {driveOptionsError && (
                 <div className="mb-2 flex items-center justify-between gap-2 rounded-lg bg-destructive/10 px-3 py-2">
-                  <p className="text-xs text-destructive">{driveOptionsError}</p>
+                  <p className="text-xs rounded bg-destructive px-1.5 py-0.5 text-white">{driveOptionsError}</p>
                   <button
                     onClick={openDriveTab}
                     className="shrink-0 text-xs font-semibold text-primary hover:underline"
@@ -4244,7 +4300,10 @@ function PostCard({
   // header badge never got the same update when the real-footage Reel path
   // was added, so it kept falling through to the generic "Post" label.
   // Same test as categorizePost, reused here so the two can never disagree.
-  const isReelLike = !!post.metadata?.canva_link || post.metadata?.media_type === "video";
+  const isReelLike =
+    !!post.metadata?.canva_link ||
+    post.metadata?.media_type === "video" ||
+    post.metadata?.source === "library_photo_reel_scan";
   const typeLabel =
     post.content_type === "email"
       ? "Email"
@@ -4270,6 +4329,94 @@ function PostCard({
   const driveFileId = post.metadata?.drive_file_id;
   const mainPhotoFailed = !!driveFileId && failedDriveThumbs.has(driveFileId);
   const displayPhotoUrl = driveFileId ? (driveThumbs[driveFileId] ?? photoUrl) : photoUrl;
+
+  // ADDED 2026-12-07 per Mike: "you can't edit [a carousel]... you need to
+  // be able to switch out the photos and edit the text through each photo
+  // of the carousel." Was a read-only slide strip until now (see the old
+  // comment this replaced) — this adds a per-slide edit affordance: swap
+  // that one slide's photo and/or rewrite its text, then re-composite just
+  // that slide and save it back (updateCarouselSlide, marketing.ts) without
+  // touching any other slide. `carouselMedia` is fetched once, lazily, the
+  // first time any slide's editor is opened on this card (no status filter
+  // — unlike the picker elsewhere, this needs to find a slide's OWN current
+  // photo even if that photo is already marked "used," not just the
+  // available pool).
+  const [carouselMedia, setCarouselMedia] = useState<MediaRow[] | null>(null);
+  const [carouselMediaError, setCarouselMediaError] = useState<string | null>(null);
+  const [editingSlideIndex, setEditingSlideIndex] = useState<number | null>(null);
+  const [slideTextDraft, setSlideTextDraft] = useState("");
+  const [slidePhotoPickerOpen, setSlidePhotoPickerOpen] = useState(false);
+  const [slideBusy, setSlideBusy] = useState(false);
+  const [slideError, setSlideError] = useState<string | null>(null);
+
+  async function openSlideEditor(index: number, currentText: string) {
+    setEditingSlideIndex(index);
+    setSlideTextDraft(currentText);
+    setSlidePhotoPickerOpen(false);
+    setSlideError(null);
+    if (!carouselMedia) {
+      try {
+        const rows = await listMarketingMedia({ data: { agentId } });
+        setCarouselMedia(rows);
+      } catch (e) {
+        setCarouselMediaError(e instanceof Error ? e.message : String(e));
+      }
+    }
+  }
+
+  // Re-composites slide `index` with either a newly-picked photo
+  // (newMediaId/newPhotoUrl) or its existing one, and either the edited
+  // text draft or its existing text, then persists just that one slide.
+  // The slide's OWN current photo is looked up by mediaId from
+  // carouselMedia's un-composited agent_photos.url — never from the
+  // slide's own imageUrl, which already has the OLD text baked onto it;
+  // re-compositing new text onto an already-composited image would stack
+  // two layers of text on top of each other instead of replacing it.
+  async function saveSlideEdit(index: number, newMediaId?: string, newPhotoUrl?: string) {
+    const slide = (post.metadata?.carousel_slides ?? [])[index];
+    if (!slide) return;
+    const mediaId = newMediaId ?? slide.mediaId ?? null;
+    let rawUrl = newPhotoUrl;
+    if (!rawUrl) {
+      const found = mediaId ? carouselMedia?.find((m) => m.id === mediaId) : undefined;
+      rawUrl = found?.url ?? undefined;
+      if (!rawUrl) {
+        setSlideError("Can't find this slide's original photo anymore — pick a different one instead.");
+        return;
+      }
+    }
+    const text = slideTextDraft.trim() || slide.text;
+    setSlideBusy(true);
+    setSlideError(null);
+    try {
+      const blob = await compositeTextOnPhoto(
+        rawUrl,
+        [{ text, xPct: 50, yPct: 85, fontScale: 1.1, widthPct: 92 }],
+        "box",
+      );
+      const { path, token } = await createMediaUploadUrl({
+        data: { agentId, fileName: `carousel-slide-${index + 1}-edit.jpg` },
+      });
+      const { error: uploadErr } = await supabase.storage.from("media").uploadToSignedUrl(path, token, blob);
+      if (uploadErr) throw uploadErr;
+      const { data: pub } = supabase.storage.from("media").getPublicUrl(path);
+      await updateCarouselSlide({
+        data: {
+          agentId,
+          postId: post.id,
+          slideIndex: index,
+          slide: { text, imageUrl: pub.publicUrl, mediaId },
+        },
+      });
+      setEditingSlideIndex(null);
+      setSlidePhotoPickerOpen(false);
+      onChanged();
+    } catch (e) {
+      setSlideError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setSlideBusy(false);
+    }
+  }
 
   return (
     <Card>
@@ -4303,30 +4450,142 @@ function PostCard({
         {isReel && (
           <ReelPhotosPanel post={post} agentId={agentId} driveFolderId={driveFolderId} onChanged={onChanged} />
         )}
-        {/* Carousel (2026-12-06) — read-only slide strip for now. Every
-            slide's text is already baked into its image (composited
-            client-side when it was generated — see CarouselCreatorPanel),
-            so there's nothing to edit here yet; changing a slide means
-            building a new carousel. Approve/Flag/Delete below still work on
-            the post as a whole, same as any other content type. */}
+        {/* Carousel — EDITABLE as of 2026-12-07 per Mike: "you need to be
+            able to switch out the photos and edit the text through each
+            photo of the carousel... like Canva." Each slide gets its own
+            "Edit" toggle (swap its photo and/or rewrite its text), backed
+            by updateCarouselSlide (marketing.ts) — see openSlideEditor/
+            saveSlideEdit above. Approve/Flag/Delete below still work on the
+            post as a whole, same as any other content type. */}
         {post.content_type === "carousel" && (
           <div className="mb-3">
-            <div className="flex gap-2 overflow-x-auto pb-1">
-              {(post.metadata?.carousel_slides ?? []).map((slide, i) => (
-                <a
-                  key={i}
-                  href={slide.imageUrl}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="w-28 shrink-0 overflow-hidden rounded-xl border border-border bg-muted"
-                  title="Open full size"
-                >
-                  <img src={slide.imageUrl} alt={`Slide ${i + 1}`} className="aspect-[4/5] w-full object-cover" />
-                </a>
-              ))}
+            <div className="flex gap-3 overflow-x-auto pb-1">
+              {(post.metadata?.carousel_slides ?? []).map((slide, i) => {
+                const slides = post.metadata?.carousel_slides ?? [];
+                const otherSlideMediaIds = slides
+                  .filter((_, si) => si !== i)
+                  .map((s) => s.mediaId)
+                  .filter((id): id is string => Boolean(id));
+                const candidates = (carouselMedia ?? []).filter(
+                  (m) =>
+                    m.media_type === "photo" &&
+                    m.url &&
+                    !otherSlideMediaIds.includes(m.id) &&
+                    (m.status !== "used" || m.id === slide.mediaId),
+                );
+                const isEditing = editingSlideIndex === i;
+                return (
+                  <div key={i} className="w-40 shrink-0">
+                    <a
+                      href={slide.imageUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="block w-full overflow-hidden rounded-xl border border-border bg-muted"
+                      title="Open full size"
+                    >
+                      <img src={slide.imageUrl} alt={`Slide ${i + 1}`} className="aspect-[4/5] w-full object-cover" />
+                    </a>
+                    {!isEditing ? (
+                      <button
+                        onClick={() => openSlideEditor(i, slide.text)}
+                        className="mt-1.5 w-full rounded-full border border-border bg-glass px-2 py-1 text-[11px] font-semibold text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+                      >
+                        ✏️ Edit this slide
+                      </button>
+                    ) : (
+                      <div className="mt-1.5 space-y-1.5 rounded-xl border border-border bg-background/60 p-2">
+                        <textarea
+                          value={slideTextDraft}
+                          onChange={(e) => setSlideTextDraft(e.target.value)}
+                          rows={3}
+                          className="w-full rounded-lg border border-border bg-glass px-2 py-1 text-xs outline-none"
+                          placeholder="Text for this slide…"
+                        />
+                        {carouselMediaError && (
+                          <p className="text-[11px] rounded bg-destructive px-1.5 py-0.5 text-white">
+                            {carouselMediaError}
+                          </p>
+                        )}
+                        {slideError && (
+                          <p className="rounded bg-destructive px-1.5 py-0.5 text-[11px] text-white">{slideError}</p>
+                        )}
+                        {slidePhotoPickerOpen ? (
+                          <div className="space-y-1">
+                            <div className="flex flex-wrap gap-1">
+                              {carouselMedia === null ? (
+                                <p className="text-[11px] text-muted-foreground">Loading photos…</p>
+                              ) : candidates.length === 0 ? (
+                                <p className="text-[11px] text-muted-foreground">
+                                  No other unused photos to switch to — scan for more in Media first.
+                                </p>
+                              ) : (
+                                candidates.map((m) => (
+                                  <button
+                                    key={m.id}
+                                    disabled={slideBusy}
+                                    onClick={() => saveSlideEdit(i, m.id, m.url ?? undefined)}
+                                    className={`size-10 shrink-0 overflow-hidden rounded-md border-2 transition-colors disabled:opacity-50 ${
+                                      m.id === slide.mediaId
+                                        ? "border-primary"
+                                        : "border-transparent hover:border-border"
+                                    }`}
+                                    title="Use this photo for this slide"
+                                  >
+                                    <img src={m.url ?? ""} alt="" className="size-full object-cover" />
+                                  </button>
+                                ))
+                              )}
+                            </div>
+                            <button
+                              onClick={() => setSlidePhotoPickerOpen(false)}
+                              className="text-[11px] font-semibold text-muted-foreground hover:underline"
+                            >
+                              Close photo picker
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            onClick={() => setSlidePhotoPickerOpen(true)}
+                            disabled={slideBusy}
+                            className="w-full rounded-full border border-border px-2 py-1 text-[11px] font-semibold transition-colors hover:bg-secondary disabled:opacity-50"
+                          >
+                            Change photo
+                          </button>
+                        )}
+                        <div className="flex gap-1.5">
+                          {/* Plain buttons, not the shared <Button> component above —
+                              that component takes no className, and this row needs the
+                              compact h-7/flex-1 sizing a full-size Button can't give it.
+                              Styles copied straight from Button's own primary/secondary
+                              variants so these still look identical to every other
+                              button on the page. */}
+                          <button
+                            onClick={() => saveSlideEdit(i)}
+                            disabled={slideBusy}
+                            className="h-7 flex-1 rounded-full bg-primary px-2 text-[11px] font-semibold text-primary-foreground shadow-lg shadow-primary/30 transition-all hover:-translate-y-0.5 disabled:cursor-not-allowed disabled:opacity-50"
+                          >
+                            {slideBusy ? "Saving…" : "Save text"}
+                          </button>
+                          <button
+                            onClick={() => {
+                              setEditingSlideIndex(null);
+                              setSlidePhotoPickerOpen(false);
+                            }}
+                            disabled={slideBusy}
+                            className="h-7 flex-1 rounded-full border border-border bg-glass px-2 text-[11px] font-semibold transition-all hover:bg-secondary disabled:cursor-not-allowed disabled:opacity-50"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
             </div>
             <p className="mt-1.5 text-[11px] text-muted-foreground">
-              {(post.metadata?.carousel_slides ?? []).length} slides · tap one to open it full size
+              {(post.metadata?.carousel_slides ?? []).length} slides · tap one to open it full size, or Edit to swap its
+              photo or rewrite its text
             </p>
           </div>
         )}
@@ -4457,7 +4716,9 @@ function PostCard({
                   <div className="mt-3">
                     {mediaError && (
                       <div className="mb-2 flex items-center justify-between gap-2 rounded-lg bg-destructive/10 px-3 py-2">
-                        <p className="text-xs text-destructive">Couldn't load your library — {mediaError}</p>
+                        <p className="text-xs rounded bg-destructive px-1.5 py-0.5 text-white">
+                          Couldn't load your library — {mediaError}
+                        </p>
                         <button
                           onClick={openPicker}
                           className="shrink-0 text-xs font-semibold text-primary hover:underline"
@@ -4554,7 +4815,7 @@ function PostCard({
                   <div className="mt-3">
                     {driveOptionsError && (
                       <div className="mb-2 flex items-center justify-between gap-2 rounded-lg bg-destructive/10 px-3 py-2">
-                        <p className="text-xs text-destructive">{driveOptionsError}</p>
+                        <p className="text-xs rounded bg-destructive px-1.5 py-0.5 text-white">{driveOptionsError}</p>
                         <button
                           onClick={openDriveTab}
                           className="shrink-0 text-xs font-semibold text-primary hover:underline"
@@ -4685,7 +4946,7 @@ function PostCard({
           </>
         )}
 
-        {saveError && <p className="mt-2 text-xs text-destructive">{saveError}</p>}
+        {saveError && <p className="mt-2 text-xs rounded bg-destructive px-1.5 py-0.5 text-white">{saveError}</p>}
 
         <div className="mt-4 flex flex-wrap gap-2">
           <Button onClick={approve} disabled={busy || post.status === "approved"}>
@@ -4818,7 +5079,9 @@ function PostCard({
                 placeholder="What is off? Too formal, they never say this, make it shorter… (keep talking to refine it further)"
                 className="mt-2 min-h-[80px] w-full rounded-2xl bg-muted px-4 py-3 text-sm outline-none ring-ring transition focus:ring-2"
               />
-              {feedbackError && <p className="mt-2 text-xs text-destructive">{feedbackError}</p>}
+              {feedbackError && (
+                <p className="mt-2 text-xs rounded bg-destructive px-1.5 py-0.5 text-white">{feedbackError}</p>
+              )}
               <div className="mt-3 flex flex-wrap gap-2">
                 <Button onClick={sendFeedbackMessage} disabled={busy || feedbackSending || !feedbackDraft.trim()}>
                   {feedbackSending ? "Sending…" : "Send"}
@@ -4991,7 +5254,7 @@ function ScheduleToSocialBox({ agentId, post, onChanged }: { agentId: string; po
             )}
           </div>
         </div>
-        {error && <p className="mt-2 text-xs text-destructive">{error}</p>}
+        {error && <p className="mt-2 text-xs rounded bg-destructive px-1.5 py-0.5 text-white">{error}</p>}
       </div>
     );
   }
@@ -5020,7 +5283,11 @@ function ScheduleToSocialBox({ agentId, post, onChanged }: { agentId: string; po
         </button>
       </div>
 
-      {connectError && <p className="text-xs text-destructive">Couldn't check connection status: {connectError}</p>}
+      {connectError && (
+        <p className="text-xs rounded bg-destructive px-1.5 py-0.5 text-white">
+          Couldn't check connection status: {connectError}
+        </p>
+      )}
 
       {!connectStatus && !connectError && <p className="text-sm text-muted-foreground">Checking connection…</p>}
 
@@ -5108,7 +5375,7 @@ function ScheduleToSocialBox({ agentId, post, onChanged }: { agentId: string; po
             </div>
           )}
 
-          {error && <p className="text-xs text-destructive">{error}</p>}
+          {error && <p className="text-xs rounded bg-destructive px-1.5 py-0.5 text-white">{error}</p>}
 
           <Button onClick={submitSchedule} disabled={busy}>
             {busy
@@ -5232,7 +5499,7 @@ type TextOverlayStyle = "white" | "box" | "yellow" | "outline";
 // one flat canvas draw, just looped per entry instead of drawn once.
 async function compositeTextOnPhoto(
   imageUrl: string,
-  texts: { text: string; xPct: number; yPct: number; fontScale: number }[],
+  texts: { text: string; xPct: number; yPct: number; fontScale: number; widthPct?: number }[],
   style: TextOverlayStyle,
 ): Promise<Blob> {
   const img = new Image();
@@ -5254,12 +5521,19 @@ async function compositeTextOnPhoto(
   if (!ctx) throw new Error("Couldn't prepare this photo for text.");
   ctx.drawImage(img, 0, 0, width, height);
 
-  const marginX = width * 0.08;
-  const maxLineWidth = width - marginX * 2;
-
   for (const entry of texts) {
     const trimmed = entry.text.trim();
     if (!trimmed) continue;
+
+    // Per-entry wrap width, 2026-12-06: this used to be one shared 84%-wide
+    // margin for every text block on the photo. Mike's corner-drag resize
+    // feature needs each block to wrap at ITS OWN width, so this is now
+    // computed per entry from widthPct (same field the live preview and
+    // Shotstack's render both read) instead of once outside the loop.
+    // ?? 84 matches the old hardcoded 100% - 2*8% margin exactly, so any
+    // text saved before this feature existed still wraps identically.
+    const widthPct = Math.min(98, Math.max(20, entry.widthPct ?? 84));
+    const maxLineWidth = width * (widthPct / 100);
 
     const clampedFontScale = Math.min(3, Math.max(0.4, entry.fontScale || 1));
     const fontSize = Math.max(22, Math.round(width * 0.065 * clampedFontScale));
@@ -5373,6 +5647,47 @@ function dragHandlers(
   };
 }
 
+// The text block's own corner resize handle — added 2026-12-06 per Mike:
+// "I should be able to... grab the corner of the copy so it would expand
+// vertical or horizontal based upon how I drag it... just from pinching the
+// corner." A text block has no independent "height" to drag (its height is
+// just whatever its wrapped lines add up to) — the one real lever is wrap
+// WIDTH, which is exactly what was missing and exactly what controls
+// "very, very vertical" (narrow width -> text wraps into many short lines ->
+// tall stack) versus wider/shorter. So this is a horizontal-only drag,
+// anchored to the block's own current width rather than an absolute
+// position (unlike dragHandlers above, since the block is centered on its
+// xPct/yPct and growing it needs a delta from wherever it already was, not
+// a fresh absolute spot). e.stopPropagation() keeps this from also
+// triggering the block's own drag-to-reposition handler underneath it.
+function widthResizeHandlers(
+  containerRef: React.RefObject<HTMLDivElement | null>,
+  getWidthPct: () => number,
+  onResize: (widthPct: number) => void,
+) {
+  let startClientX = 0;
+  let startWidthPct = 80;
+  return {
+    onPointerDown: (e: React.PointerEvent<HTMLDivElement>) => {
+      e.stopPropagation();
+      e.currentTarget.setPointerCapture(e.pointerId);
+      startClientX = e.clientX;
+      startWidthPct = getWidthPct();
+    },
+    onPointerMove: (e: React.PointerEvent<HTMLDivElement>) => {
+      e.stopPropagation();
+      if (e.buttons !== 1) return;
+      const rect = containerRef.current?.getBoundingClientRect();
+      if (!rect || !rect.width) return;
+      // The block is horizontally centered on its own xPct, so dragging its
+      // right-hand corner out by `d` pixels widens the block by `2d` (the
+      // left edge moves out to match, to stay centered) — hence the *2.
+      const deltaPct = ((e.clientX - startClientX) / rect.width) * 100 * 2;
+      onResize(Math.min(98, Math.max(20, Math.round(startWidthPct + deltaPct))));
+    },
+  };
+}
+
 // Matches TextOverlayStyle's 4 presets (marketing.ts's shotstackTextAsset and
 // this file's compositeTextOnPhoto both mirror the same 4 looks so what's
 // previewed here matches what actually renders).
@@ -5454,6 +5769,19 @@ type PhotoTextEntry = {
   xPct: number;
   yPct: number;
   fontScale: number;
+  // Added 2026-12-06 per Mike: "I should be able to expand or detract, like
+  // grab the corner of the copy so it would expand vertical or horizontal
+  // based upon how I drag it... the copy is very, very vertical." There was
+  // no way to widen a text block's wrap width before this — it was always a
+  // fixed 90% of the frame (see the maxWidth comment this replaces below),
+  // so a long caption on a narrow/portrait photo had little choice but to
+  // wrap into many short, tall-stacking lines. Dragging the new resize
+  // handle (bottom-right corner of the block) changes this instead of
+  // relying on one fixed number — wider means fewer, longer lines; narrower
+  // means more, shorter ones. Optional so an already-saved text block from
+  // before this existed just falls back to that same old 90% default
+  // everywhere this is read (see each reader's own `?? 90`/`?? 84`).
+  widthPct?: number;
 };
 
 type VideoTextSegment = {
@@ -5467,6 +5795,9 @@ type VideoTextSegment = {
   xPct: number;
   yPct: number;
   fontScale: number;
+  // See the matching field on PhotoTextEntry above — same drag-to-resize
+  // fix, same reasoning, just for a video clip's text segments instead.
+  widthPct?: number;
 };
 
 // One item in the Reel's sequence — REBUILT 2026-11-07 per Mike's "combo"
@@ -5632,7 +5963,7 @@ function TextOverlayEditor({
     mediaType === "photo"
       ? suggestions.slice(0, MAX_TEXTS_PER_CLIP).map((text, i) => {
           const pos = DEFAULT_TEXT_POSITIONS[i % DEFAULT_TEXT_POSITIONS.length] ?? { x: 50, y: 42 };
-          return { id: crypto.randomUUID(), text, xPct: pos.x, yPct: pos.y, fontScale: 1 };
+          return { id: crypto.randomUUID(), text, xPct: pos.x, yPct: pos.y, fontScale: 1, widthPct: 80 };
         })
       : [];
   const [clips, setClips] = useState<ReelClip[]>(() => [
@@ -5789,6 +6120,7 @@ function TextOverlayEditor({
                   xPct: pos.x,
                   yPct: pos.y,
                   fontScale: 1,
+                  widthPct: 80,
                 };
               }),
             }
@@ -5864,7 +6196,14 @@ function TextOverlayEditor({
               ...c,
               texts: [
                 ...c.texts,
-                { id: crypto.randomUUID(), text: suggestions[nextIdx] ?? "", xPct: pos.x, yPct: pos.y, fontScale: 1 },
+                {
+                  id: crypto.randomUUID(),
+                  text: suggestions[nextIdx] ?? "",
+                  xPct: pos.x,
+                  yPct: pos.y,
+                  fontScale: 1,
+                  widthPct: 80,
+                },
               ],
             }
           : c,
@@ -5989,6 +6328,75 @@ function TextOverlayEditor({
     };
   }, []);
 
+  // ---- "Rescan all clips" — added 2026-12-07 directly per Mike's
+  // complaint #4: "no ability to rescan when you add another image to the
+  // reel." addClipFromLibrary above starts every new clip with texts: []
+  // and had no AI captioning path of its own at all until now — this is
+  // that path, but for the WHOLE sequence at once (every clip's frames, in
+  // order, one Claude call — see captionReelSequence in marketing.ts) so
+  // the on-screen text across every clip reads as one connected idea
+  // instead of leaving earlier clips frozen at whatever they were scanned
+  // with alone. A clip that already has text keeps its position/timing
+  // exactly where Mike dragged or trimmed it — only that first block's
+  // wording is replaced; a clip with no text yet gets a brand-new default
+  // block in the same shape addPhotoText/addVideoSegment already create.
+  const [rescanBusy, setRescanBusy] = useState(false);
+  const [rescanError, setRescanError] = useState<string | null>(null);
+
+  async function rescanAllClips() {
+    setRescanBusy(true);
+    setRescanError(null);
+    try {
+      const frameSets = await Promise.all(
+        clips.map((c) => (c.kind === "photo" ? imageUrlToFrame(c.url).then((f) => [f]) : extractVideoFrames(c.url, 5))),
+      );
+      const { overlays } = await captionReelSequence({
+        data: { agentId, clips: frameSets.map((frames) => ({ frames })) },
+      });
+      setClips((cur) =>
+        cur.map((c, i) => {
+          const line = overlays[i];
+          if (!line) return c;
+          const pos = DEFAULT_TEXT_POSITIONS[0] ?? { x: 50, y: 42 };
+          if (c.kind === "photo") {
+            if (c.texts.length > 0) {
+              const [first, ...rest] = c.texts;
+              return { ...c, texts: [{ ...first!, text: line }, ...rest] };
+            }
+            return {
+              ...c,
+              texts: [{ id: crypto.randomUUID(), text: line, xPct: pos.x, yPct: pos.y, fontScale: 1, widthPct: 80 }],
+            };
+          }
+          if (c.texts.length > 0) {
+            const [first, ...rest] = c.texts;
+            return { ...c, texts: [{ ...first!, text: line }, ...rest] };
+          }
+          const trimmedDuration = Math.max(MIN_SEGMENT_SECONDS, c.trimEndSec - c.trimStartSec);
+          return {
+            ...c,
+            texts: [
+              {
+                id: crypto.randomUUID(),
+                text: line,
+                startSec: 0,
+                endSec: Math.max(MIN_SEGMENT_SECONDS, Math.min(trimmedDuration, 3)),
+                xPct: pos.x,
+                yPct: pos.y,
+                fontScale: 1,
+                widthPct: 80,
+              },
+            ],
+          };
+        }),
+      );
+    } catch (e) {
+      setRescanError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setRescanBusy(false);
+    }
+  }
+
   function addVideoSegment() {
     if (activeClip.kind !== "video" || activeClip.texts.length >= MAX_TEXTS_PER_CLIP) return;
     const clip = activeClip;
@@ -6018,6 +6426,7 @@ function TextOverlayEditor({
                   xPct: pos.x,
                   yPct: pos.y,
                   fontScale: 1,
+                  widthPct: 80,
                 },
               ],
             }
@@ -6252,6 +6661,9 @@ function TextOverlayEditor({
                     xPct: t.xPct,
                     yPct: t.yPct,
                     fontScale: t.fontScale,
+                    // 2026-12-06: threads the corner-drag width through to the
+                    // actual Shotstack render, not just the live preview.
+                    widthPct: t.widthPct,
                   })),
                 }
               : {
@@ -6266,6 +6678,7 @@ function TextOverlayEditor({
                     xPct: t.xPct,
                     yPct: t.yPct,
                     fontScale: t.fontScale,
+                    widthPct: t.widthPct,
                   })),
                 },
           ),
@@ -6392,6 +6805,28 @@ function TextOverlayEditor({
           </button>
         )}
 
+        {/* Added 2026-12-07 per Mike's complaint #4 — see the comment above
+            rescanAllClips. Same "only matters once there's a sequence"
+            gating as the preview button right above. */}
+        {clips.length > 1 && (
+          <button
+            onClick={() => void rescanAllClips()}
+            disabled={rescanBusy}
+            className="mt-2 flex items-center gap-1.5 rounded-full border border-primary px-3 py-1.5 text-xs font-semibold text-primary transition-colors hover:bg-primary/10 disabled:opacity-50"
+          >
+            {rescanBusy ? "Rescanning…" : "🔄 Rescan all clips"}
+          </button>
+        )}
+        {rescanError && (
+          // White-on-red per Mike's explicit complaint: "All text when
+          // there's an error message needs to be in white, not red. You can
+          // barely read what it says." — same fix applied to every other
+          // error message in this file this round (red text with no
+          // background was nearly unreadable; now every error shows as
+          // white text on a solid red pill instead).
+          <p className="mt-1 rounded-md bg-destructive px-2 py-1 text-xs font-medium text-white">{rescanError}</p>
+        )}
+
         {pickerOpen && (
           <div className="mt-2 rounded-xl border border-border bg-background/60 p-3">
             <div className="mb-2 flex items-center justify-between">
@@ -6406,7 +6841,7 @@ function TextOverlayEditor({
               </button>
             </div>
             {pickerOptions === null && !pickerError && <p className="text-xs text-muted-foreground">Loading…</p>}
-            {pickerError && <p className="text-xs text-destructive">{pickerError}</p>}
+            {pickerError && <p className="text-xs rounded bg-destructive px-1.5 py-0.5 text-white">{pickerError}</p>}
             {pickerOptions !== null && pickerOptions.length === 0 && (
               <p className="text-xs text-muted-foreground">No available media in your Library yet.</p>
             )}
@@ -6570,7 +7005,7 @@ function TextOverlayEditor({
                 {musicPreviewState === "rendering" ? "Generating preview…" : "▶ Preview this music"}
               </button>
               {musicPreviewState === "error" && (
-                <p className="mt-1 text-[11px] text-destructive">{musicPreviewError}</p>
+                <p className="mt-1 text-[11px] rounded bg-destructive px-1.5 py-0.5 text-white">{musicPreviewError}</p>
               )}
               {musicPreviewUrl && musicPreviewState !== "rendering" && (
                 <div className="mt-1.5">
@@ -6670,7 +7105,13 @@ function TextOverlayEditor({
                     // that exact same number, with wrapping (already had
                     // whitespace-pre-wrap) so the preview now wraps and stays
                     // inside the frame the same way the finished video does.
-                    maxWidth: "90%",
+                    // NOW DRAGGABLE 2026-12-06 per Mike: "grab the corner of
+                    // the copy so it would expand vertical or horizontal
+                    // based upon how I drag it... just from pinching the
+                    // corner." t.widthPct is the live, per-block value the
+                    // handle below drags; ?? 90 keeps any text block saved
+                    // before this feature existed looking exactly as it did.
+                    maxWidth: `${t.widthPct ?? 90}%`,
                     transform: "translate(-50%, -50%)",
                     animation: "ymdTextPop 0.35s ease-out",
                   }}
@@ -6681,10 +7122,21 @@ function TextOverlayEditor({
                   >
                     {t.text || "Drag me"}
                   </span>
+                  <div
+                    {...widthResizeHandlers(
+                      photoBoxRef,
+                      () => t.widthPct ?? 80,
+                      (widthPct) => updatePhotoText(photoClip.id, t.id, { widthPct }),
+                    )}
+                    className="absolute -right-1 -bottom-1 h-4 w-4 cursor-ew-resize rounded-full border-2 border-white bg-primary shadow"
+                    title="Drag to widen or narrow this text"
+                  />
                 </div>
               ))}
             </div>
-            <p className="mt-1 text-[11px] text-muted-foreground">Drag each text box to position it.</p>
+            <p className="mt-1 text-[11px] text-muted-foreground">
+              Drag each text box to position it. Drag the small dot on its corner to make it wider or narrower.
+            </p>
 
             {clips.length > 1 && (
               <div className="mt-2 flex items-center gap-2 text-xs text-muted-foreground">
@@ -6853,9 +7305,11 @@ function TextOverlayEditor({
                       left: `${s.xPct}%`,
                       top: `${s.yPct}%`,
                       // See the matching maxWidth comment on the photo
-                      // preview above — same fix, same 90% number, same
+                      // preview above — same fix, same number, same
                       // reason (this is the clip shown in Mike's screenshot).
-                      maxWidth: "90%",
+                      // Draggable via s.widthPct since 2026-12-06 — same
+                      // corner-drag feature as the photo block above.
+                      maxWidth: `${s.widthPct ?? 90}%`,
                       transform: "translate(-50%, -50%)",
                       animation: "ymdTextPop 0.35s ease-out",
                     }}
@@ -6867,6 +7321,15 @@ function TextOverlayEditor({
                     >
                       {s.text || "Drag me"}
                     </span>
+                    <div
+                      {...widthResizeHandlers(
+                        videoBoxRef,
+                        () => s.widthPct ?? 80,
+                        (widthPct) => updateVideoSegment(videoClip.id, s.id, { widthPct }),
+                      )}
+                      className="pointer-events-auto absolute -right-1 -bottom-1 h-4 w-4 cursor-ew-resize rounded-full border-2 border-white bg-primary shadow"
+                      title="Drag to widen or narrow this text"
+                    />
                   </div>
                 );
               })}
@@ -7049,7 +7512,13 @@ function TextOverlayEditor({
           </>
         ) : null}
 
-        {error && <p className="mt-2 text-xs text-destructive">{error}</p>}
+        {/* FIXED 2026-12-06 per Mike's screenshot: "make error message
+            appear in white, not red, you cannot read it" — this dialog's
+            dark navy background made the usual red error text (readable
+            everywhere else in the app) too low-contrast to read here. */}
+        {error && (
+          <p className="mt-2 rounded-lg bg-destructive/20 px-2.5 py-2 text-xs font-medium text-white">{error}</p>
+        )}
       </DialogContent>
     </Dialog>
   );
@@ -7316,7 +7785,7 @@ function PublicUploadLinkCard({ agentId }: { agentId: string }) {
         Media library — no login needed, same idea as sharing a Google Drive upload link. They can only upload; they
         can't see, download, or delete anything already here.
       </p>
-      {error && <p className="mt-2 text-xs text-destructive">{error}</p>}
+      {error && <p className="mt-2 text-xs rounded bg-destructive px-1.5 py-0.5 text-white">{error}</p>}
       {link && (
         <div className="mt-3 flex flex-wrap items-center gap-2">
           <input
@@ -7393,7 +7862,7 @@ function PublicReviewLinkCard({ agentId }: { agentId: string }) {
         emails this same link automatically; use this to copy it directly (e.g. to text it) or regenerate it if it's
         been shared somewhere it shouldn't have been.
       </p>
-      {error && <p className="mt-2 text-xs text-destructive">{error}</p>}
+      {error && <p className="mt-2 text-xs rounded bg-destructive px-1.5 py-0.5 text-white">{error}</p>}
       {link && (
         <div className="mt-3 flex flex-wrap items-center gap-2">
           <input
@@ -7782,7 +8251,7 @@ export function MediaTab({ agentId, isAdmin }: { agentId: string; isAdmin: boole
 
       {error && (
         <Card>
-          <p className="text-sm text-destructive">{error}</p>
+          <p className="text-sm rounded bg-destructive px-1.5 py-0.5 text-white">{error}</p>
         </Card>
       )}
 
@@ -8125,7 +8594,7 @@ function DriveTab({ agentId, agentEmail, isAdmin }: { agentId: string; agentEmai
 
       {error && (
         <Card>
-          <p className="text-sm text-destructive">{error}</p>
+          <p className="text-sm rounded bg-destructive px-1.5 py-0.5 text-white">{error}</p>
         </Card>
       )}
 
@@ -8367,7 +8836,7 @@ function ManageCalendarScreen({ onBack }: { onBack: () => void }) {
               placeholder='Month label, e.g. "June 2026"'
               className="w-full rounded-xl border border-border bg-glass px-3 py-2 text-sm outline-none"
             />
-            {addError && <p className="text-xs text-destructive">{addError}</p>}
+            {addError && <p className="text-xs rounded bg-destructive px-1.5 py-0.5 text-white">{addError}</p>}
             <div className="flex gap-2">
               <Button onClick={addMonth} disabled={addBusy}>
                 {addBusy ? "Adding…" : "Add month"}
@@ -8379,7 +8848,7 @@ function ManageCalendarScreen({ onBack }: { onBack: () => void }) {
           </div>
         )}
 
-        {error && <p className="mt-3 text-xs text-destructive">{error}</p>}
+        {error && <p className="mt-3 text-xs rounded bg-destructive px-1.5 py-0.5 text-white">{error}</p>}
         {months === null && !error && <p className="mt-3 text-sm text-muted-foreground">Loading…</p>}
         {months !== null && months.length === 0 && (
           <p className="mt-3 text-sm text-muted-foreground">No months yet — add one above to get started.</p>
@@ -8436,7 +8905,7 @@ function ManageCalendarScreen({ onBack }: { onBack: () => void }) {
           </Button>
         </div>
 
-        {auditError && <p className="mt-3 text-xs text-destructive">{auditError}</p>}
+        {auditError && <p className="mt-3 text-xs rounded bg-destructive px-1.5 py-0.5 text-white">{auditError}</p>}
 
         {auditResults !== null && auditResults.length === 0 && (
           <p className="mt-3 text-sm text-muted-foreground">
@@ -8447,7 +8916,7 @@ function ManageCalendarScreen({ onBack }: { onBack: () => void }) {
 
         {auditResults !== null && auditResults.length > 0 && (
           <>
-            <p className="mt-3 text-sm font-semibold text-destructive">
+            <p className="mt-3 text-sm font-semibold rounded bg-destructive px-1.5 py-0.5 text-white">
               {auditResults.length} item{auditResults.length === 1 ? "" : "s"} would have been silently skipped — review
               these and regenerate content for any affected month/agent.
             </p>
@@ -8690,7 +9159,7 @@ function CalendarMonthItemsScreen({ month, onBack }: { month: CalendarMonth; onB
               placeholder={DOC_TYPE_PLACEHOLDER[docType]}
               className="w-full rounded-xl border border-border bg-glass px-3 py-2 text-sm outline-none"
             />
-            {addError && <p className="text-xs text-destructive">{addError}</p>}
+            {addError && <p className="text-xs rounded bg-destructive px-1.5 py-0.5 text-white">{addError}</p>}
             <div className="flex gap-2">
               <Button onClick={saveItem} disabled={addBusy}>
                 {addBusy ? "Saving…" : editingId ? "Save" : "Add"}
@@ -8702,7 +9171,7 @@ function CalendarMonthItemsScreen({ month, onBack }: { month: CalendarMonth; onB
           </div>
         )}
 
-        {error && <p className="mt-3 text-xs text-destructive">{error}</p>}
+        {error && <p className="mt-3 text-xs rounded bg-destructive px-1.5 py-0.5 text-white">{error}</p>}
         {items === null && !error && <p className="mt-3 text-sm text-muted-foreground">Loading…</p>}
         {items !== null && items.length === 0 && (
           <p className="mt-3 text-sm text-muted-foreground">Nothing added yet — add a post, email, or video above.</p>
@@ -8908,13 +9377,26 @@ function ContentCalendarTab({
       // (see this function's own doc comment above and renderMonthCard
       // below), so there's no prior-scanned-video list to pass; Reels and
       // Carousels start this month from zero either way.
-      const [scanSettled, calendarSettled, reelsSettled, carouselsSettled] = await Promise.allSettled([
+      // STAGED 2026-12-07 per Mike's "4 Reels a month, video first, photo
+      // fallback" request — Reels and Carousels run first and claim
+      // whichever videos/photos they pick, then the photo-reel fallback
+      // (sized to whatever shortfall Reels still has against its 4/month
+      // cap) runs next and claims its own photos, and ONLY THEN does the
+      // regular photo-post scan run. Running all of these at once would
+      // let the Reel fallback and the regular photo scan race for the same
+      // unused photos and risk picking one into two different posts.
+      const [reelsSettled, carouselsSettled] = await Promise.allSettled([
+        autoBuildMonthlyVideoReels(agentId, m.month, []),
+        autoBuildMonthlyCarousels(agentId, m.month),
+      ]);
+      const reelsTotalAfter = reelsSettled.status === "fulfilled" ? reelsSettled.value.totalAfter : 0;
+      const photoReelFallbackNeeded = MAX_VIDEO_REELS_PER_MONTH - reelsTotalAfter;
+      const fallbackNote = await autoBuildMonthlyPhotoReelFallback(agentId, m.month, photoReelFallbackNeeded, []);
+      const [scanSettled, calendarSettled] = await Promise.allSettled([
         scanMediaLibraryForMonth({ data: { agentId, month: m.month } }),
         generateMonthlyBatch({
           data: { agentId, monthId: m.id, month: m.month, useHashtags: false, useEmojis: false },
         }),
-        autoBuildMonthlyVideoReels(agentId, m.month, []),
-        autoBuildMonthlyCarousels(agentId, m.month),
       ]);
       // Land on MonthWorkspace either way — it shows exactly what came of
       // each half (the scan note mentions HEIC/dedup skips same as the
@@ -8956,7 +9438,7 @@ function ContentCalendarTab({
       }
       parts.push(
         reelsSettled.status === "fulfilled"
-          ? reelsSettled.value
+          ? reelsSettled.value.note + fallbackNote
           : `Reels failed: ${reelsSettled.reason instanceof Error ? reelsSettled.reason.message : String(reelsSettled.reason)}`,
       );
       parts.push(
@@ -9072,7 +9554,9 @@ function ContentCalendarTab({
             </Button>
           </div>
         )}
-        {actionError[m.id] && <p className="text-[11px] text-destructive">{actionError[m.id]}</p>}
+        {actionError[m.id] && (
+          <p className="text-[11px] rounded bg-destructive px-1.5 py-0.5 text-white">{actionError[m.id]}</p>
+        )}
         {noteByMonth[m.id] && <p className="text-[11px] text-muted-foreground">{noteByMonth[m.id]}</p>}
       </div>
     );
@@ -9092,7 +9576,7 @@ function ContentCalendarTab({
       <Card>
         <h4 className="font-display text-sm font-semibold">Months</h4>
 
-        {error && <p className="mt-3 text-xs text-destructive">{error}</p>}
+        {error && <p className="mt-3 text-xs rounded bg-destructive px-1.5 py-0.5 text-white">{error}</p>}
         {months === null && !error && <p className="mt-3 text-sm text-muted-foreground">Loading…</p>}
         {months !== null && months.length === 0 && (
           <p className="mt-3 text-sm text-muted-foreground">No months set up yet — ask your team to add one.</p>
@@ -9428,20 +9912,36 @@ function downloadContentExport(posts: Post[], monthLabel: string) {
 // no longer tied to one component's state setters.
 const MAX_VIDEO_REELS_PER_MONTH = 4;
 
+// CHANGED 2026-12-07 per Mike, testing a fresh month with no pre-written
+// content calendar behind it: "We should get 4 reels per month. If they're
+// videos, should be the ones that we first bring in there. If there's no
+// videos, then we'll be able to take a picture by default." He'd only gotten
+// 2 Reels because this account only had 2 unused videos — and until now
+// there was nothing to fall back to: the remaining Reel slots just went
+// unfilled. Returning the actual createdCount/totalAfter (not just a prose
+// note) is what lets the caller below work out exactly how many Reel slots
+// are STILL open after real video gets first crack at them, so it can hand
+// the rest to autoBuildMonthlyPhotoReelFallback just below.
 async function autoBuildMonthlyVideoReels(
   agentId: string,
   month: string,
   alreadyScannedVideoMediaIds: string[],
-): Promise<string> {
+): Promise<{ note: string; totalAfter: number }> {
+  const already = alreadyScannedVideoMediaIds.length;
   try {
-    const remainingSlots = MAX_VIDEO_REELS_PER_MONTH - alreadyScannedVideoMediaIds.length;
+    const remainingSlots = MAX_VIDEO_REELS_PER_MONTH - already;
     if (remainingSlots <= 0) {
-      return `This month already has its ${MAX_VIDEO_REELS_PER_MONTH} scanned video Reels — that's the monthly cap.`;
+      return {
+        note: `This month already has its ${MAX_VIDEO_REELS_PER_MONTH} scanned video Reels — that's the monthly cap.`,
+        totalAfter: already,
+      };
     }
     const res = await listAgentScannableVideos({
       data: { agentId, maxVideos: remainingSlots, excludeFileIds: alreadyScannedVideoMediaIds },
     });
-    if (!res.videos.length) return "No unused short-form videos found for Reels this month.";
+    if (!res.videos.length) {
+      return { note: "No unused short-form videos found for Reels this month.", totalAfter: already };
+    }
     const items: {
       title: string;
       content: string;
@@ -9474,20 +9974,73 @@ async function autoBuildMonthlyVideoReels(
     if (items.length) {
       await addPhotoPostsToBatch({ data: { agentId, month, items } });
     }
-    const madeIt = alreadyScannedVideoMediaIds.length + items.length;
+    const madeIt = already + items.length;
     const failureSuffix =
       failures.length > 0
         ? ` (${failures.length} other video${failures.length === 1 ? "" : "s"} couldn't be read.)`
         : "";
     if (items.length === 0) {
-      return failures[0] ? `Reels: ${failures[0]}` : "No new videos could be scanned into Reels.";
+      return {
+        note: failures[0] ? `Reels: ${failures[0]}` : "No new videos could be scanned into Reels.",
+        totalAfter: already,
+      };
     }
-    return (
-      `Scanned ${items.length} video${items.length === 1 ? "" : "s"} into Reels (${madeIt} of ` +
-      `${MAX_VIDEO_REELS_PER_MONTH} this month).${failureSuffix}`
-    );
+    return {
+      note:
+        `Scanned ${items.length} video${items.length === 1 ? "" : "s"} into Reels (${madeIt} of ` +
+        `${MAX_VIDEO_REELS_PER_MONTH} this month).${failureSuffix}`,
+      totalAfter: madeIt,
+    };
   } catch (e) {
-    return `Scanning videos for Reels failed: ${e instanceof Error ? e.message : String(e)}`;
+    return {
+      note: `Scanning videos for Reels failed: ${e instanceof Error ? e.message : String(e)}`,
+      totalAfter: already,
+    };
+  }
+}
+
+// NEW 2026-12-07 — the photo half of the same Mike ask above: "If there's no
+// videos, then we'll be able to take a picture by default... we should be
+// able to edit those." Reuses scanAgentLibraryPhotos (the same pick-and-
+// caption call the one-off "Scan my photos" chat tab already uses) rather
+// than inventing a new picker — a photo picked this way needs no new editing
+// capability either: EVERY photo post already shows "Add Text" (saves
+// through the existing single-photo-Reel path, compositeTextOnPhoto, no
+// Shotstack dependency), so "we should be able to edit those" is already
+// true the moment one of these saves. The only things that make this
+// distinct from an ordinary scanned photo post are the `asReel: true` flag
+// below (so addPhotoPostsToBatch tags it "library_photo_reel_scan" instead
+// of "library_photo_scan") and that tag being read as Reel-like by
+// isReelLike/BATCH_SOURCES elsewhere in this file — everything else about
+// how it's saved, shown, and edited is identical to a normal photo post.
+async function autoBuildMonthlyPhotoReelFallback(
+  agentId: string,
+  month: string,
+  neededCount: number,
+  excludeMediaIds: string[],
+): Promise<string> {
+  if (neededCount <= 0) return "";
+  try {
+    const res = await scanAgentLibraryPhotos({
+      data: { agentId, maxPhotos: neededCount, excludeFileIds: excludeMediaIds },
+    });
+    if (!res.suggestions.length) {
+      return " No unused photos were available to fill the rest of this month's Reel slots with — upload more short videos or photos and scan again.";
+    }
+    const items = res.suggestions.map((s) => ({
+      title: s.description.slice(0, 60),
+      content: s.suggestedPost,
+      source: "library" as const,
+      sourceId: s.fileId,
+      thumbnailUrl: s.thumbnailUrl,
+      textOverlaySuggestions: s.textOverlaySuggestions,
+      mediaType: "photo" as const,
+      asReel: true as const,
+    }));
+    await addPhotoPostsToBatch({ data: { agentId, month, items } });
+    return ` Filled the rest of this month's Reels with ${items.length} photo${items.length === 1 ? "" : "s"} (no video left unused) — open each one's "Add Text" to pick its on-screen caption.`;
+  } catch (e) {
+    return ` Filling the rest of this month's Reels with photos failed: ${e instanceof Error ? e.message : String(e)}`;
   }
 }
 
@@ -9511,7 +10064,9 @@ async function autoBuildMonthlyCarousels(agentId: string, month: string): Promis
       for (let i = 0; i < pick.slides.length; i++) {
         const blob = await compositeTextOnPhoto(
           pick.url,
-          [{ text: pick.slides[i]!, xPct: 50, yPct: 85, fontScale: 1.1 }],
+          // widthPct: 92 — same wider default as the manual Carousel
+          // Creator above, for the same reason (auto-picked single caption).
+          [{ text: pick.slides[i]!, xPct: 50, yPct: 85, fontScale: 1.1, widthPct: 92 }],
           "box",
         );
         const { path, token } = await createMediaUploadUrl({
@@ -9877,14 +10432,39 @@ function MonthWorkspace({
         .filter((p) => p.metadata?.source === "library_video_scan")
         .map((p) => p.metadata?.media_id)
         .filter((id): id is string => Boolean(id));
+      const alreadyScannedPhotoReelIds = batchPosts
+        .filter((p) => p.metadata?.source === "library_photo_reel_scan")
+        .map((p) => p.metadata?.media_id)
+        .filter((id): id is string => Boolean(id));
 
-      const [scanSettled, calendarSettled, reelsSettled, carouselsSettled] = await Promise.allSettled([
+      // STAGED 2026-12-07 per Mike's "4 Reels a month, video first, photo
+      // fallback" request — same staging as generateFromList (Months-list
+      // card) above: Reels and Carousels run first and claim whichever
+      // videos/photos they pick, then the photo-reel fallback (sized to
+      // whatever shortfall Reels still has against its 4/month cap) runs
+      // next and claims its own photos, and ONLY THEN does the regular
+      // photo-post scan + calendar-item generation run — so the Reel
+      // fallback and the regular photo scan never race for the same
+      // unused photos and risk picking one into two different posts.
+      const [reelsSettled, carouselsSettled] = await Promise.allSettled([
+        autoBuildMonthlyVideoReels(agentId, folder.month, alreadyScannedVideoIds),
+        autoBuildMonthlyCarousels(agentId, folder.month),
+      ]);
+      const reelsTotalAfter =
+        reelsSettled.status === "fulfilled" ? reelsSettled.value.totalAfter : alreadyScannedVideoIds.length;
+      const photoReelFallbackNeeded = MAX_VIDEO_REELS_PER_MONTH - reelsTotalAfter;
+      const fallbackNote = await autoBuildMonthlyPhotoReelFallback(
+        agentId,
+        folder.month,
+        photoReelFallbackNeeded,
+        alreadyScannedPhotoReelIds,
+      );
+
+      const [scanSettled, calendarSettled] = await Promise.allSettled([
         runLibraryScan(),
         generateMonthlyBatch({
           data: { agentId, monthId: folder.id, month: folder.month, useHashtags, useEmojis },
         }),
-        autoBuildMonthlyVideoReels(agentId, folder.month, alreadyScannedVideoIds),
-        autoBuildMonthlyCarousels(agentId, folder.month),
       ]);
 
       let newestBatchId: string | null = null;
@@ -9914,7 +10494,7 @@ function MonthWorkspace({
 
       parts.push(
         reelsSettled.status === "fulfilled"
-          ? reelsSettled.value
+          ? reelsSettled.value.note + fallbackNote
           : `Reels failed: ${reelsSettled.reason instanceof Error ? reelsSettled.reason.message : String(reelsSettled.reason)}`,
       );
       parts.push(
@@ -10017,7 +10597,7 @@ function MonthWorkspace({
           <div>
             <h3 className="font-display text-sm font-semibold">{folder.month}</h3>
             {docsError ? (
-              <p className="mt-1 text-xs text-destructive">{docsError}</p>
+              <p className="mt-1 text-xs rounded bg-destructive px-1.5 py-0.5 text-white">{docsError}</p>
             ) : docs === null ? (
               <p className="mt-1 text-xs text-muted-foreground">Reading this month's calendar…</p>
             ) : (
@@ -10066,7 +10646,7 @@ function MonthWorkspace({
             </Button>
           </div>
         </div>
-        {scanError && <p className="mt-2 text-xs text-destructive">{scanError}</p>}
+        {scanError && <p className="mt-2 text-xs rounded bg-destructive px-1.5 py-0.5 text-white">{scanError}</p>}
         {scanNote && <p className="mt-2 text-xs text-muted-foreground">{scanNote}</p>}
       </Card>
 
@@ -10142,7 +10722,7 @@ function MonthWorkspace({
         {sendNote && <p className="mt-2 text-xs text-muted-foreground">{sendNote}</p>}
         {archiveNote && <p className="mt-2 text-xs text-muted-foreground">{archiveNote}</p>}
         {deleteNote && <p className="mt-2 text-xs text-muted-foreground">{deleteNote}</p>}
-        {postsError && <p className="mt-2 text-xs text-destructive">{postsError}</p>}
+        {postsError && <p className="mt-2 text-xs rounded bg-destructive px-1.5 py-0.5 text-white">{postsError}</p>}
         {posts !== null && batchPosts.length === 0 && (
           <p className="mt-3 text-sm text-muted-foreground">
             Nothing generated for this month yet — hit "Scan My Media Library for This Month's Content" above.
@@ -10156,7 +10736,9 @@ function MonthWorkspace({
         </button>
         {showArchived && (
           <div className="mt-2 space-y-2 border-t border-border pt-2">
-            {archivedError && <p className="text-xs text-destructive">{archivedError}</p>}
+            {archivedError && (
+              <p className="text-xs rounded bg-destructive px-1.5 py-0.5 text-white">{archivedError}</p>
+            )}
             {archivedBatches === null && !archivedError && (
               <p className="text-xs text-muted-foreground">Loading archived content…</p>
             )}
@@ -10482,7 +11064,7 @@ function PhotoScanPanel({
         </Button>
       </div>
 
-      {error && <p className="mt-2 text-xs text-destructive">{error}</p>}
+      {error && <p className="mt-2 text-xs rounded bg-destructive px-1.5 py-0.5 text-white">{error}</p>}
 
       {scanMeta && suggestions.length === 0 && !error && (
         <p className="mt-3 text-sm text-muted-foreground">

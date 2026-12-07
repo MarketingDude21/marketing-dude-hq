@@ -7,7 +7,6 @@ import type { TablesInsert } from "@/integrations/supabase/types";
 // captionPhotoInVoice below share one definition of the 4 tone labels
 // instead of two that could quietly drift apart.
 import type { BrandBioTone } from "@/lib/voice-dna";
-import { carouselConceptInput, carouselReplacementInput, replaceCarouselMetadata } from "@/lib/carousel-concept";
 
 // ============================================================================
 // Monthly Marketing — native integration
@@ -1610,7 +1609,16 @@ export type CarouselSlide = {
   // library photos "used," same as every other library-sourced content type.
   // For "repeated-photo" carousels every slide shares the same mediaId.
   mediaId?: string | null | undefined;
-  style?: "white" | "box" | "yellow" | "outline" | undefined;
+  // Added 2026-12-07 per Mike: "Is it see-through? Is it the white box? Is
+  // it black? ... should be able to be edited per slide as well." Same 4
+  // presets the Reel text editor's own Style picker already offers
+  // (OverlayStyle in marketing.tsx / TextOverlayStyle in this file) —
+  // mirrored here as a plain string union instead of importing that type,
+  // since this file has no reason to depend on the client route file.
+  // Missing/undefined (every slide saved before this existed) falls back to
+  // "box" wherever it's read, the one style every carousel slide has always
+  // used.
+  style?: "white" | "box" | "yellow" | "outline" | null | undefined;
 };
 
 // Fetches a post, confirms it belongs to this agent AND is actually a
@@ -7228,10 +7236,46 @@ async function captionPhotoInVoice(
 // so captionReelSequence (multi-clip "Rescan all clips") can clean its
 // lines up exactly the same way instead of drifting out of sync with this
 // one over time.
-function cleanOverlayLine(line: string): string {
+// FIXED 2026-12-07, round 3 — exported (was module-private). Mike kept
+// seeing an old framework-name label ("Relatable: Zero plan. Full
+// commitment. Every time.") show up INSIDE the Reel/photo text editor
+// itself, on a post that was clearly scanned/captioned before the round-2
+// fix above existed. Round 2 only stops a NEW caption from being saved
+// with the label baked in — it can't reach back and un-bake a label that's
+// already sitting in that post's own saved text_overlay_suggestions in the
+// database. The editor (marketing.tsx) seeds its very first on-screen text
+// straight from that saved array the moment it opens, with nothing cleaning
+// it on the way in — so an old post generated before round 2 keeps showing
+// its old, never-cleaned label forever, no matter how many times round 2's
+// fix gets pasted in. Exporting this so marketing.tsx can run every saved
+// suggestion through the exact same cleanup right where it loads them for
+// editing — that fixes every OLD post retroactively, the instant it's
+// reopened, with no database migration needed, and can never drift out of
+// sync with what a brand-new caption already gets, since it's the same
+// function either way.
+export function cleanOverlayLine(line: string): string {
   return (
     line
       .replace(/^\s*\d+[.)]\s*/, "") // strip a leading "1. " / "1) "
+      .trim()
+      // FIXED 2026-12-07, round 2 — same framework-name leak as the
+      // trailing "(Relatable)" fix below, caught again by Mike on a fresh
+      // render, except this time the model put the name at the FRONT as a
+      // label instead of the back as a parenthetical: "Relatable: Zero
+      // plan. Full commitment. Every time." baked onto the video. The
+      // trailing-parenthetical strip below never touched this since there's
+      // no "(...)" here at all — it's "Name:" followed by the real line.
+      // Rather than chase every shape the model might wrap a framework name
+      // in one at a time, this strips a leading label that matches one of
+      // the 5 actual framework names from TEXT_ON_SCREEN_FRAMEWORKS above
+      // specifically (not just any "Word:" prefix — a real on-screen line
+      // legitimately starting with, say, "Rule 1:" for the repeated-photo
+      // carousel format elsewhere in this file is NOT this bug and must
+      // stay untouched).
+      .replace(
+        /^\s*(?:Relatable|Situational|Contextual|Transformational(?:\s+and\s+Invitational)?|Invitational|Controversial(?:\s+or\s+Contrarian)?|Contrarian)\s*:\s*/i,
+        "",
+      )
       .trim()
       // CLEANED UP 2026-12-06 per Mike's screenshot: a rendered Reel
       // showed on-screen text reading literally `"Hands up?" /
@@ -8417,6 +8461,128 @@ function parseCarouselResponse(raw: string, expectedSlides: number): { caption: 
   return { caption: captionMatch ? captionMatch[1]!.trim() : (raw.split("\n")[0] ?? ""), slideTexts };
 }
 
+// REFACTORED 2026-12-07 — pulled the actual "look at these photos and write
+// a carousel concept" logic out of generateCarouselSlides below into its own
+// helper, so regenerateCarouselConcept further down (Mike's "rescan this
+// carousel, same idea as rescan a photo" ask) can call the exact same
+// prompt/parsing logic without copy-pasting it — and, crucially, WITHOUT
+// generateCarouselSlides's monthly-quota gate, which only belongs at
+// CREATION time. A carousel that already exists and already counted against
+// the quota must still be reconceivable even for an agent who's already at
+// their 2/month limit — rescanning isn't creating a new carousel.
+async function buildCarouselConcept(
+  anthropicKey: string,
+  agentId: string,
+  format: "multi-photo" | "repeated-photo",
+  topicInput: string,
+  photos: { url: string; mediaId: string }[],
+  slideCountInput: number | undefined,
+): Promise<{ caption: string; slides: { text: string }[] }> {
+  if (!photos.length) throw new Error("Pick at least one photo first.");
+  const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+  const { data: agent } = await supabaseAdmin
+    .from("agents")
+    .select("full_name, market_area, voice_summary, voice_answers")
+    .eq("id", agentId)
+    .maybeSingle();
+  const agentName = agent?.full_name ?? undefined;
+  const agentCity = agent?.market_area ?? undefined;
+  const voiceDna = withContentBrandingStrategyOptional(agent?.voice_summary ?? undefined, agent?.voice_answers);
+  const learnedFeedback = await fetchLearnedFeedback(agentId);
+  const toneLine = CONTENT_TONE_DESCRIPTIONS[getAgentContentTone(agent?.voice_answers)];
+  const profession = getAgentProfession(agent?.voice_answers);
+  const isRE = isRealEstateProfession(profession);
+  const prof = profession?.trim() || "real estate agent";
+  const personLabel = isRE
+    ? `a real estate agent named ${agentName ?? "the agent"}`
+    : `${agentName ?? "the agent"}, a ${prof},`;
+  const topic = topicInput.trim() || "something true to who you are, your market, or your work this month";
+
+  if (format === "multi-photo") {
+    const slideCount = photos.length;
+    const prompt =
+      `You are creating an Instagram/Facebook CAROUSEL post (a multi-slide swipe post) for ${personLabel} in ${agentCity ?? "their city"}.\n\n` +
+      `VOICE DNA:\n${voiceDna ?? "Warm, authentic, conversational. Sounds like a real person."}\n\n` +
+      `${toneLine}\n\n` +
+      `The ${slideCount} images above are this agent's own real photos, given to you IN ORDER — this image order IS the slide order (image 1 = slide 1, image 2 = slide 2, and so on). Look at all ${slideCount} together and write ONE short line of on-image text for each slide so the whole set tells one story or makes one point about this topic: "${topic}" — grounded in what's actually in these photos, not generic.\n\n` +
+      `${CAROUSEL_STRUCTURE_INSTRUCTION}\n\n` +
+      "Also write one short overall caption for the post itself (1-3 sentences, the thing that shows under the carousel, not on any slide) — same voice, same rules as any other post: no hyphens, no corporate language, no AI-tell phrases.\n\n" +
+      (learnedFeedback ?? "") +
+      EMOTIONAL_INTELLIGENCE_CHECK +
+      `\n\nOutput format EXACTLY:\nCAPTION: [the overall post caption]\n${Array.from({ length: slideCount }, (_, i) => `SLIDE ${i + 1}: [short on-image text for slide ${i + 1}]`).join("\n")}`;
+
+    let raw = "";
+    // Same "one free retry on a genuinely empty response" pattern as
+    // captionVideoFramesInVoice above — re-fetches the photos fresh each
+    // attempt rather than caching bytes across the loop, since this is at
+    // most 2 attempts and keeps the code simple.
+    for (let attempt = 0; attempt < 2 && !raw; attempt++) {
+      const imageBlocks = await Promise.all(
+        photos.map(async (p) => {
+          const imgRes = await fetch(p.url);
+          if (!imgRes.ok) throw new Error(`Couldn't load one of these photos (${imgRes.status}).`);
+          const arrayBuffer = await imgRes.arrayBuffer();
+          const contentType = imgRes.headers.get("content-type") || "image/jpeg";
+          if (!CLAUDE_SUPPORTED_IMAGE_TYPES.includes(contentType)) {
+            throw new Error(`One of these photos is a format Claude can't read directly (${contentType}).`);
+          }
+          return {
+            type: "image" as const,
+            source: {
+              type: "base64" as const,
+              media_type: contentType as "image/jpeg" | "image/png" | "image/gif" | "image/webp",
+              data: Buffer.from(arrayBuffer).toString("base64"),
+            },
+          };
+        }),
+      );
+      const res = await fetch("https://api.anthropic.com/v1/messages", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-api-key": anthropicKey, "anthropic-version": "2023-06-01" },
+        body: JSON.stringify({
+          model: "claude-sonnet-5-5",
+          max_tokens: 700,
+          messages: [{ role: "user", content: [...imageBlocks, { type: "text", text: prompt }] }],
+        }),
+      });
+      const json = (await res.json()) as { content?: { text?: string }[]; error?: { message?: string } };
+      if (!res.ok) throw new Error(json.error?.message ?? `Claude API error (${res.status})`);
+      raw = (json.content ?? [])
+        .map((b) => b.text ?? "")
+        .join("")
+        .trim();
+    }
+    if (!raw) throw new Error("Carousel generation came back empty — try again.");
+    const { caption, slideTexts } = parseCarouselResponse(raw, slideCount);
+    if (!caption || slideTexts.every((t) => !t)) {
+      throw new Error("Carousel generation didn't come back usable — try again.");
+    }
+    return { caption, slides: slideTexts.map((text, i) => ({ text: text || `Slide ${i + 1}` })) };
+  }
+
+  // repeated-photo: no vision call needed — see the block comment above
+  // this whole section for why.
+  const slideCount = Math.min(6, Math.max(4, slideCountInput ?? 5));
+  const prompt =
+    `You are creating an Instagram/Facebook CAROUSEL post (a multi-slide swipe post) for ${personLabel} in ${agentCity ?? "their city"}. One photo repeats behind every slide — only the short on-image text changes each slide (think "Rule 1 / Rule 2 / Rule 3" or "Lesson 1 / Lesson 2").\n\n` +
+    `VOICE DNA:\n${voiceDna ?? "Warm, authentic, conversational. Sounds like a real person."}\n\n` +
+    `${toneLine}\n\n` +
+    `Write exactly ${slideCount} short lines breaking down this topic: "${topic}"\n\n` +
+    `${CAROUSEL_STRUCTURE_INSTRUCTION}\n\n` +
+    "Also write one short overall caption for the post itself (1-3 sentences, the thing that shows under the carousel, not on any slide) — same voice, same rules as any other post: no hyphens, no corporate language, no AI-tell phrases.\n\n" +
+    (learnedFeedback ?? "") +
+    EMOTIONAL_INTELLIGENCE_CHECK +
+    `\n\nOutput format EXACTLY:\nCAPTION: [the overall post caption]\n${Array.from({ length: slideCount }, (_, i) => `SLIDE ${i + 1}: [short on-image text for slide ${i + 1}]`).join("\n")}`;
+
+  const raw = await callClaude(anthropicKey, prompt, 700);
+  if (!raw) throw new Error("Carousel generation came back empty — try again.");
+  const { caption, slideTexts } = parseCarouselResponse(raw, slideCount);
+  if (!caption || slideTexts.every((t) => !t)) {
+    throw new Error("Carousel generation didn't come back usable — try again.");
+  }
+  return { caption, slides: slideTexts.map((text, i) => ({ text: text || `Slide ${i + 1}` })) };
+}
+
 export const generateCarouselSlides = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .inputValidator(
@@ -8437,18 +8603,6 @@ export const generateCarouselSlides = createServerFn({ method: "POST" })
   .handler(async ({ data, context }): Promise<{ caption: string; slides: { text: string }[] }> => {
     const email = (context.claims as { email?: string } | undefined)?.email;
     await requireAgentAccess(context.userId, email, data.agentId);
-    return generateCarouselSlidesForAgent(data);
-  });
-
-// Shared generation helper; editing an existing post does not consume a new quota slot.
-async function generateCarouselSlidesForAgent(data: {
-  agentId: string;
-  month: string;
-  format: "multi-photo" | "repeated-photo";
-  topic: string;
-  photos: { url: string; mediaId: string }[];
-  slideCount?: number | undefined;
-}, editing = false): Promise<{ caption: string; slides: { text: string }[] }> {
     const anthropicKey = process.env["ANTHROPIC_API_KEY"];
     if (!anthropicKey)
       throw new Error("Carousel Creator needs an ANTHROPIC_API_KEY secret — add it in Lovable Cloud → Secrets.");
@@ -8462,114 +8616,92 @@ async function generateCarouselSlidesForAgent(data: {
       .eq("content_type", "carousel")
       .eq("month", data.month);
     if (quotaErr) throw quotaErr;
-    if (!editing && (existingRows?.length ?? 0) >= CAROUSEL_MONTHLY_LIMIT) {
+    if ((existingRows?.length ?? 0) >= CAROUSEL_MONTHLY_LIMIT) {
       throw new Error(
         `You've already created ${CAROUSEL_MONTHLY_LIMIT} carousels this month — that's this month's limit.`,
       );
     }
 
-    const { data: agent } = await supabaseAdmin
-      .from("agents")
-      .select("full_name, market_area, voice_summary, voice_answers")
-      .eq("id", data.agentId)
-      .maybeSingle();
-    const agentName = agent?.full_name ?? undefined;
-    const agentCity = agent?.market_area ?? undefined;
-    const voiceDna = withContentBrandingStrategyOptional(agent?.voice_summary ?? undefined, agent?.voice_answers);
-    const learnedFeedback = await fetchLearnedFeedback(data.agentId);
-    const toneLine = CONTENT_TONE_DESCRIPTIONS[getAgentContentTone(agent?.voice_answers)];
-    const profession = getAgentProfession(agent?.voice_answers);
-    const isRE = isRealEstateProfession(profession);
-    const prof = profession?.trim() || "real estate agent";
-    const personLabel = isRE
-      ? `a real estate agent named ${agentName ?? "the agent"}`
-      : `${agentName ?? "the agent"}, a ${prof},`;
-    const topic = data.topic.trim() || "something true to who you are, your market, or your work this month";
+    return buildCarouselConcept(anthropicKey, data.agentId, data.format, data.topic, data.photos, data.slideCount);
+  });
 
-    if (data.format === "multi-photo") {
-      const slideCount = data.photos.length;
-      const prompt =
-        `You are creating an Instagram/Facebook CAROUSEL post (a multi-slide swipe post) for ${personLabel} in ${agentCity ?? "their city"}.\n\n` +
-        `VOICE DNA:\n${voiceDna ?? "Warm, authentic, conversational. Sounds like a real person."}\n\n` +
-        `${toneLine}\n\n` +
-        `The ${slideCount} images above are this agent's own real photos, given to you IN ORDER — this image order IS the slide order (image 1 = slide 1, image 2 = slide 2, and so on). Look at all ${slideCount} together and write ONE short line of on-image text for each slide so the whole set tells one story or makes one point about this topic: "${topic}" — grounded in what's actually in these photos, not generic.\n\n` +
-        `${CAROUSEL_STRUCTURE_INSTRUCTION}\n\n` +
-        "Also write one short overall caption for the post itself (1-3 sentences, the thing that shows under the carousel, not on any slide) — same voice, same rules as any other post: no hyphens, no corporate language, no AI-tell phrases.\n\n" +
-        (learnedFeedback ?? "") +
-        EMOTIONAL_INTELLIGENCE_CHECK +
-        `\n\nOutput format EXACTLY:\nCAPTION: [the overall post caption]\n${Array.from({ length: slideCount }, (_, i) => `SLIDE ${i + 1}: [short on-image text for slide ${i + 1}]`).join("\n")}`;
+// "Rescan this carousel" — added 2026-12-07 directly per Mike: "what if they
+// just don't like that photo in general... you need the ability to have a
+// button that says pick a new photo and then rescan. And when I say
+// rescan, it's rescan the carousel and the whole concept. No differently
+// than we can rescan a photo." Re-runs buildCarouselConcept above against
+// this carousel's CURRENT photos (same photos, or whatever the agent has
+// since swapped a slide to via "Change photo" — see openSlideEditor in
+// marketing.tsx) to get a completely fresh caption and fresh text for every
+// slide at once, rather than editing one slide's wording by hand. Looks up
+// its own RAW source photos fresh from the Media Library by each slide's
+// mediaId (never the slide's imageUrl, which is the OLD composited picture
+// with the OLD text already baked onto it — using that would layer new
+// text on top of old text) — same reasoning as openSlideEditor/saveSlideEdit
+// in marketing.tsx. Deliberately has NO monthly-quota check (see
+// buildCarouselConcept's own comment) since this carousel already exists.
+export const regenerateCarouselConcept = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((data: { agentId: string; postId: string; topic?: string }) => data)
+  .handler(async ({ data, context }): Promise<{ caption: string; slides: { text: string }[] }> => {
+    const email = (context.claims as { email?: string } | undefined)?.email;
+    await requireAgentAccess(context.userId, email, data.agentId);
+    const anthropicKey = process.env["ANTHROPIC_API_KEY"];
+    if (!anthropicKey)
+      throw new Error("Carousel Creator needs an ANTHROPIC_API_KEY secret — add it in Lovable Cloud → Secrets.");
 
-      let raw = "";
-      // Same "one free retry on a genuinely empty response" pattern as
-      // captionVideoFramesInVoice above — re-fetches the photos fresh each
-      // attempt rather than caching bytes across the loop, since this is at
-      // most 2 attempts and keeps the code simple.
-      for (let attempt = 0; attempt < 2 && !raw; attempt++) {
-        const imageBlocks = await Promise.all(
-          data.photos.map(async (p) => {
-            const imgRes = await fetch(p.url);
-            if (!imgRes.ok) throw new Error(`Couldn't load one of these photos (${imgRes.status}).`);
-            const arrayBuffer = await imgRes.arrayBuffer();
-            const contentType = imgRes.headers.get("content-type") || "image/jpeg";
-            if (!CLAUDE_SUPPORTED_IMAGE_TYPES.includes(contentType)) {
-              throw new Error(`One of these photos is a format Claude can't read directly (${contentType}).`);
-            }
-            return {
-              type: "image" as const,
-              source: {
-                type: "base64" as const,
-                media_type: contentType as "image/jpeg" | "image/png" | "image/gif" | "image/webp",
-                data: Buffer.from(arrayBuffer).toString("base64"),
-              },
-            };
-          }),
-        );
-        const res = await fetch("https://api.anthropic.com/v1/messages", {
-          method: "POST",
-          headers: { "Content-Type": "application/json", "x-api-key": anthropicKey, "anthropic-version": "2023-06-01" },
-          body: JSON.stringify({
-            model: "claude-sonnet-5-5",
-            max_tokens: 700,
-            messages: [{ role: "user", content: [...imageBlocks, { type: "text", text: prompt }] }],
-          }),
-        });
-        const json = (await res.json()) as { content?: { text?: string }[]; error?: { message?: string } };
-        if (!res.ok) throw new Error(json.error?.message ?? `Claude API error (${res.status})`);
-        raw = (json.content ?? [])
-          .map((b) => b.text ?? "")
-          .join("")
-          .trim();
-      }
-      if (!raw) throw new Error("Carousel generation came back empty — try again.");
-      const { caption, slideTexts } = parseCarouselResponse(raw, slideCount);
-      if (!caption || slideTexts.every((t) => !t)) {
-        throw new Error("Carousel generation didn't come back usable — try again.");
-      }
-      return { caption, slides: slideTexts.map((text, i) => ({ text: text || `Slide ${i + 1}` })) };
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+    const { data: row, error } = await supabaseAdmin
+      .from("generated_posts")
+      .select("id, agent_id, content_type, metadata")
+      .eq("id", data.postId)
+      .eq("agent_id", data.agentId)
+      .single();
+    if (error) throw error;
+    if (!row || row.content_type !== "carousel") throw new Error("That post isn't a carousel.");
+    const meta = (row.metadata ?? {}) as {
+      carousel_slides?: CarouselSlide[];
+      carousel_format?: "multi-photo" | "repeated-photo";
+      topic?: string;
+    };
+    const slides = meta.carousel_slides ?? [];
+    if (!slides.length) throw new Error("This carousel has no slides to rescan.");
+    const mediaIds = Array.from(new Set(slides.map((s) => s.mediaId).filter((x): x is string => !!x)));
+    if (!mediaIds.length) {
+      throw new Error("Can't find this carousel's original photos anymore — try editing each slide by hand instead.");
     }
-
-    // repeated-photo: no vision call needed — see the block comment above
-    // this whole section for why.
-    const slideCount = Math.min(6, Math.max(4, data.slideCount ?? 5));
-    const prompt =
-      `You are creating an Instagram/Facebook CAROUSEL post (a multi-slide swipe post) for ${personLabel} in ${agentCity ?? "their city"}. One photo repeats behind every slide — only the short on-image text changes each slide (think "Rule 1 / Rule 2 / Rule 3" or "Lesson 1 / Lesson 2").\n\n` +
-      `VOICE DNA:\n${voiceDna ?? "Warm, authentic, conversational. Sounds like a real person."}\n\n` +
-      `${toneLine}\n\n` +
-      `Write exactly ${slideCount} short lines breaking down this topic: "${topic}"\n\n` +
-      `${CAROUSEL_STRUCTURE_INSTRUCTION}\n\n` +
-      "Also write one short overall caption for the post itself (1-3 sentences, the thing that shows under the carousel, not on any slide) — same voice, same rules as any other post: no hyphens, no corporate language, no AI-tell phrases.\n\n" +
-      (learnedFeedback ?? "") +
-      EMOTIONAL_INTELLIGENCE_CHECK +
-      `\n\nOutput format EXACTLY:\nCAPTION: [the overall post caption]\n${Array.from({ length: slideCount }, (_, i) => `SLIDE ${i + 1}: [short on-image text for slide ${i + 1}]`).join("\n")}`;
-
-    const raw = await callClaude(anthropicKey, prompt, 700);
-    if (!raw) throw new Error("Carousel generation came back empty — try again.");
-    const { caption, slideTexts } = parseCarouselResponse(raw, slideCount);
-    if (!caption || slideTexts.every((t) => !t)) {
-      throw new Error("Carousel generation didn't come back usable — try again.");
+    const { data: mediaRows, error: mediaErr } = await supabaseAdmin
+      .from("agent_photos")
+      .select("id, url")
+      .in("id", mediaIds);
+    if (mediaErr) throw mediaErr;
+    const urlById = new Map((mediaRows ?? []).map((m) => [m.id, m.url]));
+    const format: "multi-photo" | "repeated-photo" =
+      meta.carousel_format === "repeated-photo" ? "repeated-photo" : "multi-photo";
+    const photos =
+      format === "repeated-photo"
+        ? (() => {
+            const id = mediaIds[0]!;
+            const url = urlById.get(id);
+            return url ? [{ url, mediaId: id }] : [];
+          })()
+        : slides
+            .map((s) => ({ url: s.mediaId ? urlById.get(s.mediaId) : undefined, mediaId: s.mediaId ?? "" }))
+            .filter((p): p is { url: string; mediaId: string } => !!p.url);
+    if (!photos.length || (format === "multi-photo" && photos.length < slides.length)) {
+      throw new Error(
+        "One of this carousel's original photos is missing from your Media Library anymore — try editing that slide by hand instead.",
+      );
     }
-    return { caption, slides: slideTexts.map((text, i) => ({ text: text || `Slide ${i + 1}` })) };
-}
+    return buildCarouselConcept(
+      anthropicKey,
+      data.agentId,
+      format,
+      data.topic ?? meta.topic ?? "",
+      photos,
+      slides.length,
+    );
+  });
 
 export const saveCarouselPost = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
@@ -8685,58 +8817,39 @@ export const updateCarouselSlide = createServerFn({ method: "POST" })
     return { ok: true };
   });
 
-export const regenerateCarouselConcept = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
-  .inputValidator((data: unknown) => carouselConceptInput.parse(data))
-  .handler(async ({ data, context }): Promise<{ caption: string; slides: { text: string }[] }> => {
-    const email = (context.claims as { email?: string } | undefined)?.email;
-    await requireAgentAccess(context.userId, email, data.agentId);
-    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
-    const { data: row, error } = await supabaseAdmin.from("generated_posts")
-      .select("content_type, content, title, month, metadata")
-      .eq("id", data.postId).eq("agent_id", data.agentId).single();
-    if (error) throw error;
-    if (!row || row.content_type !== "carousel") throw new Error("That post isn't a carousel.");
-    const meta = (row.metadata ?? {}) as { carousel_slides?: CarouselSlide[]; carousel_format?: string };
-    const slides = meta.carousel_slides ?? [];
-    if (!slides.length) throw new Error("This carousel has no slides to rescan.");
-    const mediaIds = slides.map((s) => s.mediaId).filter((id): id is string => !!id);
-    if (mediaIds.length !== slides.length) throw new Error("An original photo is missing — edit that slide instead.");
-    const { data: media, error: mediaError } = await supabaseAdmin.from("agent_photos")
-      .select("id, url").eq("agent_id", data.agentId).in("id", mediaIds);
-    if (mediaError) throw mediaError;
-    const photos = slides.map((slide) => {
-      const source = media?.find((m) => m.id === slide.mediaId);
-      if (!source?.url) throw new Error("An original photo is missing — edit that slide instead.");
-      return { url: source.url, mediaId: source.id };
-    });
-    const format = meta.carousel_format === "multi-photo" ? "multi-photo" : "repeated-photo";
-    return generateCarouselSlidesForAgent({
-      agentId: data.agentId,
-      month: row.month ?? "",
-      format,
-      photos: format === "multi-photo" ? photos : photos.slice(0, 1),
-      slideCount: slides.length,
-      topic: `Create a genuinely different concept from the previous one, not a paraphrase. Previous title: ${row.title ?? "Carousel"}. Previous caption: ${row.content ?? ""}. Previous slide text: ${slides.map((s) => s.text).join(" / ")}`,
-    }, true);
-  });
-
+// Writes the result of "Rescan this carousel" (regenerateCarouselConcept
+// above) back onto the post in ONE update — added 2026-12-07 alongside it.
+// A loop of updateCarouselSlide calls, one per slide, would work too, but
+// each one reads-modifies-writes the same metadata column independently; a
+// rescan touches every slide plus the post's own caption at once, so this
+// does it as a single atomic write instead of N separate round trips
+// racing each other against the same row.
 export const replaceCarouselConcept = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((data: unknown) => carouselReplacementInput.parse(data))
+  .inputValidator((data: { agentId: string; postId: string; caption: string; slides: CarouselSlide[] }) => data)
   .handler(async ({ data, context }): Promise<{ ok: true }> => {
     const email = (context.claims as { email?: string } | undefined)?.email;
     await requireAgentAccess(context.userId, email, data.agentId);
+    if (!data.slides.length) throw new Error("Nothing to save — rescan first.");
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
-    const { data: row, error } = await supabaseAdmin.from("generated_posts")
-      .select("content_type, metadata").eq("id", data.postId).eq("agent_id", data.agentId).single();
+    const { data: row, error } = await supabaseAdmin
+      .from("generated_posts")
+      .select("id, agent_id, content_type, metadata")
+      .eq("id", data.postId)
+      .eq("agent_id", data.agentId)
+      .single();
     if (error) throw error;
     if (!row || row.content_type !== "carousel") throw new Error("That post isn't a carousel.");
-    const metadata = replaceCarouselMetadata((row.metadata ?? {}) as Record<string, unknown>, data.slides);
-    const { error: updateError } = await supabaseAdmin.from("generated_posts")
-      .update({ content: data.caption, metadata: metadata as NonNullable<TablesInsert<"generated_posts">["metadata"]> })
-      .eq("id", data.postId).eq("agent_id", data.agentId);
-    if (updateError) throw updateError;
+    const meta = (row.metadata ?? {}) as Record<string, unknown>;
+    const { error: updateErr } = await supabaseAdmin
+      .from("generated_posts")
+      .update({
+        content: data.caption.trim(),
+        metadata: { ...meta, carousel_slides: data.slides },
+        updated_at: new Date().toISOString(),
+      })
+      .eq("id", data.postId);
+    if (updateErr) throw updateErr;
     return { ok: true };
   });
 
@@ -9523,7 +9636,21 @@ function shotstackTextAsset(
   widthPct?: number,
 ) {
   const escaped = text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-  const fontSize = Math.round(54 * Math.min(3, Math.max(0.4, scale || 1)));
+  // FIXED 2026-12-07 per Mike: "the text you see on screen here was nowhere
+  // near this big when I saved it inside the photo editor... double check
+  // that also to be the case on the video editor." It was, just the other
+  // way round: this used to be a flat 54px no matter how big the real
+  // output video actually was — so on a high-resolution clip (Shotstack
+  // renders at the clip's real pixel size, easily 1000-2000+px wide for a
+  // modern phone video) 54px reads as noticeably SMALLER than whatever the
+  // small on-screen editor preview was showing (same flat-pixel problem as
+  // compositeTextOnPhoto had before its own fix, just inverted). Matches
+  // compositeTextOnPhoto's own ratio now (6.5% of the real output's width)
+  // so text is sized the same PROPORTION of the frame regardless of the
+  // clip's actual resolution, and — paired with the matching preview fix in
+  // marketing.tsx's overlayTextStyle — so what's previewed while editing
+  // actually matches what comes out.
+  const fontSize = Math.max(24, Math.round((outputWidthPx || 1280) * 0.065 * Math.min(3, Math.max(0.4, scale || 1))));
   const cssByStyle: Record<"white" | "box" | "yellow" | "outline", string> = {
     white: `p { font-family: Arial, sans-serif; font-weight: 800; font-size: ${fontSize}px; color: #ffffff; text-shadow: 0 2px 10px rgba(0,0,0,0.85); text-align: center; }`,
     box: `p { font-family: Arial, sans-serif; font-weight: 800; font-size: ${fontSize}px; color: #15171c; background: rgba(255,255,255,0.95); border-radius: 10px; padding: 0.3em 0.6em; display: inline-block; text-align: center; }`,
@@ -9580,11 +9707,17 @@ export const submitReelRender = createServerFn({ method: "POST" })
       // (see the musicPrompt comment below) with a plain manual level the
       // user sets themselves — defaults to 1 (full, unchanged) when absent.
       videoAudioVolume?: number | undefined;
-      // Added 2026-12-02, see the musicTracks comment further down — the
-      // exact file URL of an already-previewed/approved music take
-      // (generateMusicPreview below), reused verbatim instead of asking
-      // Shotstack's AI to generate a brand new, different-sounding one.
-      musicPreviewAudioUrl?: string | undefined;
+      // REMOVED 2026-12-07 — musicPreviewAudioUrl used to let the client ask
+      // for an already-previewed take to be reused verbatim here, instead of
+      // asking Shotstack's AI for a brand new one. That only worked because
+      // the preview used to render at the Reel's real full length. Per
+      // Mike: "it takes way too long for it to preview... got to be fixed,"
+      // previews are now always a short, fast sample (see
+      // generateMusicPreview below) — reusing one here verbatim would mean
+      // the music just stops a few seconds in and leaves the rest of the
+      // video silent. Finalize always asks Shotstack's AI for its own
+      // fresh, full-length take from the same prompt/volume now — the
+      // preview is purely for choosing a mood, never the literal file used.
     }) => data,
   )
   .handler(async ({ data, context }): Promise<{ renderId: string }> => {
@@ -9731,28 +9864,25 @@ export const submitReelRender = createServerFn({ method: "POST" })
     // (musicPrompt itself is computed above, before the clip loop, so the
     // video clips' own volume can be muted when it's set — see there.)
     //
-    // UPDATED 2026-12-02 per Mike: "We need to be able to at least hear the
-    // sound what is it doesnt fit? Need to allow sound on preview also if
-    // we want to apply it as background music too." The editor now offers
-    // a real "Preview music" button (generateMusicPreview below) that
-    // renders this exact same description through this exact same model,
-    // at the Reel's real length, as a standalone mp3 — so when the client
-    // sends back the resulting file's own URL as musicPreviewAudioUrl, it
-    // means "this is the take I already heard and liked, use it verbatim"
-    // rather than "generate something new." A fresh AI take (the original
-    // behavior) is still what happens whenever no matching preview exists
-    // — skipped the preview button entirely, or changed the prompt/volume/
-    // clip length since previewing (the editor invalidates it client-side
-    // in that case and simply won't send a musicPreviewAudioUrl).
-    const musicPreviewAudioUrl = data.musicPreviewAudioUrl?.trim();
-    const musicTracks = musicPreviewAudioUrl
+    // UPDATED 2026-12-07 per Mike: "it takes way too long for it to
+    // preview... got to be fixed." This used to let an already-previewed
+    // take (rendered at the Reel's real full length, specifically so it
+    // COULD be reused as-is) be sent back verbatim as musicPreviewAudioUrl
+    // and used here untouched. Previews are now always short (see
+    // generateMusicPreview below), so that reuse is gone — Finalize always
+    // asks Shotstack's AI for its own fresh, full-length track from the
+    // same prompt/volume Mike picked. "length: end" keeps it covering the
+    // whole Reel regardless of how many clips are in it, no duration math
+    // needed here.
+    const musicTracks = musicPrompt
       ? [
           {
             clips: [
               {
                 asset: {
                   type: "audio" as const,
-                  src: musicPreviewAudioUrl,
+                  prompt: musicPrompt,
+                  model: "elevenlabs-music" as const,
                   volume: Math.min(1, Math.max(0, data.musicVolume ?? 0.5)),
                   effect: "fadeInFadeOut" as const,
                 },
@@ -9762,25 +9892,7 @@ export const submitReelRender = createServerFn({ method: "POST" })
             ],
           },
         ]
-      : musicPrompt
-        ? [
-            {
-              clips: [
-                {
-                  asset: {
-                    type: "audio" as const,
-                    prompt: musicPrompt,
-                    model: "elevenlabs-music" as const,
-                    volume: Math.min(1, Math.max(0, data.musicVolume ?? 0.5)),
-                    effect: "fadeInFadeOut" as const,
-                  },
-                  start: 0,
-                  length: "end" as const,
-                },
-              ],
-            },
-          ]
-        : [];
+      : [];
 
     const body = {
       timeline: {
@@ -9848,9 +9960,21 @@ export const generateMusicPreview = createServerFn({ method: "POST" })
 
     const key = shotstackKey();
     const base = shotstackBase();
-    // At least 3 seconds (Shotstack's own stated minimum clip length) even
-    // for a very short Reel, so a 1-photo/2-second Reel can still preview.
-    const length = Math.max(3, Math.round(data.lengthSec * 100) / 100);
+    // SHORTENED 2026-12-07 per Mike: "it takes way too long for it to
+    // preview. It just renders the file to hear the audio, and it takes way
+    // too long... the UI in it is terrible." This used to render at the
+    // Reel's REAL full length (so it could be reused verbatim as the actual
+    // background track — see the dropped musicPreviewAudioUrl comment on
+    // submitReelRender below) — for a normal 60-90 second Reel, that's a
+    // genuinely slow render every single time, just to audition a mood. All
+    // a preview actually needs to do is let Mike tell moods apart and pick
+    // one he likes; it doesn't need to BE the final track anymore (Finalize
+    // always generates its own fresh full-length take now — same prompt,
+    // same volume, same mood — see submitReelRender). So this is capped to a
+    // short, fast sample regardless of how long the real Reel is: at least 3
+    // seconds (Shotstack's own stated minimum clip length), never more than
+    // 8.
+    const length = Math.min(8, Math.max(3, Math.round(data.lengthSec * 100) / 100));
 
     const body = {
       timeline: {

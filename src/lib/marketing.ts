@@ -6380,6 +6380,10 @@ const BATCH_CONTENT_SOURCES = new Set([
   // month's content" / was skipped by "archive this month's content" below,
   // since neither one recognized it as part of the month's batch.
   "library_carousel_scan",
+  // Added 2026-12-07 — a photo standing in for a missing video Reel slot
+  // (autoBuildMonthlyPhotoReelFallback, marketing.tsx), same reasoning as
+  // library_carousel_scan just above.
+  "library_photo_reel_scan",
 ]);
 
 // Deletes a month's generated content for one agent so it can be
@@ -7217,6 +7221,64 @@ async function captionPhotoInVoice(
 // Shared DESCRIPTION/POST/TEXT OVERLAYS parser — pulled out of
 // captionPhotoInVoice unchanged (2026-11-14) so captionVideoFramesInVoice
 // below (same output format, different input) doesn't duplicate it.
+// REFACTORED 2026-12-07 — this cleanup chain used to live only inline
+// inside parseVoiceCaptionResponse below. Pulled out into its own function
+// so captionReelSequence (multi-clip "Rescan all clips") can clean its
+// lines up exactly the same way instead of drifting out of sync with this
+// one over time.
+function cleanOverlayLine(line: string): string {
+  return (
+    line
+      .replace(/^\s*\d+[.)]\s*/, "") // strip a leading "1. " / "1) "
+      .trim()
+      // CLEANED UP 2026-12-06 per Mike's screenshot: a rendered Reel
+      // showed on-screen text reading literally `"Hands up?" /
+      // "Never let go.` — stray quote marks and a slash baked right
+      // onto the video. Root cause: TEXT_ON_SCREEN_FRAMEWORKS'
+      // "Situational" example is itself written as quoted dialogue
+      // ("I got the job." / "You got lucky."), to show the MODEL
+      // what that style sounds like — but the model then sometimes
+      // echoes that exact literal punctuation back as its answer,
+      // and the old wrapping-quote strip below only ever stripped
+      // quotes at the very start/end of the whole line, so an
+      // internal pair like this sailed straight through untouched.
+      // This now strips every quote character anywhere in the line
+      // (nothing in any framework's real output is supposed to
+      // include a literal quote mark baked onto the video), and
+      // turns that dialogue "/" into a plain space so the two beats
+      // read as one clean line — "Hands up? Never let go." — instead
+      // of showing a stray slash. A space (not a line break) keeps
+      // this looking IDENTICAL in the live preview and the actual
+      // finished video: Shotstack's own text box is plain HTML with
+      // no white-space:pre styling, so an embedded line break would
+      // render fine on screen here but silently collapse back into
+      // a single line in the real render — exactly the kind of
+      // preview/final mismatch the 2026-12-06 frame-fit fix above
+      // was written to prevent.
+      .replace(/["'""]+/g, "")
+      .replace(/\s*\/\s*/g, " ")
+      // FIXED 2026-12-07 per Mike's screenshot: a rendered Reel
+      // showed on-screen text reading literally "Zero budget. Best
+      // content all week. (Relatable)" — the framework NAME baked
+      // right onto the video. Root cause: TEXT_ON_SCREEN_FRAMEWORKS
+      // (just above/below, depending on caller) numbers and names
+      // each framework in the grounding text handed to the model
+      // ("1. Relatable — ...", "2. Situational — ...", etc.), and
+      // the model sometimes echoes that same framework name back as
+      // a trailing "(Relatable)"-style citation on its actual
+      // answer, as if showing its work — even though nothing in the
+      // prompt asks it to label which framework it used. A short
+      // on-screen overlay line (by the prompt's own "under 8 words,
+      // no hyphens" rule) never legitimately ends in a parenthetical
+      // aside, so this strips any trailing "(...)" group off the end
+      // of a suggestion rather than trying to match the 5 framework
+      // names one by one (new frameworks, if ever added, are covered
+      // automatically this way too).
+      .replace(/\s*\([^()]*\)\s*$/, "")
+      .trim()
+  );
+}
+
 function parseVoiceCaptionResponse(raw: string): {
   description: string;
   suggestedPost: string;
@@ -7229,42 +7291,7 @@ function parseVoiceCaptionResponse(raw: string): {
   const postMatch = raw.match(/POST:\s*([\s\S]+?)(?=\n\s*TEXT OVERLAYS:|$)/i);
   const overlaysMatch = raw.match(/TEXT OVERLAYS:\s*([\s\S]+)/i);
   const textOverlaySuggestions = overlaysMatch
-    ? overlaysMatch[1]!
-        .split("\n")
-        .map((line) =>
-          line
-            .replace(/^\s*\d+[.)]\s*/, "") // strip a leading "1. " / "1) "
-            .trim()
-            // CLEANED UP 2026-12-06 per Mike's screenshot: a rendered Reel
-            // showed on-screen text reading literally `"Hands up?" /
-            // "Never let go.` — stray quote marks and a slash baked right
-            // onto the video. Root cause: TEXT_ON_SCREEN_FRAMEWORKS'
-            // "Situational" example is itself written as quoted dialogue
-            // ("I got the job." / "You got lucky."), to show the MODEL
-            // what that style sounds like — but the model then sometimes
-            // echoes that exact literal punctuation back as its answer,
-            // and the old wrapping-quote strip below only ever stripped
-            // quotes at the very start/end of the whole line, so an
-            // internal pair like this sailed straight through untouched.
-            // This now strips every quote character anywhere in the line
-            // (nothing in any framework's real output is supposed to
-            // include a literal quote mark baked onto the video), and
-            // turns that dialogue "/" into a plain space so the two beats
-            // read as one clean line — "Hands up? Never let go." — instead
-            // of showing a stray slash. A space (not a line break) keeps
-            // this looking IDENTICAL in the live preview and the actual
-            // finished video: Shotstack's own text box is plain HTML with
-            // no white-space:pre styling, so an embedded line break would
-            // render fine on screen here but silently collapse back into
-            // a single line in the real render — exactly the kind of
-            // preview/final mismatch the 2026-12-06 frame-fit fix above
-            // was written to prevent.
-            .replace(/["'""]+/g, "")
-            .replace(/\s*\/\s*/g, " ")
-            .trim(),
-        )
-        .filter(Boolean)
-        .slice(0, 3)
+    ? overlaysMatch[1]!.split("\n").map(cleanOverlayLine).filter(Boolean).slice(0, 3)
     : [];
   return {
     description: descMatch ? descMatch[1]!.trim() : "Photo",
@@ -7557,8 +7584,32 @@ export const scanAgentLibraryPhotos = createServerFn({ method: "POST" })
       .limit(50);
     if (error) throw error;
 
+    // Added 2026-12-07 — this function started life as a one-off manual
+    // scan ("Scan my photos" chat tab) where honoring just the caller's own
+    // excludeFileIds was enough. It's now ALSO called from
+    // autoBuildMonthlyPhotoReelFallback (marketing.tsx) to fill in Reel
+    // slots a video shortage left open, which needs the same stronger,
+    // account-wide "never hand out a photo some OTHER post already claimed"
+    // protection scanMediaLibraryForMonth and pickMonthlyCarouselCandidates
+    // already have — without it, this picker could just as easily have
+    // handed back a photo a regular post or a carousel already grabbed
+    // minutes (or months) earlier.
+    const { data: pendingMediaRows, error: pendingMediaErr } = await supabaseAdmin
+      .from("generated_posts")
+      .select("metadata")
+      .eq("agent_id", data.agentId);
+    if (pendingMediaErr) throw pendingMediaErr;
+    const alreadyAttached = new Set<string>();
+    for (const row of pendingMediaRows ?? []) {
+      const meta = row.metadata as { media_id?: string | null; carousel_slides?: { mediaId?: string | null }[] } | null;
+      if (meta?.media_id) alreadyAttached.add(meta.media_id);
+      for (const s of meta?.carousel_slides ?? []) {
+        if (s?.mediaId) alreadyAttached.add(s.mediaId);
+      }
+    }
+
     const maxPhotos = data.maxPhotos ?? 5;
-    const excludeIds = new Set(data.excludeFileIds ?? []);
+    const excludeIds = new Set([...(data.excludeFileIds ?? []), ...alreadyAttached]);
     const toProcess = (photos ?? [])
       .filter((p) => p.url && p.media_type !== "video" && !excludeIds.has(p.id))
       .slice(0, maxPhotos);
@@ -8074,6 +8125,113 @@ export const captionVideoFrames = createServerFn({ method: "POST" })
     },
   );
 
+// "Rescan all clips" — added 2026-12-07 directly per Mike's complaint #4
+// ("no ability to rescan when you add another image to the reel"). Every
+// caption call before this one (captionPhotoInVoice, captionVideoFrames
+// above) only ever looks at ONE clip in isolation, which is exactly the
+// problem: a Reel built from several clips had no way to get fresh
+// on-screen text for the WHOLE sequence once a clip was added, swapped, or
+// reordered — each clip's suggestions were frozen at whatever they were
+// when that one clip was scanned alone, with no sense of the other clips
+// around it. This takes frames the browser already extracted for EVERY
+// clip in the Reel (addClipFromLibrary clips start with texts: [] and never
+// got an AI pass at all until now) and makes ONE Claude call that sees all
+// of them together, in order, so the on-screen text across clips reads as
+// one connected idea/story instead of N unrelated one-liners.
+export const captionReelSequence = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator(
+    (data: {
+      agentId: string;
+      // One entry per clip, in the same order they play in the Reel. Each
+      // clip's own frames (extractVideoFrames for a video clip,
+      // imageUrlToFrame's single frame for a photo clip — see marketing.tsx)
+      // — base64 JPEG, no "data:" prefix, same as captionVideoFrames above.
+      clips: { frames: string[] }[];
+    }) => data,
+  )
+  .handler(async ({ data, context }): Promise<{ overlays: string[] }> => {
+    const email = (context.claims as { email?: string } | undefined)?.email;
+    await requireAgentAccess(context.userId, email, data.agentId);
+    const anthropicKey = process.env["ANTHROPIC_API_KEY"];
+    if (!anthropicKey)
+      throw new Error("Rescanning isn't configured yet — add ANTHROPIC_API_KEY in Lovable Cloud → Secrets.");
+    const clips = data.clips.filter((c) => c.frames.length > 0);
+    if (!clips.length) throw new Error("No clips came through to look at — try reopening this Reel.");
+    // Same cost/latency guards as captionVideoFrames above, applied per clip
+    // and to the sequence as a whole — a Reel with an unbounded number of
+    // clips, or a bad client payload, shouldn't turn into an unbounded
+    // Claude request.
+    const cappedClips = clips.slice(0, 8).map((c) => ({ frames: c.frames.slice(0, 6) }));
+
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+    const { data: agent } = await supabaseAdmin
+      .from("agents")
+      .select("full_name, market_area, voice_summary, voice_answers")
+      .eq("id", data.agentId)
+      .maybeSingle();
+    const agentName = agent?.full_name ?? undefined;
+    const agentCity = agent?.market_area ?? undefined;
+    const voiceDna = withContentBrandingStrategyOptional(agent?.voice_summary ?? undefined, agent?.voice_answers);
+    const learnedFeedback = await fetchLearnedFeedback(data.agentId);
+    const profession = getAgentProfession(agent?.voice_answers);
+    const isRE = isRealEstateProfession(profession);
+    const prof = profession?.trim() || "real estate agent";
+
+    const content: (
+      | { type: "text"; text: string }
+      | { type: "image"; source: { type: "base64"; media_type: "image/jpeg"; data: string } }
+    )[] = [];
+    cappedClips.forEach((clip, i) => {
+      content.push({ type: "text", text: `--- CLIP ${i + 1} of ${cappedClips.length} ---` });
+      clip.frames.forEach((b64) =>
+        content.push({ type: "image", source: { type: "base64", media_type: "image/jpeg", data: b64 } }),
+      );
+    });
+
+    const prompt =
+      (isRE
+        ? `You are writing the on-screen text for a social media Reel for a real estate agent named ${agentName ?? "the agent"} in ${agentCity ?? "their city"}.\n\n`
+        : `You are writing the on-screen text for a social media Reel for ${agentName ?? "the agent"}, a ${prof}, in ${agentCity ?? "their city"}.\n\n`) +
+      `VOICE DNA:\n${voiceDna ?? (isRE ? "Warm, authentic, conversational. Sounds like a real person, not a real estate agent." : `Warm, authentic, conversational. Sounds like a real person, not a stiff ${prof}.`)}\n\n` +
+      `This Reel is made of ${cappedClips.length} clips, marked off above by "--- CLIP N of ${cappedClips.length} ---" — each clip's own frames (in order) follow its marker. The clips play in this exact order, one after another, as ONE Reel.\n\n` +
+      `Write exactly ${cappedClips.length} short on-screen text lines, one per clip, that together read as ONE connected idea or story across the whole Reel — not ${cappedClips.length} unrelated one-liners. Think of it like a sentence or a joke split across the clips: each line should make sense on its own but land harder because of the line before it, building toward (or paying off) something by the last clip.\n\n` +
+      "Each line:\n1. Under 8 words\n2. NO hyphens, NO corporate language, NO AI-tell phrases\n3. Standard capitalization — never all lowercase\n4. Matches what's actually visible in that clip's own frames\n\n" +
+      `Use these frameworks as inspiration for the overall tone, whichever fits what's actually happening across the clips:\n\n${TEXT_ON_SCREEN_FRAMEWORKS}\n\n` +
+      (learnedFeedback ?? "") +
+      `\n\nOutput format — exactly ${cappedClips.length} numbered lines, nothing else:\n1. [line for clip 1]\n2. [line for clip 2]` +
+      (cappedClips.length > 2 ? `\n...\n${cappedClips.length}. [line for clip ${cappedClips.length}]` : "");
+    content.push({ type: "text", text: prompt });
+
+    const res = await fetch("https://api.anthropic.com/v1/messages", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-api-key": anthropicKey, "anthropic-version": "2023-06-01" },
+      body: JSON.stringify({
+        model: "claude-sonnet-5-5",
+        max_tokens: 400,
+        messages: [{ role: "user", content }],
+      }),
+    });
+    const claudeData = (await res.json()) as { content?: { text?: string }[]; error?: { message?: string } };
+    if (!res.ok) throw new Error(claudeData.error?.message ?? "Claude API error");
+    const raw = (claudeData.content ?? [])
+      .map((b) => b.text ?? "")
+      .join("")
+      .trim();
+    if (!raw) throw new Error("Claude didn't return anything for this Reel — try again.");
+    const overlays = raw.split("\n").map(cleanOverlayLine).filter(Boolean);
+    if (!overlays.length) throw new Error("Claude didn't return usable lines for this Reel — try again.");
+    // Pad or trim to exactly one line per clip, so the caller can zip this
+    // 1:1 against the clips it sent without extra bounds-checking — a short
+    // reply repeats its last real line rather than leaving a clip with
+    // nothing; a long one is just truncated.
+    const result: string[] = [];
+    for (let i = 0; i < cappedClips.length; i++) {
+      result.push(overlays[i] ?? overlays[overlays.length - 1] ?? "");
+    }
+    return { overlays: result };
+  });
+
 // Writes a caption the CLIENT already got from captionVideoFrames above
 // onto an existing post — the "Rescan this photo" button's video
 // counterpart. That button (regeneratePhotoScanCaption, PostCard) used to
@@ -8135,6 +8293,16 @@ export const addPhotoPostsToBatch = createServerFn({ method: "POST" })
         // metadata.media_type/media_url for every other video post.
         mediaType?: "photo" | "video" | undefined;
         mediaUrl?: string | undefined;
+        // Added 2026-12-07 for the new photo-fills-in-for-a-missing-video
+        // Reel fallback (autoBuildMonthlyPhotoReelFallback in marketing.tsx)
+        // — per Mike: "We should get 4 reels per month. If they're videos,
+        // should be the ones that we first bring in there. If there's no
+        // videos, then we'll be able to take a picture by default." The ONLY
+        // thing this flag changes is the `source` tag stamped below (so it
+        // counts toward the Reel quota and shows the Reel label instead of
+        // Post), never ignored for a video item — a real video clip is
+        // always "library_video_scan" regardless of this flag.
+        asReel?: boolean | undefined;
       }[];
     }) => data,
   )
@@ -8174,7 +8342,12 @@ export const addPhotoPostsToBatch = createServerFn({ method: "POST" })
             : {
                 batch_id: data.batchId ?? null,
                 month: data.month,
-                source: "library_photo_scan",
+                // See the asReel comment above — a photo standing in for a
+                // missing video Reel slot gets its own distinct source tag
+                // so it's counted/labeled as a Reel (isReelLike, BATCH_
+                // SOURCES/BATCH_CONTENT_SOURCES) instead of an ordinary
+                // photo post, everything else about the row is identical.
+                source: item.asReel ? "library_photo_reel_scan" : "library_photo_scan",
                 media_id: item.sourceId,
                 media_url: item.thumbnailUrl,
                 media_type: "image",
@@ -8455,6 +8628,47 @@ export const saveCarouselPost = createServerFn({ method: "POST" })
       .single();
     if (error) throw error;
     return { ok: true, id: row.id };
+  });
+
+// ADDED 2026-12-07 per Mike: "you can't edit [a carousel]... you need to be
+// able to switch out the photos and edit the text through each photo of the
+// carousel... like Canva." Until now a carousel's slides were genuinely
+// read-only once saved (see the PostCard comment in marketing.tsx this
+// replaces) — the only way to change one was deleting the whole carousel and
+// building a new one. This replaces exactly ONE slide's {text, imageUrl,
+// mediaId} in place — the actual swap (picking a different library photo,
+// re-compositing the new text onto it) happens client-side first, the same
+// way every other slide image is built (compositeTextOnPhoto has no server
+// equivalent — this Cloudflare-hosted runtime has no image compositor of its
+// own, same reason CarouselCreatorPanel/autoBuildMonthlyCarousels both do
+// their compositing in the browser) — this just persists the result.
+export const updateCarouselSlide = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((data: { agentId: string; postId: string; slideIndex: number; slide: CarouselSlide }) => data)
+  .handler(async ({ data, context }): Promise<{ ok: true }> => {
+    const email = (context.claims as { email?: string } | undefined)?.email;
+    await requireAgentAccess(context.userId, email, data.agentId);
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+    const { data: row, error } = await supabaseAdmin
+      .from("generated_posts")
+      .select("id, agent_id, content_type, metadata")
+      .eq("id", data.postId)
+      .eq("agent_id", data.agentId)
+      .single();
+    if (error) throw error;
+    if (!row || row.content_type !== "carousel") throw new Error("That post isn't a carousel.");
+    const meta = (row.metadata ?? {}) as { carousel_slides?: CarouselSlide[] };
+    const slides = [...(meta.carousel_slides ?? [])];
+    if (data.slideIndex < 0 || data.slideIndex >= slides.length) {
+      throw new Error("That slide doesn't exist on this carousel anymore — try reopening it.");
+    }
+    slides[data.slideIndex] = data.slide;
+    const { error: updateErr } = await supabaseAdmin
+      .from("generated_posts")
+      .update({ metadata: { ...meta, carousel_slides: slides } })
+      .eq("id", data.postId);
+    if (updateErr) throw updateErr;
+    return { ok: true };
   });
 
 // "Scan My Media Library" auto-builds this month's carousel quota too —
@@ -9103,17 +9317,19 @@ type ReelClipInput =
 
 function shotstackBase(): string {
   const env = (process.env["SHOTSTACK_ENV"] ?? "stage").trim() || "stage";
-  // FIXED 2026-12-06 — found by actually logging into Mike's Shotstack
-  // dashboard with him: their real Edit API path is
+  // Shotstack's real Edit API path is
   // https://api.shotstack.io/edit/{stage|v1}/render, with an "/edit/"
-  // segment this app's URL was missing ever since Shotstack was first wired
-  // in. Confirmed against Shotstack's own current docs (shotstack.io/docs/
-  // api/ and their render-your-first-video tutorial, which explicitly warns
-  // that older examples "may also call an endpoint that omits the /edit
-  // service path" — exactly what this was doing). This is the real reason
-  // Mike's render/preview calls kept coming back "403" even after he added
-  // his production API key and set SHOTSTACK_ENV=v1 correctly: the key and
-  // environment were both right, the URL they were being sent to was wrong.
+  // segment this app's URL used to be missing (added 2026-12-06). CORRECTED
+  // 2026-12-07: that was NOT actually the cause of Mike's repeated 403s —
+  // confirmed by calling both the with-/edit/ and without-/edit/ forms of
+  // this URL directly (no API key) and getting the exact same 401 response
+  // either way, meaning Shotstack's routing doesn't care about this segment
+  // at all. Keeping it anyway since it matches Shotstack's own documented
+  // URL, but every real 403 Mike hit, before and after this segment was
+  // added, was always the key/environment-mismatch error described in
+  // shotstackErrorMessage below — this just never surfaced clearly because
+  // this app wasn't reading the field Shotstack actually puts that detail
+  // in (see shotstackErrorMessage).
   return `https://api.shotstack.io/edit/${env}`;
 }
 
@@ -9125,6 +9341,43 @@ function shotstackKey(): string {
     );
   }
   return key;
+}
+
+// ADDED 2026-12-07 — found by calling Shotstack's real API directly with a
+// deliberately bad key: a 403 from Shotstack comes back shaped as
+// `{"errors":[{"status":"403","title":"Forbidden","detail":"Invalid or
+// disabled API key for the Sandbox API. Check that your key is active, and
+// that you are using your Sandbox key rather than your Production key..."}]}`
+// — note it's `errors` (plural, an array), never the `response.message` or
+// top-level `message` shape the two render/preview functions below were
+// already checking for. That's why every prior 403 ever showed Mike was our
+// own generic "Shotstack render/preview request failed (status 403)"
+// fallback — the one field that actually names the real problem was never
+// being read. This reads it, so the NEXT 403 (if SHOTSTACK_API_KEY and
+// SHOTSTACK_ENV are still mismatched — e.g. a production-tier key with
+// SHOTSTACK_ENV unset/"stage", or vice versa — or the key is disabled on
+// Shotstack's own dashboard) tells Mike exactly which of those it is,
+// instead of just a status number.
+function shotstackErrorMessage(
+  // Widened 2026-12-07 — the render-status caller (checkVideoTextRenderStatus
+  // below) has its own `response` shape (status/url/error, no `message`),
+  // which under this project's exactOptionalPropertyTypes setting TypeScript
+  // won't let narrow down to the original `{ message?: string }`-only shape.
+  // `Record<string, unknown>` accepts either caller's real shape as-is; the
+  // `message` read just below is an explicit, safe `unknown` narrowing
+  // instead of relying on the parameter type to already know it's a string.
+  json: { response?: Record<string, unknown>; message?: string; errors?: { detail?: string; title?: string }[] },
+  status: number,
+  action: "render" | "preview request",
+): string {
+  const responseMessage = json.response?.["message"];
+  return (
+    json.errors?.[0]?.detail ??
+    json.errors?.[0]?.title ??
+    (typeof responseMessage === "string" ? responseMessage : undefined) ??
+    json.message ??
+    `Shotstack ${action} failed (status ${status}).`
+  );
 }
 
 // Shotstack wants an explicit output frame size in whole, even pixels
@@ -9488,16 +9741,18 @@ export const submitReelRender = createServerFn({ method: "POST" })
       body: JSON.stringify(body),
     });
     const bodyText = await res.text();
-    let json: { response?: { id?: string; message?: string }; message?: string };
+    let json: {
+      response?: { id?: string; message?: string };
+      message?: string;
+      errors?: { detail?: string; title?: string }[];
+    };
     try {
       json = JSON.parse(bodyText);
     } catch {
       throw new Error(`Shotstack returned an unexpected response (status ${res.status}): ${bodyText.slice(0, 200)}`);
     }
     if (!res.ok || !json.response?.id) {
-      throw new Error(
-        json.response?.message ?? json.message ?? `Shotstack render request failed (status ${res.status}).`,
-      );
+      throw new Error(shotstackErrorMessage(json, res.status, "render"));
     }
     return { renderId: json.response.id };
   });
@@ -9556,16 +9811,18 @@ export const generateMusicPreview = createServerFn({ method: "POST" })
       body: JSON.stringify(body),
     });
     const bodyText = await res.text();
-    let json: { response?: { id?: string; message?: string }; message?: string };
+    let json: {
+      response?: { id?: string; message?: string };
+      message?: string;
+      errors?: { detail?: string; title?: string }[];
+    };
     try {
       json = JSON.parse(bodyText);
     } catch {
       throw new Error(`Shotstack returned an unexpected response (status ${res.status}): ${bodyText.slice(0, 200)}`);
     }
     if (!res.ok || !json.response?.id) {
-      throw new Error(
-        json.response?.message ?? json.message ?? `Shotstack preview request failed (status ${res.status}).`,
-      );
+      throw new Error(shotstackErrorMessage(json, res.status, "preview request"));
     }
     return { renderId: json.response.id };
   });
@@ -9583,7 +9840,11 @@ export const checkVideoTextRenderStatus = createServerFn({ method: "POST" })
     const base = shotstackBase();
     const res = await fetch(`${base}/render/${data.renderId}`, { headers: { "x-api-key": key } });
     const bodyText = await res.text();
-    let json: { response?: { status?: string; url?: string; error?: string } };
+    let json: {
+      response?: { status?: string; url?: string; error?: string };
+      errors?: { detail?: string; title?: string }[];
+      message?: string;
+    };
     try {
       json = JSON.parse(bodyText);
     } catch {
@@ -9591,7 +9852,8 @@ export const checkVideoTextRenderStatus = createServerFn({ method: "POST" })
         `Shotstack returned an unexpected response (status ${res.status}) while checking render progress.`,
       );
     }
-    if (!res.ok) throw new Error(`Couldn't check render progress (status ${res.status}).`);
+    if (!res.ok)
+      throw new Error(`Couldn't check render progress: ${shotstackErrorMessage(json, res.status, "render")}`);
     return {
       status: json.response?.status ?? "unknown",
       url: json.response?.url ?? null,

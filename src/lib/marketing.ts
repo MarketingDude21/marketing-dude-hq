@@ -280,29 +280,60 @@ export async function requireAgentAccess(
   throw new Error("Not authorized for this agent's content");
 }
 
-// Added 2026-11-25 for the challenge onboarding redesign — per Mike,
-// replaces the old single "brand done or not" check (voice_summary +
-// headshot + logo) with the real 3-step chain the live challenge teaches:
-// My Brand, then Upload Photos (at least 8, photos only — video stays a
-// separate upsell, not part of this count), then Build Your Database (any
-// file ever uploaded there). Completing step3 is what unlocks Create My
-// Monthly Content and Individual Content together. `legacy` agents (anyone
-// who existed before this shipped — see the onboarding_legacy migration)
-// are reported as having cleared every step regardless of their real data,
-// per Mike: "any of the rules... will not be applied to any existing
-// users... even if they're missing some of the pieces." Each step's own
-// signal is still computed even if an earlier one is incomplete, rather
-// than short-circuited, so the Start Here page can show real per-step
-// status instead of just "stuck."
+// Added 2026-11-25 for the challenge onboarding redesign, RE-ORDERED
+// 2026-12-10 per Mike's follow-up correction: "step 1 is my brand. Step 2
+// is upload photos. Once one photo is uploaded, or whatever rule we set
+// before, then create your first month's content unlocks... And then once
+// they create the first month's content, then your database unlocks."
+// The 2026-12-06 round only swapped the Start Here LABELS (Create Content
+// shown as "Step 3", Database shown as "Step 4") while leaving the real
+// dependency unchanged underneath (content still secretly waited on
+// database). This round makes the real chain match the real labels:
+// My Brand -> Upload Photos -> Create first month's content -> Build Your
+// Database. That requires the "has content actually been created yet"
+// signal that was explicitly scoped out on 2026-12-06 in favor of the
+// simpler label-only swap — it's now built for real, see
+// agentHasGeneratedContent below. `legacy` agents (anyone who existed
+// before this feature shipped) are still reported as having cleared every
+// step regardless of their real data, unchanged from before. Each step's
+// own signal is still computed even if an earlier one is incomplete,
+// rather than short-circuited, so the Start Here page can show real
+// per-step status instead of just "stuck."
 export type OnboardingProgress = {
   legacy: boolean;
   step1Brand: boolean;
   step2Photos: boolean;
-  step3Database: boolean;
+  // Renamed from the old step3Database -- this is still exactly the same
+  // "has a file ever been uploaded to Build Your Database" signal
+  // (agentHasSoiUpload), just no longer labeled "step3" since Database is
+  // Step 4 now, both in label AND in real unlock order.
+  databaseBuilt: boolean;
+  // New 2026-12-10 -- "has this agent ever had monthly content generated"
+  // (see agentHasGeneratedContent). This is the real Step 3 completion
+  // signal and also what now gates Step 4 (Build Your Database).
+  contentCreated: boolean;
   photoCount: number;
 };
 
 export const MIN_ONBOARDING_PHOTOS = 8;
+
+// New 2026-12-10, see OnboardingProgress.contentCreated above. Reuses the
+// same generated_posts table every post-review/edit/schedule function in
+// this file already reads from -- a single row for this agent, of any
+// content_type, any month, any status, is enough to count as "content has
+// been created," matching Mike's own framing of this as the output of a
+// dude generating the agent's first month's content (not a stricter
+// "approved/scheduled" bar, which would strand an agent whose first batch
+// is sitting in review).
+async function agentHasGeneratedContent(agentId: string): Promise<boolean> {
+  const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+  const { count, error } = await supabaseAdmin
+    .from("generated_posts")
+    .select("id", { count: "exact", head: true })
+    .eq("agent_id", agentId);
+  if (error) throw error;
+  return (count ?? 0) > 0;
+}
 
 export const getOnboardingProgress = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
@@ -320,7 +351,14 @@ export const getOnboardingProgress = createServerFn({ method: "POST" })
     if (error) throw error;
 
     if (row?.onboarding_legacy) {
-      return { legacy: true, step1Brand: true, step2Photos: true, step3Database: true, photoCount: 0 };
+      return {
+        legacy: true,
+        step1Brand: true,
+        step2Photos: true,
+        databaseBuilt: true,
+        contentCreated: true,
+        photoCount: 0,
+      };
     }
 
     const step1Brand = Boolean(row?.voice_summary) && Boolean(row?.headshot_url) && Boolean(row?.logo_url);
@@ -333,10 +371,19 @@ export const getOnboardingProgress = createServerFn({ method: "POST" })
     if (photoErr) throw photoErr;
     const step2Photos = (photoCount ?? 0) >= MIN_ONBOARDING_PHOTOS;
 
-    const { agentHasSoiUpload } = await import("@/lib/soi-builder");
-    const step3Database = await agentHasSoiUpload(email);
+    const contentCreated = await agentHasGeneratedContent(data.agentId);
 
-    return { legacy: false, step1Brand, step2Photos, step3Database, photoCount: photoCount ?? 0 };
+    const { agentHasSoiUpload } = await import("@/lib/soi-builder");
+    const databaseBuilt = await agentHasSoiUpload(email);
+
+    return {
+      legacy: false,
+      step1Brand,
+      step2Photos,
+      databaseBuilt,
+      contentCreated,
+      photoCount: photoCount ?? 0,
+    };
   });
 
 // Guards for the shared content calendar below — it isn't scoped to any one

@@ -1226,11 +1226,17 @@ export function OnboardingGate({
       </Card>
     );
 
-  if (!progress.step3Database) {
+  {
+    /* Re-gated 2026-12-10 per Mike: Create My Monthly Content + Individual
+  Content now unlock once photos are done, not once the database is built
+  -- Build Your Database moved to Step 4, unlocking only AFTER this section
+  (see database.tsx's own new gate, and getOnboardingProgress's
+  contentCreated signal). */
+  }
+  if (!progress.step2Photos) {
     const missing = [
       !progress.step1Brand && "My Brand",
       !progress.step2Photos && `uploading at least ${MIN_ONBOARDING_PHOTOS} photos`,
-      !progress.step3Database && "building your database",
     ].filter((x): x is string => Boolean(x));
     return (
       <Card className="mt-5">
@@ -1261,8 +1267,9 @@ export function AgentScopedPage({
   tagline: string;
   // Added 2026-11-25 — Start Here is the one AgentScopedPage caller whose
   // entire job is showing onboarding progress, so it can never correctly sit
-  // behind OnboardingGate itself: that gate requires step3Database, which
-  // means a brand-new agent opening Start Here saw it lock its OWN content
+  // behind OnboardingGate itself: that gate requires step2Photos now (was
+  // step3Database before 2026-12-10's real-order fix), which still means a
+  // brand-new agent opening Start Here saw it lock its OWN content
   // behind a "Go to Start Here" link back to the page they were already on
   // (caught live on Pamala Spivey's account — Mike's "it's not going to the
   // next page, it's stuck" report). Every other caller (media.tsx, posts.tsx,

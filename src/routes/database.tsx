@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, Link } from "@tanstack/react-router";
 import { Pencil, Check, X } from "lucide-react";
-import { AppShell } from "@/components/AppShell";
+import { AppShell, useOnboardingProgress } from "@/components/AppShell";
 import {
   getSoiAccess,
   provisionSoiClient,
@@ -867,6 +867,15 @@ function consolidateMultiColumn(
 }
 
 function DatabasePage() {
+  // Added 2026-12-10 per Mike's real-order correction — Build Your Database
+  // is Step 4 now, for real, not just by label: it stays locked for an
+  // individual agent (access.role === "client" below) until Step 3 (Create
+  // your first month's content) is actually done, using the same
+  // contentCreated signal start-here.tsx shows. A team member (dude/admin)
+  // is never "an agent" to useOnboardingProgress, so they always get the
+  // unlocked default and bypass this entirely, same as every other gate in
+  // this app.
+  const progress = useOnboardingProgress();
   const [access, setAccess] = useState<SoiAccess | null>(null);
   const [accessError, setAccessError] = useState<string | null>(null);
   const [clients, setClients] = useState<ClientOption[]>([]);
@@ -1005,6 +1014,27 @@ function DatabasePage() {
             We couldn't set up your Build My Database account automatically. Refresh and try again, or ask your team to
             check your access.
           </p>
+        </Card>
+      </AppShell>
+    );
+  }
+
+  if (access.role === "client" && !progress.contentCreated) {
+    return (
+      <AppShell>
+        <PageHeader />
+        <Card className="mt-5">
+          <h2 className="font-display text-lg font-semibold">Finish onboarding first</h2>
+          <p className="mt-2 text-sm text-muted-foreground">
+            Build Your Database unlocks once your first month's content has been created — see Start Here for exactly
+            where you stand.
+          </p>
+          <Link
+            to="/start-here"
+            className="mt-4 inline-block rounded-2xl bg-primary px-5 py-2.5 text-sm font-semibold text-primary-foreground shadow-lg shadow-primary/30 transition-transform hover:-translate-y-0.5"
+          >
+            Go to Start Here
+          </Link>
         </Card>
       </AppShell>
     );

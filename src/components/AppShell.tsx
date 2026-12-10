@@ -48,30 +48,35 @@ import logoWhite from "@/assets/logo-white.png";
 // now gates on whichever step actually unlocks it, not one shared "is brand
 // done" flag. See OnboardingProgress in marketing.ts for what each step
 // means and the 2026-11-06-style grandfather clause for existing agents.
+// Re-gated 2026-12-10 per Mike's real-order correction (see marketing.ts's
+// getOnboardingProgress comment) -- Create My Monthly Content + Individual
+// Content now unlock off step2Photos (Step 3 no longer secretly waits on
+// the database). Build Your Database has no top-nav entry at all (reached
+// only via Start Here / its direct URL), so its own new gate lives in
+// database.tsx instead of here.
 const NAV = [
   {
     to: "/marketing",
     label: "Create My Monthly Content",
     exact: false,
     Icon: Calendar,
-    requiresStep: "step3Database" as const,
+    requiresStep: "step2Photos" as const,
   },
   {
     to: "/posts",
     label: "Individual Content",
     exact: false,
     Icon: MessagesSquare,
-    requiresStep: "step3Database" as const,
+    requiresStep: "step2Photos" as const,
   },
   { to: "/media", label: "Upload Photos/Videos", exact: false, Icon: Image, requiresStep: "step1Brand" as const },
   { to: "/start-here", label: "Start Here", exact: false, Icon: ListChecks, requiresStep: null },
   { to: "/account", label: "Account", exact: false, Icon: UserCircle, requiresStep: null },
 ] as const;
 
-const LOCK_TITLE: Record<"step1Brand" | "step2Photos" | "step3Database", string> = {
+const LOCK_TITLE: Record<"step1Brand" | "step2Photos", string> = {
   step1Brand: "Finish your Voice DNA profile, headshot, and logo in My Brand first",
   step2Photos: `Upload at least ${8} photos in Upload Photos/Videos first`,
-  step3Database: "Finish My Brand, upload your photos, and build your database first — see Start Here",
 };
 
 // A progress object that reports every step clear — the safe default for
@@ -83,7 +88,8 @@ const UNLOCKED_PROGRESS: OnboardingProgress = {
   legacy: true,
   step1Brand: true,
   step2Photos: true,
-  step3Database: true,
+  databaseBuilt: true,
+  contentCreated: true,
   photoCount: 0,
 };
 

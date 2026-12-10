@@ -147,8 +147,8 @@ function StepsChecklist({ agentId }: { agentId: string }) {
       <Card>
         <h2 className="font-display text-lg font-semibold">Get fully set up</h2>
         <p className="mt-1 text-sm text-muted-foreground">
-          4 steps, in order. Finish one and the next opens up — once your database is built, your first month's content
-          unlocks.
+          4 steps, in order. Finish one and the next opens up — once your photos are uploaded, your first month's
+          content unlocks; once that's created, your database unlocks.
         </p>
         <div className="mt-5 space-y-3">
           <StepRow
@@ -170,35 +170,33 @@ function StepsChecklist({ agentId }: { agentId: string }) {
             linkTo="/media"
             linkLabel="Upload"
           />
-          {/* Step 3/4 swapped 2026-12-06 per Mike: "Make Build Your Database
-          Step 4 not step 3, Create first months content is step 3." Asked
-          him directly first since the app has no separate way to tell
-          whether content has actually been created yet — it only knows a
-          client is "ready for content" once their database is built — and
-          he picked the simple relabel/reorder over building a real,
-          independent "has content been created" check: Build Your Database
-          (now Step 4, shown second of this pair) still has to finish before
-          Create your first month's content (now Step 3, shown first) counts
-          as done/unlocked, same as it always has — the lockedNote below
-          says so plainly instead of pointing at "Step 3," which would now
-          be circular. */}
+          {/* Step 3/4 labels swapped 2026-12-06, and the REAL order fixed to
+          match 2026-12-10 per Mike's follow-up: "step 1 is my brand. Step 2
+          is upload photos... then create your first month's content
+          unlocks... And then once they create the first month's content,
+          then your database unlocks." Create your first month's content
+          (Step 3) now really does unlock off photos alone — it no longer
+          secretly waits on the database. Build Your Database (Step 4) now
+          really is gated behind Step 3, using the new contentCreated signal
+          (see getOnboardingProgress in marketing.ts) instead of being
+          open-access like it was before this round. */}
           <StepRow
             stepNumber={3}
             title="Create your first month's content"
-            description="Once your database is built, your team generates your first month's content, and Create My Monthly Content + Individual Content both unlock."
-            done={progress.step3Database}
-            locked={!progress.step3Database}
-            lockedNote="Finish Build Your Database first."
-            linkTo={progress.step3Database ? "/marketing" : undefined}
+            description="Once your photos are uploaded, your team generates your first month's content, and Create My Monthly Content + Individual Content both unlock."
+            done={progress.contentCreated}
+            locked={!progress.step2Photos}
+            lockedNote="Upload your photos first."
+            linkTo={progress.step2Photos ? "/marketing" : undefined}
             linkLabel="Open"
           />
           <StepRow
             stepNumber={4}
             title="Build Your Database"
             description="Upload your contacts so your team can build out your real database for you."
-            done={progress.step3Database}
-            locked={!progress.step2Photos}
-            lockedNote="Upload your photos first."
+            done={progress.databaseBuilt}
+            locked={!progress.contentCreated}
+            lockedNote="Create your first month's content first."
             linkTo="/database"
             linkLabel="Upload"
           />

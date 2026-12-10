@@ -64,14 +64,15 @@ const MODULES = [
     desc: "Your month, written: emails, posts, video scripts and past-client touches — drafted in your voice, ready to approve.",
     meta: "This month is already drafted",
     action: "View",
-    requiresStep: "step3Database" as const,
+    // Re-gated 2026-12-10, see AppShell.tsx's NAV comment — this now
+    // unlocks off photos, matching the real Step 3 order.
+    requiresStep: "step2Photos" as const,
   },
 ] as const;
 
-const MODULE_LOCK_TITLE: Record<"step1Brand" | "step2Photos" | "step3Database", string> = {
+const MODULE_LOCK_TITLE: Record<"step1Brand" | "step2Photos", string> = {
   step1Brand: "Finish My Brand first — see Start Here",
   step2Photos: "Upload your photos first — see Start Here",
-  step3Database: "Finish My Brand, your photos, and your database first — see Start Here",
 };
 
 const DOES = [

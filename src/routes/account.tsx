@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { AppShell } from "@/components/AppShell";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/hooks/useAuth";
+import { getSuiteAssistLoginUrl } from "@/lib/suiteassist-login.functions";
 
 export const Route = createFileRoute("/account")({
   head: () => ({
@@ -65,6 +66,37 @@ function AccountPage() {
   const [passwordBusy, setPasswordBusy] = useState(false);
   const [passwordStatus, setPasswordStatus] = useState<string | null>(null);
   const [passwordError, setPasswordError] = useState<string | null>(null);
+
+  // NEW (2026-12-10) — "Your CRM" card, the reverse half of the existing
+  // Sweet Assist SSO: a one-click jump into Sweet Assist already signed in,
+  // instead of the agent having to log in there separately. See
+  // suiteassist-login.functions.ts for how the signed request works, and
+  // claude/suiteassist-reverse-sso-spec.md for what Sweet Assist's own team
+  // still needs to build before this button does anything but show the
+  // "not connected yet" message below.
+  const [suiteAssistBusy, setSuiteAssistBusy] = useState(false);
+  const [suiteAssistError, setSuiteAssistError] = useState<string | null>(null);
+
+  async function openSuiteAssist() {
+    setSuiteAssistBusy(true);
+    setSuiteAssistError(null);
+    try {
+      const res = await getSuiteAssistLoginUrl();
+      if (res.result === "ok") {
+        window.open(res.url, "_blank", "noopener,noreferrer");
+      } else if (res.result === "not_enabled") {
+        setSuiteAssistError("Sweet Assist single sign-on isn't connected yet — check back soon.");
+      } else if (res.result === "not_found") {
+        setSuiteAssistError("We couldn't find a matching Sweet Assist account for your email.");
+      } else {
+        setSuiteAssistError("Something went wrong opening Sweet Assist — try again in a moment.");
+      }
+    } catch {
+      setSuiteAssistError("Something went wrong opening Sweet Assist — try again in a moment.");
+    } finally {
+      setSuiteAssistBusy(false);
+    }
+  }
 
   useEffect(() => {
     if (!user) return;
@@ -191,6 +223,21 @@ function AccountPage() {
               <span className="font-display text-sm font-bold">$149/mo</span>
             </div>
             <p className="mt-3 text-xs text-muted-foreground">Billing management arrives with payments setup.</p>
+          </div>
+
+          <div className="rounded-3xl border border-border bg-glass p-6 backdrop-blur-2xl">
+            <h2 className="font-display text-lg font-semibold">Your CRM</h2>
+            <p className="mt-1 text-sm text-muted-foreground">
+              Jump straight into Sweet Assist, already signed in with this same account.
+            </p>
+            <button
+              onClick={openSuiteAssist}
+              disabled={suiteAssistBusy}
+              className="mt-4 rounded-full bg-primary px-5 py-2 text-sm font-semibold text-primary-foreground shadow-lg shadow-primary/30 transition-transform hover:-translate-y-0.5 disabled:opacity-60"
+            >
+              {suiteAssistBusy ? "Opening…" : "Open Sweet Assist"}
+            </button>
+            {suiteAssistError && <p className="mt-2 text-xs text-destructive">{suiteAssistError}</p>}
           </div>
 
           {/* NEW (2026-09-24) — "Password" card, per Mike: "User needs

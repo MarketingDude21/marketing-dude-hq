@@ -66,6 +66,7 @@ import {
   sendContentToAgent,
   listAgentChatMessages,
   sendAgentChatMessage,
+  generateTemplateEmail,
   clearAgentChatThread,
   saveChatMessageAsPost,
   logPhotoScanToChat,
@@ -224,6 +225,14 @@ const BATCH_SOURCES = new Set([
   // Content-Calendar placement as every other scanned batch item, same
   // reasoning as library_carousel_scan just above.
   "library_photo_reel_scan",
+  // Added 2026-12-10 — see BATCH_CONTENT_SOURCES's matching comment in
+  // marketing.ts: the auto-generated monthly emails (The Local Letter,
+  // Holiday Greetings, Market Update) need the same Content-Calendar
+  // placement as every other batch source above, or they'd fall through to
+  // "Create Individual Posts" instead.
+  "auto_local_letter",
+  "auto_holiday_greeting",
+  "auto_market_update",
 ]);
 
 const CATEGORY_META: Record<ContentCategory, { label: string; icon: string; accent: string }> = {
@@ -2439,6 +2448,18 @@ function ChatHub({
   // today, but keeping them distinct avoids one spinner label lying about
   // which thing is actually running if that ever changes.
   const [scanningVideos, setScanningVideos] = useState(false);
+  // Quick-pick template emails (2026-12-10), Email tab only — see
+  // generateTemplateEmail in marketing.ts. `generatingTemplate` tracks which
+  // of the three one-click templates is in flight (so only that one button
+  // shows a spinner label); News Reaction needs an actual topic from the
+  // person first, so clicking it just "arms" the normal chat input instead
+  // of firing immediately — the next Send routes through
+  // generateTemplateEmail with that typed topic rather than the free-form
+  // sendAgentChatMessage path, then disarms itself.
+  const [generatingTemplate, setGeneratingTemplate] = useState<
+    "local_letter" | "holiday_greeting" | "market_update" | null
+  >(null);
+  const [newsReactionArmed, setNewsReactionArmed] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // Two-step inline confirm for "Clear thread" rather than a browser
   // confirm() popup, matching this app's own style elsewhere — not gated
@@ -2472,6 +2493,7 @@ function ChatHub({
     // starts blank too.
     setDraft("");
     setError(null);
+    setNewsReactionArmed(false);
     loadMessages();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [agentId, mode]);
@@ -2501,12 +2523,35 @@ function ChatHub({
     setError(null);
     setDraft("");
     try {
-      await sendAgentChatMessage({ data: { agentId, mode, message: text } });
+      if (newsReactionArmed) {
+        // Armed by the "News Reaction" quick-pick button below — this Send
+        // carries the typed headline/topic into the structured master
+        // prompt instead of the generic free-form email chat.
+        await generateTemplateEmail({ data: { agentId, template: "news_reaction", topic: text } });
+        setNewsReactionArmed(false);
+      } else {
+        await sendAgentChatMessage({ data: { agentId, mode, message: text } });
+      }
       loadMessages();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
       setSending(false);
+    }
+  }
+
+  // The three quick-pick templates that need nothing beyond a click — no
+  // extra input to collect first, unlike News Reaction above.
+  async function runTemplate(template: "local_letter" | "holiday_greeting" | "market_update") {
+    setGeneratingTemplate(template);
+    setError(null);
+    try {
+      await generateTemplateEmail({ data: { agentId, template } });
+      loadMessages();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setGeneratingTemplate(null);
     }
   }
 
@@ -2728,15 +2773,60 @@ function ChatHub({
                   </Button>
                 </div>
               )}
+              {/* Quick-pick template emails (2026-12-10) per Mike: "also for
+                  the indivudal content section also make the email category
+                  have a selection of one of these options, or type in their
+                  own concept." Four master-prompt templates — three fire
+                  immediately on click, News Reaction arms the input below
+                  for a typed headline/topic instead (see send() above). The
+                  plain free-form box underneath is untouched — "type their
+                  own concept" still just works exactly as it did before. */}
+              {mode === "email" && (
+                <div className="flex flex-wrap items-center gap-2 rounded-xl border border-dashed border-border bg-background/40 px-3 py-2">
+                  <p className="w-full text-xs text-muted-foreground">
+                    Or have your Marketing Dude write one of these straight away:
+                  </p>
+                  <Button
+                    variant="secondary"
+                    onClick={() => runTemplate("local_letter")}
+                    disabled={generatingTemplate !== null}
+                  >
+                    {generatingTemplate === "local_letter" ? "Writing…" : "The Local Letter"}
+                  </Button>
+                  <Button
+                    variant="secondary"
+                    onClick={() => runTemplate("holiday_greeting")}
+                    disabled={generatingTemplate !== null}
+                  >
+                    {generatingTemplate === "holiday_greeting" ? "Writing…" : "Holiday Greeting"}
+                  </Button>
+                  <Button
+                    variant="secondary"
+                    onClick={() => runTemplate("market_update")}
+                    disabled={generatingTemplate !== null}
+                  >
+                    {generatingTemplate === "market_update" ? "Writing…" : "Market Update"}
+                  </Button>
+                  <Button
+                    variant={newsReactionArmed ? "primary" : "secondary"}
+                    onClick={() => setNewsReactionArmed((v) => !v)}
+                    disabled={generatingTemplate !== null}
+                  >
+                    {newsReactionArmed ? "News Reaction — type the headline below" : "News Reaction"}
+                  </Button>
+                </div>
+              )}
               <div className="flex items-center justify-between">
                 <span className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-                  {mode === "email"
-                    ? "What's the email about"
-                    : mode === "video_script"
-                      ? "What's the video about"
-                      : mode === "reels"
-                        ? "I need reel ideas for…"
-                        : "What's on your mind"}
+                  {newsReactionArmed
+                    ? "What's the news headline or topic"
+                    : mode === "email"
+                      ? "What's the email about"
+                      : mode === "video_script"
+                        ? "What's the video about"
+                        : mode === "reels"
+                          ? "I need reel ideas for…"
+                          : "What's on your mind"}
                 </span>
                 <MicButton value={draft} onChange={setDraft} />
               </div>
@@ -2744,11 +2834,15 @@ function ChatHub({
                 value={draft}
                 onChange={setDraft}
                 minHeightPx={60}
-                placeholder="Talk to your Marketing Dude…"
+                placeholder={
+                  newsReactionArmed
+                    ? "Paste or describe the headline — e.g. the Fed just cut interest rates…"
+                    : "Talk to your Marketing Dude…"
+                }
                 className="min-h-[60px] w-full rounded-xl border border-border bg-glass px-3 py-2 text-sm outline-none"
               />
               <Button onClick={send} disabled={sending || !draft.trim()}>
-                {sending ? "Writing…" : "Send"}
+                {sending ? "Writing…" : newsReactionArmed ? "Write News Reaction" : "Send"}
               </Button>
             </div>
           )}

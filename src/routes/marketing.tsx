@@ -9962,9 +9962,21 @@ function ContentCalendarTab({
       if (calendarSettled.status === "fulfilled") {
         parts.push(
           calendarSettled.value.created > 0
-            ? `Generated ${calendarSettled.value.created} piece${calendarSettled.value.created === 1 ? "" : "s"} from this month's manually-added calendar items (emails, video scripts, etc).`
-            : "No manually-added calendar items (emails, video scripts, etc) to generate this month — add some on the calendar tab if this month should have any.",
+            ? `Generated ${calendarSettled.value.created} piece${calendarSettled.value.created === 1 ? "" : "s"} from this month's manually-added calendar items and auto emails (The Local Letter, Holiday Greeting, Market Update).`
+            : "Nothing new to generate from this month's manually-added calendar items or auto emails (The Local Letter, Holiday Greeting, Market Update) — add calendar items on the calendar tab if this month should have any, or see below if something actually failed.",
         );
+        // FIXED 2026-12-11 — see the failures[] comment in
+        // generateMonthlyBatch (marketing.ts): a per-item failure (a bad
+        // Claude response, an empty email body) used to just vanish into
+        // "created: 0" with no way to tell "nothing to generate" apart from
+        // "something broke." Now shown directly, every time there's at
+        // least one, regardless of whether other items in the same run
+        // succeeded.
+        if (calendarSettled.value.failures.length > 0) {
+          parts.push(
+            `${calendarSettled.value.failures.length} item${calendarSettled.value.failures.length === 1 ? "" : "s"} failed to generate: ${calendarSettled.value.failures.join(" | ")}`,
+          );
+        }
       } else {
         parts.push(
           `Generating this month's calendar items failed: ${calendarSettled.reason instanceof Error ? calendarSettled.reason.message : String(calendarSettled.reason)}`,
@@ -11036,9 +11048,16 @@ function MonthWorkspace({
         newestBatchId = calendarSettled.value.batchId ?? newestBatchId;
         parts.push(
           calendarSettled.value.created > 0
-            ? `Generated ${calendarSettled.value.created} piece${calendarSettled.value.created === 1 ? "" : "s"} from this month's manually-added calendar items (emails, video scripts, etc).`
-            : "No new manually-added calendar items (emails, video scripts, etc) to generate this month — add some on the calendar tab, or everything already there has already been generated.",
+            ? `Generated ${calendarSettled.value.created} piece${calendarSettled.value.created === 1 ? "" : "s"} from this month's manually-added calendar items and auto emails (The Local Letter, Holiday Greeting, Market Update).`
+            : "Nothing new to generate from this month's manually-added calendar items or auto emails (The Local Letter, Holiday Greeting, Market Update) — add some on the calendar tab, everything already there has already been generated, or see below if something actually failed.",
         );
+        // Same fix as generateFromList above — see the failures[] comment in
+        // generateMonthlyBatch (marketing.ts).
+        if (calendarSettled.value.failures.length > 0) {
+          parts.push(
+            `${calendarSettled.value.failures.length} item${calendarSettled.value.failures.length === 1 ? "" : "s"} failed to generate: ${calendarSettled.value.failures.join(" | ")}`,
+          );
+        }
       } else {
         parts.push(
           `Generating this month's calendar items failed: ${calendarSettled.reason instanceof Error ? calendarSettled.reason.message : String(calendarSettled.reason)}`,

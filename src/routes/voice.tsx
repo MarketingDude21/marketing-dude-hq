@@ -380,17 +380,18 @@ async function renderYouTubeBannerDeterministic(opts: {
 
   // Headshot — a real circular crop of the agent's actual photo, never an
   // AI redraw, so it's always their real face and never larger than this
-  // fixed diameter can make it. 180px against a 423px-tall safe box leaves
-  // ~120px of clear margin above and below — comfortably inside, not "close
-  // to the edge." REVERTED (2026-12-11) — per Mike: the earlier pass today
-  // also re-centered this whole group within the safe box, which wasn't
-  // what he asked for — "the actual image of the person is always in the
-  // middle... why are we working backwards." The layout/positioning here
-  // was never the complaint; the white box behind an untransparent logo
-  // was. Back to the original fixed-left position, unchanged from before
-  // today — only the logo's own background-stripping (above) is new.
-  const headshotDiameter = 180;
-  const headshotMarginLeft = 36;
+  // fixed diameter can make it. REVERTED (2026-12-11, earlier today) — per
+  // Mike: a prior pass today also re-centered this whole group within the
+  // safe box, which wasn't what he asked for. Back to the original
+  // fixed-left position. SHRUNK (2026-12-11, later same day) — per Mike,
+  // against a real screenshot of Puja's actual banner: "make the image of
+  // Pooja smaller... make everything just a little bit smaller... it just
+  // needs to fit in that box." 180px was cutting it closer than it should
+  // against real rendered text metrics (not just the rough line-height
+  // estimate this was sized against) — sized down together with the text
+  // block below so the whole cluster sits with real margin on every side.
+  const headshotDiameter = 132;
+  const headshotMarginLeft = 32;
   let textLeftX = YT_SAFE_X + headshotMarginLeft;
   if (headshot) {
     const cx = YT_SAFE_X + headshotMarginLeft + headshotDiameter / 2;
@@ -403,23 +404,28 @@ async function renderYouTubeBannerDeterministic(opts: {
   // left-aligned starting right after the headshot (or right after the safe
   // box's own left edge for cutout-spotlight, where the person already
   // occupies the right side of the frame and the text lives on the left).
+  // Font sizes SHRUNK (2026-12-11) alongside the headshot above, same reason
+  // — per Mike, against a real banner screenshot: "make the white text
+  // smaller... shrink everything just a tad... lower the text under Puja
+  // Yagnik" (more breathing room under the name, not crammed right against
+  // it — the gapBefore on the next line).
   const lines: { text: string; size: number; weight: string; color: string; gapBefore: number }[] = [];
-  lines.push({ text: opts.name.trim() || "Your Name", size: 68, weight: "800", color: "#ffffff", gapBefore: 0 });
+  lines.push({ text: opts.name.trim() || "Your Name", size: 52, weight: "800", color: "#ffffff", gapBefore: 0 });
   if (opts.tagline.trim())
-    lines.push({ text: opts.tagline.trim(), size: 28, weight: "500", color: "#e8e8e8", gapBefore: 14 });
+    lines.push({ text: opts.tagline.trim(), size: 22, weight: "500", color: "#e8e8e8", gapBefore: 18 });
   if (opts.phone.trim())
-    lines.push({ text: `CALL/TEXT ${opts.phone.trim()}`, size: 28, weight: "600", color: "#ffffff", gapBefore: 10 });
+    lines.push({ text: `CALL/TEXT ${opts.phone.trim()}`, size: 22, weight: "600", color: "#ffffff", gapBefore: 8 });
   if (opts.email.trim())
-    lines.push({ text: opts.email.trim(), size: 26, weight: "500", color: "#e8e8e8", gapBefore: 8 });
+    lines.push({ text: opts.email.trim(), size: 20, weight: "500", color: "#e8e8e8", gapBefore: 6 });
   if (opts.website.trim())
-    lines.push({ text: opts.website.trim(), size: 26, weight: "500", color: "#e8e8e8", gapBefore: 8 });
+    lines.push({ text: opts.website.trim(), size: 20, weight: "500", color: "#e8e8e8", gapBefore: 6 });
   if (opts.licenseNumber.trim())
     lines.push({
       text: `License #${opts.licenseNumber.trim()}`,
-      size: 20,
+      size: 16,
       weight: "400",
       color: "#c7c7c7",
-      gapBefore: 8,
+      gapBefore: 6,
     });
 
   const lineHeight = (size: number) => Math.round(size * 1.15);
@@ -453,13 +459,17 @@ async function renderYouTubeBannerDeterministic(opts: {
   // Subscribe callout — entirely inside the wider "visible on desktop" band,
   // clear of the all-devices safe box, same vertical band. Per Mike: this is
   // the one thing allowed out there, but it has to actually stay inside
-  // that outer band and never cross back into the all-devices box.
-  const subW = 320;
-  const subH = 150;
-  const subX = YT_SAFE_RIGHT + Math.max(24, (YT_CANVAS_W - YT_SAFE_RIGHT - subW) / 2);
+  // that outer band and never cross back into the all-devices box. SHRUNK +
+  // MOVED RIGHT (2026-12-11) — per Mike's real screenshot, this was reading
+  // as crossing back into the safe box: a bigger minimum clearance off
+  // YT_SAFE_RIGHT (56px, up from 24px) plus a smaller badge so there's
+  // real, visible daylight between the two boxes, not just a few px.
+  const subW = 260;
+  const subH = 120;
+  const subX = YT_SAFE_RIGHT + Math.max(56, (YT_CANVAS_W - YT_SAFE_RIGHT - subW) / 2);
   const subY = YT_SAFE_Y + (YT_SAFE_H - subH) / 2;
   if (subX + subW <= YT_CANVAS_W) {
-    const r = 18;
+    const r = 14;
     ctx.fillStyle = "#e0245e";
     ctx.beginPath();
     ctx.moveTo(subX + r, subY);
@@ -470,20 +480,20 @@ async function renderYouTubeBannerDeterministic(opts: {
     ctx.closePath();
     ctx.fill();
     ctx.fillStyle = "#ffffff";
-    const triX = subX + 28;
-    const triY = subY + subH / 2 - 26;
+    const triX = subX + 22;
+    const triY = subY + subH / 2 - 20;
     ctx.beginPath();
     ctx.moveTo(triX, triY);
-    ctx.lineTo(triX, triY + 52);
-    ctx.lineTo(triX + 44, triY + 26);
+    ctx.lineTo(triX, triY + 40);
+    ctx.lineTo(triX + 34, triY + 20);
     ctx.closePath();
     ctx.fill();
-    ctx.font = `800 36px "Helvetica Neue", Arial, sans-serif`;
+    ctx.font = `800 29px "Helvetica Neue", Arial, sans-serif`;
     ctx.fillStyle = "#ffffff";
     ctx.textBaseline = "alphabetic";
-    ctx.fillText("SUBSCRIBE", triX + 60, subY + subH / 2 - 6);
-    ctx.font = `500 20px "Helvetica Neue", Arial, sans-serif`;
-    ctx.fillText("🔔 AND TURN ON NOTIFICATIONS", triX, subY + subH / 2 + 34);
+    ctx.fillText("SUBSCRIBE", triX + 48, subY + subH / 2 - 5);
+    ctx.font = `500 16px "Helvetica Neue", Arial, sans-serif`;
+    ctx.fillText("🔔 AND TURN ON NOTIFICATIONS", triX, subY + subH / 2 + 27);
   }
 
   const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/png"));

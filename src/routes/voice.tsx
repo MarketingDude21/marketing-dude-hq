@@ -31,6 +31,7 @@ import {
   clearBioFeedbackThread,
   scanAgentWebsite,
   generateBrandGraphicAI,
+  generateYouTubeBannerBackground,
   getAgentSocialConnectStatus,
   generateAgentSocialConnectLink,
   type VoiceDnaAnswer,
@@ -185,7 +186,10 @@ function drawImageCover(
 }
 
 // Crops the AI-generated master image (a fixed 1536x1024 landscape — see
-// generateBrandGraphicAI) into one platform's exact final dimensions.
+// generateBrandGraphicAI) into one platform's exact final dimensions. As of
+// 2026-12-11 this is used for Facebook ONLY — see the YouTube-specific
+// deterministic compositor below for why YouTube no longer shares this
+// master-image/crop path at all.
 async function cropMasterGraphic(masterUrl: string, format: BrandGraphicFormat): Promise<Blob> {
   const { width, height } = BRAND_GRAPHIC_SIZES[format];
   const canvas = document.createElement("canvas");
@@ -197,6 +201,209 @@ async function cropMasterGraphic(masterUrl: string, format: BrandGraphicFormat):
   drawImageCover(ctx, master, 0, 0, width, height);
   const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/png"));
   if (!blob) throw new Error("Couldn't render this graphic.");
+  return blob;
+}
+
+// ---- YouTube banner deterministic compositor (2026-12-11) ----
+// See the matching comment above generateYouTubeBannerBackground in
+// voice-dna.ts for the why. This is the "precise process" that comment
+// refers to: real pixel geometry, not a prompt. Facebook is completely
+// unaffected — cropMasterGraphic above, and everything that feeds it, is
+// untouched by any of this.
+//
+// Geometry researched directly, not assumed, 2026-12-11: full canvas
+// 2560x1440 (YouTube's own recommended upload size); the text/logo safe
+// area visible on every device is 1546x423, centered — cross-checked against
+// havecamerawilltravel.com's 2026 guide and against Mike's own YouTube
+// Studio screenshot of a real published banner, which draws this exact box.
+// A wider "visible on desktop" band spans nearly the full canvas width at
+// that same vertical position — Mike confirmed the Subscribe callout
+// belongs out there, clear of the all-devices box, never crossing back in.
+const YT_CANVAS_W = 2560;
+const YT_CANVAS_H = 1440;
+const YT_SAFE_W = 1546;
+const YT_SAFE_H = 423;
+const YT_SAFE_X = Math.round((YT_CANVAS_W - YT_SAFE_W) / 2); // 507
+const YT_SAFE_Y = Math.round((YT_CANVAS_H - YT_SAFE_H) / 2); // 508
+const YT_SAFE_RIGHT = YT_SAFE_X + YT_SAFE_W; // 2053
+
+function drawCircleClipped(
+  ctx: CanvasRenderingContext2D,
+  img: HTMLImageElement,
+  cx: number,
+  cy: number,
+  radius: number,
+) {
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+  ctx.closePath();
+  ctx.clip();
+  drawImageCover(ctx, img, cx - radius, cy - radius, radius * 2, radius * 2);
+  ctx.restore();
+}
+
+// object-fit: contain — scales `img` down (never up, never cropped) to fit
+// inside the x/y/w/h box, centered. Used for the logo, whose own proportions
+// (never square) must never be stretched or cropped the way drawImageCover
+// would.
+function drawImageContain(
+  ctx: CanvasRenderingContext2D,
+  img: HTMLImageElement,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+) {
+  const scale = Math.min(w / img.naturalWidth, h / img.naturalHeight, 1);
+  const dw = img.naturalWidth * scale;
+  const dh = img.naturalHeight * scale;
+  ctx.drawImage(img, x + (w - dw) / 2, y + (h - dh) / 2, dw, dh);
+}
+
+async function renderYouTubeBannerDeterministic(opts: {
+  backgroundUrl: string;
+  template: BrandGraphicTemplate;
+  name: string;
+  tagline: string;
+  phone: string;
+  email: string;
+  website: string;
+  licenseNumber: string;
+  logoUrl: string | null;
+  headshotUrl: string | null;
+}): Promise<Blob> {
+  const canvas = document.createElement("canvas");
+  canvas.width = YT_CANVAS_W;
+  canvas.height = YT_CANVAS_H;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) throw new Error("Couldn't prepare this graphic.");
+
+  const background = await loadImage(opts.backgroundUrl);
+  drawImageCover(ctx, background, 0, 0, YT_CANVAS_W, YT_CANVAS_H);
+
+  // cutout-spotlight already has the agent's own stylized figure baked into
+  // the background (that's the template's whole identity) — no separate
+  // circular headshot badge on top of it for that one template.
+  const wantsHeadshotBadge = opts.template !== "cutout-spotlight" && Boolean(opts.headshotUrl);
+  const [logo, headshot] = await Promise.all([
+    opts.logoUrl ? loadImage(opts.logoUrl).catch(() => null) : Promise.resolve(null),
+    wantsHeadshotBadge ? loadImage(opts.headshotUrl as string).catch(() => null) : Promise.resolve(null),
+  ]);
+
+  // Logo — left of the safe box entirely, in the desktop-only band, never
+  // inside the all-devices box. Per Mike's own screenshot: "the left-hand
+  // side of the logo looks fine" — it's fine specifically because it sits
+  // out there, not crowded in with everything else.
+  if (logo) {
+    const pad = 24;
+    drawImageContain(ctx, logo, pad, YT_SAFE_Y, Math.max(0, YT_SAFE_X - pad * 2), YT_SAFE_H);
+  }
+
+  // Headshot — a real circular crop of the agent's actual photo, never an
+  // AI redraw, so it's always their real face and never larger than this
+  // fixed diameter can make it. 180px against a 423px-tall safe box leaves
+  // ~120px of clear margin above and below — comfortably inside, not "close
+  // to the edge."
+  const headshotDiameter = 180;
+  const headshotMarginLeft = 36;
+  let textLeftX = YT_SAFE_X + headshotMarginLeft;
+  if (headshot) {
+    const cx = YT_SAFE_X + headshotMarginLeft + headshotDiameter / 2;
+    const cy = YT_SAFE_Y + YT_SAFE_H / 2;
+    drawCircleClipped(ctx, headshot, cx, cy, headshotDiameter / 2);
+    textLeftX = cx + headshotDiameter / 2 + 40;
+  }
+
+  // Text block — vertically centered as a group within the safe box,
+  // left-aligned starting right after the headshot (or right after the safe
+  // box's own left edge for cutout-spotlight, where the person already
+  // occupies the right side of the frame and the text lives on the left).
+  const lines: { text: string; size: number; weight: string; color: string; gapBefore: number }[] = [];
+  lines.push({ text: opts.name.trim() || "Your Name", size: 68, weight: "800", color: "#ffffff", gapBefore: 0 });
+  if (opts.tagline.trim())
+    lines.push({ text: opts.tagline.trim(), size: 28, weight: "500", color: "#e8e8e8", gapBefore: 14 });
+  if (opts.phone.trim())
+    lines.push({ text: `CALL/TEXT ${opts.phone.trim()}`, size: 28, weight: "600", color: "#ffffff", gapBefore: 10 });
+  if (opts.email.trim())
+    lines.push({ text: opts.email.trim(), size: 26, weight: "500", color: "#e8e8e8", gapBefore: 8 });
+  if (opts.website.trim())
+    lines.push({ text: opts.website.trim(), size: 26, weight: "500", color: "#e8e8e8", gapBefore: 8 });
+  if (opts.licenseNumber.trim())
+    lines.push({
+      text: `License #${opts.licenseNumber.trim()}`,
+      size: 20,
+      weight: "400",
+      color: "#c7c7c7",
+      gapBefore: 8,
+    });
+
+  const lineHeight = (size: number) => Math.round(size * 1.15);
+  // cutout-spotlight has no headshot circle eating into the box's width, but
+  // it does have the agent's own figure on the right side of the frame —
+  // cap the text block's own right edge well short of the safe box's right
+  // edge so it can never run into them.
+  const maxTextRight = opts.template === "cutout-spotlight" ? YT_SAFE_X + YT_SAFE_W * 0.56 : YT_SAFE_RIGHT - 24;
+  const maxTextWidth = Math.max(100, maxTextRight - textLeftX);
+
+  const totalHeight = lines.reduce((sum, l) => sum + l.gapBefore + lineHeight(l.size), 0);
+  let y = YT_SAFE_Y + Math.max(0, (YT_SAFE_H - totalHeight) / 2);
+
+  for (const line of lines) {
+    y += line.gapBefore;
+    y += lineHeight(line.size);
+    let size = line.size;
+    ctx.font = `${line.weight} ${size}px "Helvetica Neue", Arial, sans-serif`;
+    // Shrink THIS line, never the overall layout, if it would run past the
+    // box's own measured right edge — a measured fact here, not a guess an
+    // AI model has to make.
+    while (size > 12 && ctx.measureText(line.text).width > maxTextWidth) {
+      size -= 2;
+      ctx.font = `${line.weight} ${size}px "Helvetica Neue", Arial, sans-serif`;
+    }
+    ctx.fillStyle = line.color;
+    ctx.textBaseline = "alphabetic";
+    ctx.fillText(line.text, textLeftX, y - lineHeight(line.size) + size);
+  }
+
+  // Subscribe callout — entirely inside the wider "visible on desktop" band,
+  // clear of the all-devices safe box, same vertical band. Per Mike: this is
+  // the one thing allowed out there, but it has to actually stay inside
+  // that outer band and never cross back into the all-devices box.
+  const subW = 320;
+  const subH = 150;
+  const subX = YT_SAFE_RIGHT + Math.max(24, (YT_CANVAS_W - YT_SAFE_RIGHT - subW) / 2);
+  const subY = YT_SAFE_Y + (YT_SAFE_H - subH) / 2;
+  if (subX + subW <= YT_CANVAS_W) {
+    const r = 18;
+    ctx.fillStyle = "#e0245e";
+    ctx.beginPath();
+    ctx.moveTo(subX + r, subY);
+    ctx.arcTo(subX + subW, subY, subX + subW, subY + subH, r);
+    ctx.arcTo(subX + subW, subY + subH, subX, subY + subH, r);
+    ctx.arcTo(subX, subY + subH, subX, subY, r);
+    ctx.arcTo(subX, subY, subX + subW, subY, r);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = "#ffffff";
+    const triX = subX + 28;
+    const triY = subY + subH / 2 - 26;
+    ctx.beginPath();
+    ctx.moveTo(triX, triY);
+    ctx.lineTo(triX, triY + 52);
+    ctx.lineTo(triX + 44, triY + 26);
+    ctx.closePath();
+    ctx.fill();
+    ctx.font = `800 36px "Helvetica Neue", Arial, sans-serif`;
+    ctx.fillStyle = "#ffffff";
+    ctx.textBaseline = "alphabetic";
+    ctx.fillText("SUBSCRIBE", triX + 60, subY + subH / 2 - 6);
+    ctx.font = `500 20px "Helvetica Neue", Arial, sans-serif`;
+    ctx.fillText("🔔 AND TURN ON NOTIFICATIONS", triX, subY + subH / 2 + 34);
+  }
+
+  const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/png"));
+  if (!blob) throw new Error("Couldn't render the YouTube banner.");
   return blob;
 }
 
@@ -587,6 +794,12 @@ function VoiceWorkspace({
   // text) still count as a real, intentional change instead of silently
   // doing nothing. See handleRefineGraphics below.
   const [graphicMasterBackground, setGraphicMasterBackground] = useState<string | null>(null);
+  // YouTube's own background-only master (2026-12-11) — deliberately
+  // separate from graphicMasterUrl above, which is Facebook's full-design
+  // master. See generateYouTubeBannerBackground (voice-dna.ts) and
+  // renderYouTubeBannerDeterministic above for why these two formats no
+  // longer share one master image at all.
+  const [ytBackgroundUrl, setYtBackgroundUrl] = useState<string | null>(null);
   const [graphicRefineNote, setGraphicRefineNote] = useState("");
   const [graphicRefining, setGraphicRefining] = useState(false);
   // Custom background upload (2026-11-16) — per Mike: "add files for the
@@ -1098,6 +1311,45 @@ function VoiceWorkspace({
   // reads it itself, fresh, straight from the agent's row server-side, and
   // by the time this runs (after handleScanWebsite's own write) that row
   // already has whatever this same click just scanned.
+  // Facebook — crops the one AI-generated master image into its preview and
+  // remembers its URL so a later refine call has something to edit. Exactly
+  // as this always worked; YouTube no longer goes through this at all — see
+  // applyYoutubeBanner below.
+  async function applyFacebookMaster(imageUrl: string) {
+    const blob = await cropMasterGraphic(imageUrl, "facebook");
+    const url = URL.createObjectURL(blob);
+    setGraphicPreviews((prev) => {
+      if (prev.facebook) URL.revokeObjectURL(prev.facebook);
+      return { ...prev, facebook: url };
+    });
+    setGraphicMasterUrl(imageUrl);
+  }
+
+  // YouTube (2026-12-11) — composites the real headshot/logo/text/Subscribe
+  // badge onto the AI-generated background at fixed pixel coordinates. See
+  // renderYouTubeBannerDeterministic above.
+  async function applyYoutubeBanner(backgroundUrl: string) {
+    const tagline = (graphicTagline ?? "Real Estate Agent").trim() || "Real Estate Agent";
+    const blob = await renderYouTubeBannerDeterministic({
+      backgroundUrl,
+      template: graphicTemplate,
+      name: basics.fullName,
+      tagline,
+      phone: basics.phone,
+      email: businessInfo.email,
+      website: businessInfo.website,
+      licenseNumber: businessInfo.licenseNumber,
+      logoUrl,
+      headshotUrl: selectedHeaderPhoto || headshotUrl,
+    });
+    const url = URL.createObjectURL(blob);
+    setGraphicPreviews((prev) => {
+      if (prev.youtube) URL.revokeObjectURL(prev.youtube);
+      return { ...prev, youtube: url };
+    });
+    setYtBackgroundUrl(backgroundUrl);
+  }
+
   async function handleGenerateGraphics(overrideBackground?: string | null) {
     if (!headshotUrl) {
       setGraphicError("Upload a headshot above first — these are built from it.");
@@ -1108,23 +1360,45 @@ function VoiceWorkspace({
     try {
       const tagline = (graphicTagline ?? "Real Estate Agent").trim() || "Real Estate Agent";
       const backgroundImageUrl = overrideBackground !== undefined ? overrideBackground : selectedBackgroundImage;
-      // One generation call (the expensive, paid part) produces a single
-      // landscape "master" image; both platform sizes are then just a free
-      // client-side crop of that same image — see cropMasterGraphic above.
-      const { imageUrl } = await generateBrandGraphicAI({
-        data: {
-          agentId,
-          template: graphicTemplate,
-          tagline,
-          backgroundImageUrl,
-          headshotOverrideUrl: selectedHeaderPhoto,
-        },
-      });
-      await applyMasterGraphic(imageUrl);
+      // Facebook and YouTube are two independent generation calls as of
+      // 2026-12-11 — see the comment above generateYouTubeBannerBackground
+      // in voice-dna.ts for why they no longer share one master image.
+      // allSettled, not all: a failure on one platform shouldn't throw away
+      // a real, paid-for success on the other.
+      const [fbResult, ytResult] = await Promise.allSettled([
+        generateBrandGraphicAI({
+          data: {
+            agentId,
+            template: graphicTemplate,
+            tagline,
+            backgroundImageUrl,
+            headshotOverrideUrl: selectedHeaderPhoto,
+          },
+        }),
+        generateYouTubeBannerBackground({
+          data: { agentId, template: graphicTemplate, backgroundImageUrl, headshotOverrideUrl: selectedHeaderPhoto },
+        }),
+      ]);
+      const errors: string[] = [];
+      if (fbResult.status === "fulfilled") {
+        await applyFacebookMaster(fbResult.value.imageUrl);
+      } else {
+        errors.push(
+          `Facebook cover: ${fbResult.reason instanceof Error ? fbResult.reason.message : "something went wrong."}`,
+        );
+      }
+      if (ytResult.status === "fulfilled") {
+        await applyYoutubeBanner(ytResult.value.imageUrl);
+      } else {
+        errors.push(
+          `YouTube banner: ${ytResult.reason instanceof Error ? ytResult.reason.message : "something went wrong."}`,
+        );
+      }
       setGraphicMasterBackground(backgroundImageUrl);
       setGraphicMasterHeaderPhoto(selectedHeaderPhoto);
+      setGraphicError(errors.length ? errors.join(" ") : null);
       // A fresh from-scratch generation starts a new editing lineage — any
-      // refine note typed against the PREVIOUS master no longer applies.
+      // refine note typed against the PREVIOUS master(s) no longer applies.
       setGraphicRefineNote("");
     } catch (e) {
       setGraphicError(e instanceof Error ? e.message : "Something went wrong generating these graphics.");
@@ -1133,36 +1407,19 @@ function VoiceWorkspace({
     }
   }
 
-  // Shared by handleGenerateGraphics and handleRefineGraphics below —
-  // crops the one AI-generated master image into both platform previews
-  // and remembers its URL so a later refine call has something to edit.
-  async function applyMasterGraphic(imageUrl: string) {
-    const formats: BrandGraphicFormat[] = ["youtube", "facebook"];
-    const entries = await Promise.all(
-      formats.map(async (format) => {
-        const blob = await cropMasterGraphic(imageUrl, format);
-        return [format, URL.createObjectURL(blob)] as const;
-      }),
-    );
-    setGraphicPreviews((prev) => {
-      // Revoke the previous round's object URLs before replacing them —
-      // these aren't tiny, and nothing else holds a reference once a new
-      // preview replaces the old <img src>.
-      Object.values(prev).forEach((url) => url && URL.revokeObjectURL(url));
-      return Object.fromEntries(entries);
-    });
-    setGraphicMasterUrl(imageUrl);
-  }
-
   // Refine/re-prompt (2026-11-16) — per Mike: "the ability to reprompt it
   // and also add files for the user... I might want to switch out the
   // photo or something in the background... It's not giving me any
-  // options." Edits the EXISTING master image (graphicMasterUrl) instead
-  // of generating a brand new design from scratch — see
-  // buildBrandGraphicRefinementPrompt in voice-dna.ts for how the
-  // refinement note + previous image get turned into a targeted edit.
+  // options." Edits the EXISTING master image(s) instead of generating a
+  // brand new design from scratch. As of 2026-12-11 this refines Facebook's
+  // full design (unchanged — see buildBrandGraphicRefinementPrompt) and
+  // YouTube's background (see buildYouTubeBannerBackgroundRefinementPrompt)
+  // independently, same allSettled pattern as handleGenerateGraphics above —
+  // the note mainly affects mood/color/background for YouTube now, since
+  // its text/photo/logo/Subscribe placement no longer comes from a prompt
+  // at all.
   async function handleRefineGraphics() {
-    if (!graphicMasterUrl) return;
+    if (!graphicMasterUrl && !ytBackgroundUrl) return;
     const note = graphicRefineNote.trim();
     // Picking a different background thumbnail (or switching back to
     // "None") is itself a real, intentional change even with no note
@@ -1196,21 +1453,50 @@ function VoiceWorkspace({
     setGraphicError(null);
     try {
       const tagline = (graphicTagline ?? "Real Estate Agent").trim() || "Real Estate Agent";
-      const { imageUrl } = await generateBrandGraphicAI({
-        data: {
-          agentId,
-          template: graphicTemplate,
-          tagline,
-          backgroundImageUrl: selectedBackgroundImage,
-          headshotOverrideUrl: selectedHeaderPhoto,
-          refinementNote: effectiveNote,
-          baseImageUrl: graphicMasterUrl,
-        },
-      });
-      await applyMasterGraphic(imageUrl);
+      const tasks: Promise<void>[] = [];
+      const errors: string[] = [];
+      if (graphicMasterUrl) {
+        tasks.push(
+          generateBrandGraphicAI({
+            data: {
+              agentId,
+              template: graphicTemplate,
+              tagline,
+              backgroundImageUrl: selectedBackgroundImage,
+              headshotOverrideUrl: selectedHeaderPhoto,
+              refinementNote: effectiveNote,
+              baseImageUrl: graphicMasterUrl,
+            },
+          })
+            .then((r) => applyFacebookMaster(r.imageUrl))
+            .catch((e) => {
+              errors.push(`Facebook cover: ${e instanceof Error ? e.message : "something went wrong."}`);
+            }),
+        );
+      }
+      if (ytBackgroundUrl) {
+        tasks.push(
+          generateYouTubeBannerBackground({
+            data: {
+              agentId,
+              template: graphicTemplate,
+              backgroundImageUrl: selectedBackgroundImage,
+              headshotOverrideUrl: selectedHeaderPhoto,
+              refinementNote: effectiveNote,
+              baseImageUrl: ytBackgroundUrl,
+            },
+          })
+            .then((r) => applyYoutubeBanner(r.imageUrl))
+            .catch((e) => {
+              errors.push(`YouTube banner: ${e instanceof Error ? e.message : "something went wrong."}`);
+            }),
+        );
+      }
+      await Promise.all(tasks);
       setGraphicMasterBackground(selectedBackgroundImage);
       setGraphicMasterHeaderPhoto(selectedHeaderPhoto);
-      setGraphicRefineNote("");
+      setGraphicError(errors.length ? errors.join(" ") : null);
+      if (!errors.length) setGraphicRefineNote("");
     } catch (e) {
       setGraphicError(e instanceof Error ? e.message : "Something went wrong applying that change.");
     } finally {
@@ -3210,7 +3496,7 @@ function VoiceWorkspace({
               any options." Edits the current design in place instead of
               starting over — see handleRefineGraphics. Only shows once
               there's a design to edit. */}
-              {graphicMasterUrl && (
+              {(graphicMasterUrl || ytBackgroundUrl) && (
                 <div className="mt-5 rounded-2xl border border-border bg-background/40 p-4">
                   <p className="text-sm font-semibold">Want to change something?</p>
                   <p className="mt-1 text-xs text-muted-foreground">

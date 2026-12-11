@@ -10159,13 +10159,26 @@ const SHOTSTACK_POSITIONS: Record<string, string> = {
   "bottom,right": "bottomRight",
 };
 
-function toShotstackPosition(xPct: number, yPct: number): { position: string; offset: { x: number; y: number } } {
+function toShotstackPosition(
+  xPct: number,
+  yPct: number,
+): {
+  position: string;
+  offset: { x: number; y: number };
+  col: "left" | "center" | "right";
+  row: "top" | "center" | "bottom";
+} {
   const col = xPct < 33 ? "left" : xPct > 67 ? "right" : "center";
   const row = yPct < 33 ? "top" : yPct > 67 ? "bottom" : "center";
   const position = SHOTSTACK_POSITIONS[`${row},${col}`] ?? "center";
   const anchorX = col === "left" ? 10 : col === "right" ? 90 : 50;
   const anchorY = row === "top" ? 10 : row === "bottom" ? 90 : 50;
-  return { position, offset: { x: (xPct - anchorX) / 100, y: (yPct - anchorY) / 100 } };
+  // col/row added 2026-12-11, alongside shotstackTextAsset's new edge-safe
+  // sizing below — callers need to know not just WHERE this block anchors
+  // but whether that anchor is off-center at all, since an off-center
+  // anchor is exactly what needs a smaller box to keep from running past
+  // the edge it's anchored toward.
+  return { position, offset: { x: (xPct - anchorX) / 100, y: (yPct - anchorY) / 100 }, col, row };
 }
 
 // Matches the two looks the photo tool already offers (see
@@ -10201,6 +10214,11 @@ function shotstackTextAsset(
   // every existing call that hasn't been updated to pass it still renders
   // byte-for-byte the same text box size as before this feature existed.
   widthPct?: number,
+  // Added 2026-12-11 per Mike: "anything in the video needs to display
+  // within the video" — see toShotstackPosition's own comment for why these
+  // are needed and the ceiling math right below for how they're used.
+  anchorCol?: "left" | "center" | "right",
+  anchorRow?: "top" | "center" | "bottom",
 ) {
   const escaped = text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
   // FIXED 2026-12-07 per Mike: "the text you see on screen here was nowhere
@@ -10224,9 +10242,25 @@ function shotstackTextAsset(
     yellow: `p { font-family: Arial, sans-serif; font-weight: 800; font-size: ${fontSize}px; color: #15171c; background: #ffd400; border-radius: 10px; padding: 0.3em 0.6em; display: inline-block; text-align: center; }`,
     outline: `p { font-family: Arial, sans-serif; font-weight: 900; font-size: ${fontSize}px; color: #ffffff; -webkit-text-stroke: 2px #000000; text-shadow: 0 0 6px rgba(0,0,0,0.6); text-align: center; }`,
   };
-  const clampedWidthPct = Math.min(98, Math.max(20, widthPct ?? 90));
+  // FIXED 2026-12-11 per Mike: "anything in the video needs to display
+  // within the video." Unlike the photo editor's free x/y drag, Shotstack
+  // only supports 9 named anchors plus a small nudge (toShotstackPosition
+  // above) — this app can't know the exact pixel math Shotstack uses to
+  // apply that nudge without guessing at their internals, so rather than
+  // try to replicate that exactly, this takes the safer, formula-agnostic
+  // route: a text box anchored toward an edge (left/right column, or
+  // top/bottom row) gets a noticeably SMALLER ceiling on its own box size
+  // than one anchored dead center. A smaller box sitting near an edge has
+  // far less of itself available to spill past that edge in the first
+  // place, whatever Shotstack's exact offset math turns out to be — while a
+  // block anchored center/center (the common case, and the only anchor
+  // most agents ever actually use) is completely unaffected, keeping
+  // exactly the same ceiling and look it already had.
+  const widthCeiling = anchorCol && anchorCol !== "center" ? 55 : 98;
+  const heightRatio = anchorRow && anchorRow !== "center" ? 0.4 : 0.6;
+  const clampedWidthPct = Math.min(widthCeiling, Math.max(20, widthPct ?? 90));
   const frameWidth = Math.max(100, Math.round((outputWidthPx || 1280) * (clampedWidthPct / 100)));
-  const frameHeight = Math.max(80, Math.round((outputHeightPx || 720) * 0.6));
+  const frameHeight = Math.max(80, Math.round((outputHeightPx || 720) * heightRatio));
   return {
     type: "html" as const,
     html: `<p>${escaped}</p>`,
@@ -10359,7 +10393,7 @@ export const submitReelRender = createServerFn({ method: "POST" })
           if (seg.startSec < 0 || seg.endSec > length + 0.25 || seg.endSec <= seg.startSec) {
             throw new Error("A text block's timing doesn't fit within its own clip.");
           }
-          const { position, offset } = toShotstackPosition(seg.xPct, seg.yPct);
+          const { position, offset, col, row } = toShotstackPosition(seg.xPct, seg.yPct);
           textTracks.push({
             clips: [
               {
@@ -10370,6 +10404,8 @@ export const submitReelRender = createServerFn({ method: "POST" })
                   outputSize.width,
                   outputSize.height,
                   seg.widthPct,
+                  col,
+                  row,
                 ),
                 start: Math.round((cursor + seg.startSec) * 100) / 100,
                 length: Math.round((seg.endSec - seg.startSec) * 100) / 100,
@@ -10396,7 +10432,7 @@ export const submitReelRender = createServerFn({ method: "POST" })
         });
         for (const t of clip.texts) {
           if (!t.text.trim()) throw new Error("Every text box needs some text.");
-          const { position, offset } = toShotstackPosition(t.xPct, t.yPct);
+          const { position, offset, col, row } = toShotstackPosition(t.xPct, t.yPct);
           textTracks.push({
             clips: [
               {
@@ -10407,6 +10443,8 @@ export const submitReelRender = createServerFn({ method: "POST" })
                   outputSize.width,
                   outputSize.height,
                   t.widthPct,
+                  col,
+                  row,
                 ),
                 start: Math.round(cursor * 100) / 100,
                 length: Math.round(length * 100) / 100,

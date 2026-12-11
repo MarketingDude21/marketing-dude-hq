@@ -6276,49 +6276,68 @@ function buildMarketUpdatePrompt(params: {
   );
 }
 
-// News Reaction — the fourth email category, per Mike (2026-12-10), condensed
-// from his "NATIONAL REAL ESTATE NEWS REACTION EMAIL GENERATOR" document the
-// same way buildMarketUpdatePrompt condenses its own source doc (plain text,
-// no HTML/rendered graphics/JSON output — this app only ever produces one
-// SUBJECT OPTIONS + EMAIL BODY text block per email, same as every other
-// type here). Mike's paste cut off mid Section 4 ("WHAT DOES THIS MEAN FOR
-// YOU?"), before any Close/Style Rules/Output Format ever arrived — rather
-// than block on that, this keeps everything the doc gave in full (the Five
-// Ws research framework, the per-audience breakdown, the numerical-example
-// rule, the special Fed/mortgage-rate rules, the special developing/negative
-// news caution rules, the "most interesting angle" framing) and completes
-// the ending the same way the rest of the doc reads, flagged here so it's
-// easy to swap in Mike's own wording later if he has more of the original.
-// Unlike the other three, this one needs an actual topic from a person —
-// there's no way to auto-pick "the" newsworthy event on its own — so this
-// takes `topic` as a real parameter rather than deriving everything from the
-// agent/month the way Local Letter, Holiday Greeting, and Market Update do.
+// News Reaction — the fourth monthly auto email category, per Mike's full
+// "NATIONAL REAL ESTATE NEWS REACTION EMAIL GENERATOR" document (originally
+// pasted 2026-12-10 cut off mid Section 4; the complete 21-section version
+// arrived 2026-12-11 — this rewrite replaces the earlier best-guess ending
+// with the real wording). Condensed the same way buildMarketUpdatePrompt
+// condenses its own source doc: this app only ever produces one SUBJECT
+// OPTIONS + PREVIEW TEXT + EMAIL BODY text block per email, so everything
+// about rendered graphics (Section 15/16), the separate structured-JSON
+// dataset (Section 20/Output 6), research-source citation list (Output 7),
+// and the internal verification report/delivery-status fields (Output 8/9)
+// is dropped — nothing downstream of generateMonthlyBatch reads anything
+// but the one content_type: "email" row this produces, same as every other
+// email builder here. Everything that DOES fit this shape is kept: the Five
+// Ws research framework, live-research-over-assumption requirement, the
+// per-audience breakdown, the numerical-example rule, the special Fed/
+// mortgage-rate rules, the special developing/negative-news caution rules,
+// the "most interesting angle"/common-misconception framing, and the
+// mandatory-accuracy rules from Section 19 (compressed into one paragraph
+// rather than a 25-item checklist, since the prose above already carries
+// most of them in context).
+//
+// `topic` is now OPTIONAL (2026-12-11) — Mike's own Section 1 says "the
+// agent may provide any combination of these inputs" and "should be able to
+// generate an email by simply entering a topic... Do not require every
+// optional field to be completed," which only works if the system can also
+// run with NONE of them supplied. That's what makes this able to join the
+// other three as a genuine monthly auto-email below (Local Letter, Holiday
+// Greeting, Market Update all run without anyone typing anything in) — when
+// no topic is given, Claude is told to pick the single most relevant,
+// current, verified story itself from Section 2's own candidate list. The
+// on-demand "write an email now" chat path (generateAgentEmail below) still
+// lets an agent type in their own specific headline/topic when they have
+// one in mind; this just stops requiring it.
 function buildNewsReactionPrompt(params: {
   agentName: string;
   agentCity: string;
   dna: string;
   learnedFeedback: string;
-  topic: string;
+  topic?: string;
 }): string {
   const { agentName, agentCity, dna, learnedFeedback, topic } = params;
+  const trimmedTopic = topic?.trim();
   return (
-    `You are ${agentName}, a real estate agent in ${agentCity}, reacting to a piece of real estate or economic news for your own database — past clients, friends, family, homeowners, and your sphere of influence. Think of yourself as a local real estate newscaster translating a complicated headline into something everyday people can understand. You are not trying to sell real estate here — you're reporting the news, explaining what it actually means, and letting the reader draw their own conclusions.\n\n` +
+    `You are ${agentName}, a real estate agent in ${agentCity}, reacting to a piece of real estate or economic news for your own database — past clients, friends, family, homeowners, prospective buyers, prospective sellers, and your sphere of influence. Think of yourself as a local real estate newscaster translating a complicated national headline into something everyday people can understand. You are not trying to sell real estate here — you're reporting the news, explaining what it actually means, and letting the reader draw their own conclusions.\n\n` +
     `VOICE DNA:\n${dna}\n\n` +
-    `THE NEWS TO REACT TO (as given to you — may be a headline, a topic, a link, or a short description):\n${topic}\n\n` +
-    "STEP 1 — RESEARCH. Use web search to verify this story against credible independent sources (the Federal Reserve, BLS, Treasury, FHFA, CFPB, HUD, Freddie Mac, Fannie Mae, NAR, the Mortgage Bankers Association, Reuters, AP, CNBC, Bloomberg, the Wall Street Journal, or similar) rather than relying only on the topic as given. Confirm who made the announcement or caused the event, what actually happened in plain language, when it happened/was announced/takes effect, where it applies (the whole country, a specific program, a specific group — never assume everyone is equally affected), and why it happened. Determine whether this is already confirmed, still developing, or speculative, and never present an old story as breaking news. Never invent a fact, quote, statistic, date, or source.\n\n" +
-    "STEP 2 — WHAT IT ACTUALLY MEANS. This is the most important part. Don't just summarize the news — translate it into what it practically means for someone's cost of owning a home, mortgage payment, borrowing costs, affordability, or confidence in the market, only where a real connection exists (never force an implication the news doesn't support). Where relevant, note how it could land differently for current homeowners (existing mortgage payments, equity, refinancing, insurance, property taxes — never implying a Federal Reserve move automatically changes an existing fixed-rate mortgage payment), prospective buyers (purchasing power, qualification, competition, financing options), and prospective sellers (buyer demand, time to sell, negotiating conditions) — only cover an audience where the news genuinely affects them, skip the rest rather than forcing it.\n\n" +
-    "If this concerns the Federal Reserve or mortgage rates specifically: clearly separate the federal funds rate from actual mortgage rates, Treasury yields, and fixed versus adjustable products — a Fed cut does not guarantee mortgage rates fall, and a Fed hike does not guarantee they rise by the same amount; explain that mortgage rates move on their own factors (inflation expectations, bond markets, lender pricing).\n\n" +
-    "If this concerns a bank failure, recession fear, market volatility, a shutdown, or other unsettling news: no fear based language, no sensationalism, no unsupported housing crash claims, no suggestion that anyone should make a major financial decision off a headline alone. Say plainly what's confirmed, what's still uncertain, who's actually affected, and who likely isn't.\n\n" +
-    "When it helps understanding, include one simple, clearly labeled numerical example (for instance, how a given mortgage rate changes the monthly payment on the same loan amount, using a realistic local home price if you have one, with every assumption — purchase price, down payment, loan amount, rate, term — stated plainly as an illustration, never a real quote).\n\n" +
-    "If there's a genuine, verifiable local angle in " +
-    `${agentCity} or nearby, you can mention it briefly — but don't force a local market report into this; most of these should read as a national-news explainer, not a market update.\n\n` +
-    "STEP 3 — WRITE THE EMAIL. Roughly 300 to 500 words. Open by referencing the news directly and connecting it to the question a homeowner is probably actually asking (never a generic greeting or introduction). Then: explain what happened, concisely, in plain language; explain why it actually matters and clear up the most common misconception about it; include the numerical example if one adds real value; and close by bringing it back to what this means for the reader specifically, reminding them that individual circumstances vary, with a low-pressure, non-salesy invitation to reach out if they have questions about what this means for them (never a sales pitch, never a hint that now is definitively a good or bad time to buy or sell).\n\n" +
-    "Weave any real numbers directly into the sentences — no tables, no graphics, no HTML, every number that matters lives in the writing itself.\n\n" +
-    "STYLE RULES: No hyphens anywhere (words or slashes instead, never a hyphen as a dash or in a compound modifier). No emojis, no hashtags, no clickbait, no artificial urgency, no unsupported claims, no fear mongering, no sensationalism. Conversational, first person, complete paragraphs, roughly a sixth to eighth grade reading level — explain financial or regulatory terms in plain English. Never claim " +
-    `${agentName} personally witnessed or was told something that wasn't actually given to you as true. Match the Voice DNA above.\n` +
+    (trimmedTopic
+      ? `THE NEWS TO REACT TO (as given to you — may be a headline, a topic, a link, or a short description):\n${trimmedTopic}\n\n`
+      : "No specific topic was given for this one, so STEP 0 — pick it yourself. Use web search to find the single most newsworthy, genuinely homeowner-relevant national real estate or economic story from roughly the last 7 to 14 days. Good candidates: a Federal Reserve rate decision (cut, hike, or hold), a significant mortgage-rate move, a bank or lender failure or instability, an inflation or jobs report, recession concerns, notable stock-market volatility, a change to lending requirements or FHA/VA/conventional programs, a government housing initiative, a change in real estate law or regulation, a national housing-inventory or home-price report, a change in affordability, a property-insurance change, a property-tax or federal-tax-policy change, a government shutdown, a change in tariffs or construction costs, a natural disaster affecting housing or insurance markets, or a major real-estate-industry or homebuyer/seller-behavior shift. Pick the one with the clearest, most defensible connection to residential real estate, homeownership, mortgage financing, affordability, property values, or consumer confidence — never force an unrelated story into a real estate narrative, and never manufacture controversy just to make it interesting.\n\n") +
+    "STEP 1 — RESEARCH. Use web search and verify the story against credible independent sources (the Federal Reserve, Bureau of Labor Statistics, Bureau of Economic Analysis, U.S. Treasury, FDIC, FHFA, CFPB, HUD, Freddie Mac, Fannie Mae, NAR, the Mortgage Bankers Association, Reuters, AP, CNBC, Bloomberg, the Wall Street Journal, or similar) rather than relying only on a headline or the topic as given. Confirm who made the announcement or caused the event (WHO), what actually happened in plain language with the real verified numbers (WHAT), when it happened, was announced, and takes effect (WHEN — clearly separate an already-effective change from a scheduled or proposed one), where it applies — the whole country, specific states, specific institutions, specific loan programs, specific categories of homeowner, never assume everyone is equally affected (WHERE), and why it happened, distinguishing the officially stated reason from analyst interpretation or speculation (WHY). Determine whether this is already confirmed, still developing, or speculative/proposed, and never present an old story as breaking news or a proposal as already enacted. Never invent a fact, quote, statistic, date, or source — if something can't be verified, leave it out.\n\n" +
+    "STEP 2 — WHAT IT ACTUALLY MEANS. This is the most important part. Don't just summarize the news — translate it into what it practically means for someone's cost of owning a home, mortgage payment, borrowing costs, affordability, number of buyers in the market, housing inventory, property values, ability to refinance, or confidence in the market, only where a real connection exists (never force an implication the news doesn't support, and clearly separate a direct effect from a merely possible indirect one). Where relevant, note how it could land differently for current homeowners (existing mortgage payments, home equity, refinancing opportunities, insurance costs, property taxes, access to home equity financing — never implying a Federal Reserve move automatically changes an existing fixed-rate mortgage payment; distinguish fixed-rate from adjustable-rate when it matters), prospective buyers (monthly payments, purchasing power, qualification, financing options, competition from other buyers, available inventory), and prospective sellers (buyer demand, number of qualified buyers, competition, time to sell, negotiating conditions) — only cover an audience the news genuinely affects, skip the rest rather than forcing it. Only mention real estate investors when the story has a meaningful, specific connection to investment property; never give personalized investment, legal, or tax advice.\n\n" +
+    "If this concerns the Federal Reserve or mortgage rates specifically: clearly separate the federal funds rate from actual mortgage rates, Treasury bond yields, existing fixed-rate mortgages, adjustable-rate mortgages, HELOCs, and other variable-rate products — a Fed cut does not guarantee mortgage rates fall by the same amount (or at all), and a Fed hike does not guarantee they rise by the same amount; explain that mortgage rates move on their own factors (inflation expectations, bond markets, lender pricing) and may move before, during, or after a Fed announcement. If citing a current mortgage rate, identify its source, reporting date, and loan type, and never present a national average as the rate available to every borrower.\n\n" +
+    "If this concerns a bank failure, recession fear, market volatility, a government shutdown, or other unsettling/developing news: no fear-based language, no sensationalism, no unsupported housing-crash claims, no suggestion that anyone should immediately buy, sell, refinance, or make a major financial decision off a headline alone. Say plainly what's confirmed, what's still uncertain, who's actually affected, and who likely isn't affected at all.\n\n" +
+    "When it genuinely helps understanding, include one simple, clearly labeled numerical example (for instance, how a given mortgage rate changes the monthly principal-and-interest payment on the same loan amount, or how a premium or tax change affects monthly housing cost), using a realistic local home price if you have one, with every assumption — purchase price, down payment, loan amount, rate, term, and anything excluded — stated plainly, clearly labeled as a hypothetical illustration, never a real quote or prediction. Calculate it accurately and skip this section entirely if an example wouldn't add real value.\n\n" +
+    `If there's a genuine, verifiable local angle in ${agentCity} or communities within roughly 15 miles of it, you can mention it briefly using real, current, sourced local data — but never claim the national event has already caused a local market change without evidence, and don't force a full local market report into this; most of these should read as a national-news explainer, not a market update. If there's no measurable local effect yet, it's fine to say that plainly rather than invent one.\n\n` +
+    'STEP 3 — WRITE THE EMAIL. Roughly 300 to 500 words. Open by referencing the news directly and connecting it to the question a homeowner is probably actually asking (never a generic greeting, a personal introduction, or "I hope this finds you well"). Then, as flowing conversational paragraphs, not a labeled Q&A: explain what happened concisely in plain language with the real verified facts; explain why it actually matters and clear up the single most common misconception about it (does this mean rates are coming down, will my payment change, should I be concerned, is this as big a deal as the headline makes it sound); include the numerical example only if one adds real value; cover what it means for the audiences it actually affects (simple natural transitions like "if you already own a home..." are fine, but skip categories it doesn\'t touch); and close by bringing it back to the reader\'s own situation specifically, reminding them that individual circumstances vary and the agent\'s personal opinion (when one was actually given) is opinion, not fact, with a low-pressure, non-salesy invitation to reply if they have questions about what this means for them (never a sales pitch, never a hint that now is definitively a good or bad time to buy or sell, never artificial urgency).\n\n' +
+    'Weave any real numbers directly into the sentences as you go — no tables, no HTML, no rendered graphics or chart placeholders of any kind; every number that matters needs to live in the writing itself, since this must read fine even with images blocked. End with one short, honest source line naming where the facts came from and the reporting period covered (for example: "This is based on Federal Reserve and Freddie Mac data reported this week.").\n\n' +
+    "MANDATORY ACCURACY RULES: never fabricate a news event, statistic, source name, URL, quote, or publication date; never present outdated news as breaking; always distinguish confirmed facts from proposals, speculation, and analyst interpretation; never imply correlation is causation; never make a definitive prediction about home values, mortgage rates, or the economy; never present a hypothetical calculation as an actual mortgage quote or personalized advice; never invent a personal opinion on the agent's behalf when one wasn't given; never introduce political advocacy either direction; and if the underlying event genuinely cannot be verified through research, write the most honest, clearly-hedged version of the email possible rather than inventing certainty.\n\n" +
+    "STYLE RULES: No hyphens anywhere (words or slashes instead, never a hyphen as a dash or in a compound modifier). No emojis, no hashtags, no clickbait, no artificial urgency, no unsupported claims, no fear mongering, no sensationalism, no promotional buttons, no tracking links. Conversational, first person, complete paragraphs, roughly a sixth to eighth grade reading level — explain financial or regulatory terms in plain English, never like a national news organization or academic economist. Never claim " +
+    `${agentName} personally witnessed, was told, or experienced something that wasn't actually given to you as true. Match the Voice DNA above.\n` +
     learnedFeedback +
     EMOTIONAL_INTELLIGENCE_CHECK +
-    "\n\nOutput format:\nSUBJECT OPTIONS:\n1. [one subject line connecting the news to something the reader personally cares about — specific and curiosity driven, never generic clickbait, never just the raw headline]\n2. [a second option]\n3. [a third option]\n\nPREVIEW TEXT:\n[one short preview line under 100 characters that teases the practical relevance without repeating the subject]\n\nEMAIL BODY:\n[the complete email, written as flowing paragraphs, no section headings, no tables, no graphic placeholders]"
+    "\n\nOutput format:\nSUBJECT OPTIONS:\n1. [one subject line connecting the news to something the reader personally cares about — specific and curiosity driven, under 65 characters where practical, never generic clickbait, never just the raw headline]\n2. [a second option]\n3. [a third option]\n\nPREVIEW TEXT:\n[one short preview line under 100 characters that teases the practical relevance without repeating the subject]\n\nEMAIL BODY:\n[the complete email, written as flowing paragraphs, no section headings, no tables, no graphic placeholders]"
   );
 }
 
@@ -6430,6 +6449,9 @@ export const generateMonthlyBatch = createServerFn({ method: "POST" })
     const localLetterAlreadyDone = sourcesThisMonth.has("auto_local_letter");
     const holidayGreetingAlreadyDone = sourcesThisMonth.has("auto_holiday_greeting");
     const marketUpdateAlreadyDone = sourcesThisMonth.has("auto_market_update");
+    // Added 2026-12-11 — the fourth auto email (see buildNewsReactionPrompt's
+    // own comment above). Same dedup pattern as the other three.
+    const newsReactionAlreadyDone = sourcesThisMonth.has("auto_news_reaction");
 
     const batchId = `${data.agentId}-${data.month}-${Date.now()}`;
     const rows: TablesInsert<"generated_posts">[] = [];
@@ -6953,6 +6975,56 @@ export const generateMonthlyBatch = createServerFn({ method: "POST" })
           return null;
         }
       })(),
+      (async (): Promise<TablesInsert<"generated_posts"> | null> => {
+        // Real-estate-only, same reasoning as Market Update — the whole
+        // prompt assumes a homeowner/residential-market audience. Runs every
+        // month (no quarter/holiday-style gate) with no topic supplied, so
+        // buildNewsReactionPrompt picks the story itself — see its own
+        // comment for why that's safe now.
+        if (newsReactionAlreadyDone || !batchIsRE) return null;
+        try {
+          const prompt = buildNewsReactionPrompt({ agentName, agentCity, dna, learnedFeedback });
+          // Same research-heavy budget as Market Update/Local Letter — this
+          // one does its own web-search "pick the story" step first, then
+          // the Five-Ws verification research, before ever writing a word.
+          const raw = await callClaude(anthropicKey, prompt, 3200, { webSearch: true });
+          const sm = raw.match(/SUBJECT OPTIONS:([\s\S]*?)PREVIEW TEXT:/);
+          const pm = raw.match(/PREVIEW TEXT:([\s\S]*?)EMAIL BODY:/);
+          const bm = raw.match(/EMAIL BODY:([\s\S]*)/);
+          const body = cleanCopy((bm ? bm[1]! : raw).trim());
+          if (!body.trim()) {
+            failures.push(`News Reaction email: Claude returned an empty email body`);
+            return null;
+          }
+          const subjectsRaw = sm ? sm[1]!.trim() : "";
+          const subjects = subjectsRaw
+            .split("\n")
+            .filter((s) => s.trim() && /^\d/.test(s.trim()))
+            .map((s) => s.replace(/^\d+\.\s*/, "").trim());
+          const preview = pm ? pm[1]!.trim() : "";
+          return {
+            agent_id: data.agentId,
+            content:
+              (subjects.length ? `SUBJECT OPTIONS:\n${subjects.map((s, i) => `${i + 1}. ${s}`).join("\n")}\n\n` : "") +
+              (preview ? `PREVIEW TEXT: ${preview}\n\n` : "") +
+              body,
+            content_type: "email",
+            title: `National News Reaction — ${monthInfo.monthName} ${monthInfo.year}`,
+            status: "pending",
+            month: data.month,
+            metadata: {
+              batch_id: batchId,
+              month: data.month,
+              goal: "Monthly national real estate/economic news reaction email",
+              source: "auto_news_reaction",
+            },
+          };
+        } catch (err) {
+          // Skip this month's News Reaction email, keep the rest of the batch going.
+          failures.push(`News Reaction email: ${err instanceof Error ? err.message : String(err)}`);
+          return null;
+        }
+      })(),
     ]);
     for (const r of autoEmailResults) if (r) rows.push(r);
 
@@ -7014,6 +7086,9 @@ const BATCH_CONTENT_SOURCES = new Set([
   "auto_local_letter",
   "auto_holiday_greeting",
   "auto_market_update",
+  // Added 2026-12-11 — the fourth auto email (News Reaction), same reasoning
+  // as the three entries just above.
+  "auto_news_reaction",
 ]);
 
 // Deletes a month's generated content for one agent so it can be

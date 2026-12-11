@@ -1846,17 +1846,24 @@ function buildBrandGraphicPrompt(opts: {
   // word below exactly as it's always read for a real estate agent.
   profession?: string | undefined;
 }): string {
-  // Added 2026-11-16 per Mike's "that CTA or call to action needs to be
-  // embedded through all of the profile headers... so that it's sunk
-  // throughout" — when the agent's given their own CTA, it replaces the
-  // raw phone/website/email join as the contact line text (still rendered
-  // the same way in the design), same idea as buildBioContextBlock above.
-  const contactLine = opts.contactCta.trim()
-    ? opts.contactCta.trim()
-    : [opts.phone, opts.website, opts.email]
-        .map((s) => s.trim())
-        .filter(Boolean)
-        .join("   •   ");
+  // CHANGED 2026-12-11 per Mike, working off a reference banner he sent
+  // (a Dallas relocation agent's real channel art) and asked to adjust
+  // every client's banner toward: "you need the call text, and then you
+  // need the email... easy to see, easy to get... we should also put in
+  // our website... based upon what's in their profile." Phone, website,
+  // and email are now ALWAYS rendered as their own distinct, icon-labeled
+  // lines pulled straight from this agent's saved profile — no longer
+  // silently replaced by a Contact CTA sentence the way this worked since
+  // 2026-11-16 ("that CTA... needs to be embedded through all of the
+  // profile headers"). A CTA phrase, if the agent has one, is now an EXTRA
+  // short line alongside the real contact info, never a swap-in for it —
+  // Mike's new instruction is specifically that the real phone/email/
+  // website must be "easy to see, easy to get," which a CTA replacing them
+  // outright would work against.
+  const phoneLine = opts.phone.trim();
+  const emailLine = opts.email.trim();
+  const websiteLine = opts.website.trim();
+  const ctaLine = opts.contactCta.trim();
 
   const isRE = isRealEstateProfession(opts.profession);
   const personLabel = isRE ? "real estate agent" : (opts.profession ?? "").trim() || "real estate agent";
@@ -1880,12 +1887,17 @@ IMAGES PROVIDED: The first image is this agent's real headshot — use their act
 TEXT TO RENDER (exact spelling, bold and perfectly legible, real typography — not garbled or approximated):
 Name: "${opts.name}"
 Tagline: "${opts.tagline}"
-${contactLine ? `Contact line (small, in a clean row, can include simple minimal icons): "${contactLine}"` : ""}
+${phoneLine ? `Call/Text line, its own short line with a small phone-handset icon before it, never merged with the email or website: "CALL/TEXT ${phoneLine}"` : ""}
+${emailLine ? `Email line, its own short line with a small envelope icon before it: "${emailLine}"` : ""}
+${websiteLine ? `Website line, its own short line with a small globe or browser icon before it: "${websiteLine}"` : ""}
+${ctaLine ? `Short call-to-action phrase, placed just above or beside the contact lines as an extra line of enthusiasm — it never replaces the Call/Text, Email, or Website lines above: "${ctaLine}"` : ""}
 ${opts.licenseNumber.trim() ? `License line (small, subtle): "License #${opts.licenseNumber.trim()}"` : ""}
 
-CRITICAL COMPOSITION CONSTRAINT — read this twice, it has gone wrong twice already: This image gets cropped TWICE after you generate it — first down to a wide banner shape, then AGAIN by YouTube and Facebook themselves, which each silently crop further to their own "safe area" on top of that. The first attempt at this came back with the agent's name running almost the full width of the image and a logo sitting right at the very top — both sliced off. The NEXT attempt fixed that, but still came back with the contact line (phone / website / email) and the logo both running too far to the right — the email address and the logo got sliced off along the right edge. Do not repeat either mistake. Be far more conservative than feels natural: picture a thin letterboxed strip sitting in the dead center of the frame — only about 32% of the full width, and only about 16% of the full height, like a narrow short rectangle floating in the middle of a much bigger canvas. The headshot, the agent's name, the tagline, the contact line, and the license line must ALL sit entirely inside that thin center strip, with clear, visible breathing room on ALL FOUR sides between them and the strip's own edges — nowhere close to touching it, including the right edge. The contact line (phone / website / email together) is usually the single widest piece of text in the whole design — treat it as the thing most likely to overflow, and keep it noticeably narrower than the strip itself, never stretching to fill it. If the name or the contact line is more than about a third of the strip's own width, it is too big — shrink it. The logo, if there is one, must sit inside that same center strip too, close to the vertical and horizontal center — never in a corner, and never near the left or right edge of the strip, since that is exactly where the last version got cut off. Everything outside that center strip — which is MOST of the image — is pure background: gradient, texture, color, or (for the photo-backdrop style) the backdrop photo itself, and it must look fully complete and intentional on its own, as if everything outside the strip will be sliced away entirely, because it will be. When in doubt, make every element smaller and closer to dead center than feels right — err on the side of too small and too central rather than risk another cut-off edge.
+SUBSCRIBE CALLOUT (new, required on every design, per Mike: "that needs to absolutely be there"): somewhere in the open background space toward the right side of the frame, clear of the headshot and clear of the center text block, add a small, clean subscribe callout: a bold red rounded badge (a rounded square or circle) containing a simple white right-pointing play triangle — a generic, universal "video" glyph, not any single company's exact logo artwork — paired with the word "SUBSCRIBE" in bold, and just beneath or beside it, a small simple bell-outline icon with the words "AND TURN ON NOTIFICATIONS" in a lighter weight underneath. This is a decorative flourish for the wide desktop view of the banner, not core identity content — unlike the headshot/name/contact lines above, it does NOT need to sit inside the thin center strip described below, and it's fine if it sits further out toward the right edge the way a real YouTube channel banner's subscribe graphic does.
 
-Landscape orientation. No watermarks, no stock-photo text, no placeholder text of any kind.`;
+CRITICAL COMPOSITION CONSTRAINT — read this twice, it has gone wrong twice already: This image gets cropped TWICE after you generate it — first down to a wide banner shape, then AGAIN by YouTube and Facebook themselves, which each silently crop further to their own "safe area" on top of that. The first attempt at this came back with the agent's name running almost the full width of the image and a logo sitting right at the very top — both sliced off. The NEXT attempt fixed that, but still came back with the contact info and the logo both running too far to the right — the email address and the logo got sliced off along the right edge. Do not repeat either mistake. Be far more conservative than feels natural: picture a thin letterboxed strip sitting in the dead center of the frame — only about 32% of the full width, and only about 16% of the full height, like a narrow short rectangle floating in the middle of a much bigger canvas. The headshot, the agent's name, the tagline, the Call/Text line, the Email line, the Website line, and the license line must ALL sit entirely inside that thin center strip (stacked vertically if needed — three short contact lines stacked is still far narrower than one wide joined line would be), with clear, visible breathing room on ALL FOUR sides between them and the strip's own edges — nowhere close to touching it, including the right edge. Each contact line is usually the widest text in the design — treat it as the thing most likely to overflow, and keep every one of them noticeably narrower than the strip itself, never stretching to fill it. If the name or a contact line is more than about a third of the strip's own width, it is too big — shrink it. The logo, if there is one, must sit inside that same center strip too, close to the vertical and horizontal center — never in a corner, and never near the left or right edge of the strip, since that is exactly where the last version got cut off. The ONE exception to all of this is the SUBSCRIBE CALLOUT described above — that one element is allowed to sit outside the center strip, out toward the right side of the frame. Everything else outside that center strip is pure background: gradient, texture, color, or (for the photo-backdrop style) the backdrop photo itself, and it must look fully complete and intentional on its own, as if everything outside the strip (other than the subscribe callout) will be sliced away entirely, because it will be. When in doubt, make every element smaller and closer to dead center than feels right — err on the side of too small and too central rather than risk another cut-off edge.
+
+Landscape orientation. No watermarks, no stock-photo text, no placeholder text of any kind. Do not add an "As seen on" row of press/media logos — this agent doesn't have press features to show, so skip that element entirely even though a reference banner might have one.`;
 }
 
 // Refine/re-prompt (2026-11-16) — per Mike: "you need the ability to
@@ -1914,12 +1926,13 @@ function buildBrandGraphicRefinementPrompt(opts: {
   // Profession (2026-12-02) — see buildBrandGraphicPrompt above.
   profession?: string | undefined;
 }): string {
-  const contactLine = opts.contactCta.trim()
-    ? opts.contactCta.trim()
-    : [opts.phone, opts.website, opts.email]
-        .map((s) => s.trim())
-        .filter(Boolean)
-        .join("   •   ");
+  // See the matching comment in buildBrandGraphicPrompt above (2026-12-11) —
+  // same change here: phone/email/website are always their own distinct
+  // lines, a CTA is additive, never a replacement.
+  const phoneLine = opts.phone.trim();
+  const emailLine = opts.email.trim();
+  const websiteLine = opts.website.trim();
+  const ctaLine = opts.contactCta.trim();
 
   const personLabel = isRealEstateProfession(opts.profession)
     ? "real estate agent"
@@ -1942,12 +1955,17 @@ IMAGES PROVIDED: The first image is the existing design to edit (described above
 TEXT TO RENDER (keep exactly as in the existing design unless the requested change says to alter it — exact spelling, bold and perfectly legible, real typography):
 Name: "${opts.name}"
 Tagline: "${opts.tagline}"
-${contactLine ? `Contact line: "${contactLine}"` : ""}
+${phoneLine ? `Call/Text line, its own short line with a small phone-handset icon before it: "CALL/TEXT ${phoneLine}"` : ""}
+${emailLine ? `Email line, its own short line with a small envelope icon before it: "${emailLine}"` : ""}
+${websiteLine ? `Website line, its own short line with a small globe or browser icon before it: "${websiteLine}"` : ""}
+${ctaLine ? `Short call-to-action phrase, an extra line near the contact lines — never a replacement for Call/Text, Email, or Website: "${ctaLine}"` : ""}
 ${opts.licenseNumber.trim() ? `License line: "License #${opts.licenseNumber.trim()}"` : ""}
 
-CRITICAL COMPOSITION CONSTRAINT (apply this even if the existing design above doesn't fully follow it — do not just copy its current positioning if it's too close to an edge): This image gets cropped TWICE after you generate it — first down to a wide banner shape, then AGAIN by YouTube and Facebook themselves, which each crop further to their own "safe area." The design you're refining may still have the contact line (phone / website / email) or the logo running too close to the right edge — that specific mistake has already caused a cut-off banner once, so actively check for and fix it even if it isn't what the agent asked you to change. Picture a thin letterboxed strip sitting in the dead center of the frame — only about 32% of the full width, and only about 16% of the full height. The headshot and ALL text (name, tagline, contact line, license) must sit entirely inside that thin center strip, with clear breathing room from ALL FOUR of its edges — not touching any of them, including the right edge. The contact line is usually the widest piece of text in the design — keep it noticeably narrower than the strip, never stretching to fill it. The logo stays inside that same center strip too, close to the horizontal and vertical center — never in a corner and never near the left or right edge. If the existing design already has something crowding an edge (a logo near the top or side, text running near the full width), treat fixing that as part of making the requested change look right, even if the agent didn't explicitly ask for it — a design that gets cut off in actual use was never really "working" to begin with.
+SUBSCRIBE CALLOUT (required on every design, per Mike: "that needs to absolutely be there" — add this even if the existing design above doesn't have one yet and it isn't what the agent explicitly asked to change, the same way the edge-crowding fix below gets force-applied): somewhere in the open background space toward the right side of the frame, clear of the headshot and the center text block, there must be a small, clean subscribe callout — a bold red rounded badge with a simple white right-pointing play triangle inside it (a generic "video" glyph, not any single company's exact logo artwork), paired with the word "SUBSCRIBE" in bold, and just beneath or beside it, a small bell-outline icon with "AND TURN ON NOTIFICATIONS" in a lighter weight. If one is missing, add it as part of this edit. This is a decorative flourish, not core identity content — it does NOT need to sit inside the thin center strip described below.
 
-Landscape orientation. No watermarks, no stock-photo text, no placeholder text of any kind.`;
+CRITICAL COMPOSITION CONSTRAINT (apply this even if the existing design above doesn't fully follow it — do not just copy its current positioning if it's too close to an edge): This image gets cropped TWICE after you generate it — first down to a wide banner shape, then AGAIN by YouTube and Facebook themselves, which each crop further to their own "safe area." The design you're refining may still have the contact info or the logo running too close to the right edge — that specific mistake has already caused a cut-off banner once, so actively check for and fix it even if it isn't what the agent asked you to change. Picture a thin letterboxed strip sitting in the dead center of the frame — only about 32% of the full width, and only about 16% of the full height. The headshot and ALL text (name, tagline, Call/Text line, Email line, Website line, license — stacked vertically if needed) must sit entirely inside that thin center strip, with clear breathing room from ALL FOUR of its edges — not touching any of them, including the right edge. Each contact line is usually the widest text in the design — keep every one of them noticeably narrower than the strip, never stretching to fill it. The logo stays inside that same center strip too, close to the horizontal and vertical center — never in a corner and never near the left or right edge. The ONE exception is the SUBSCRIBE CALLOUT above, which is allowed to sit outside the center strip toward the right side of the frame. If the existing design already has something crowding an edge (a logo near the top or side, text running near the full width), treat fixing that as part of making the requested change look right, even if the agent didn't explicitly ask for it — a design that gets cut off in actual use was never really "working" to begin with.
+
+Landscape orientation. No watermarks, no stock-photo text, no placeholder text of any kind. Do not add an "As seen on" row of press/media logos unless this agent genuinely has press features on file — skip that element by default.`;
 }
 
 // Added 2026-12-04 per Mike (Puja Yagnik's account): "Generate graphics"

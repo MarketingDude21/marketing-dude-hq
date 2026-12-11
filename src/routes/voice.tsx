@@ -243,22 +243,99 @@ function drawCircleClipped(
   ctx.restore();
 }
 
+// A logo file that's already been through stripFlatBackground is a canvas,
+// not an HTMLImageElement — both are valid drawImage sources, this just
+// reads their dimensions uniformly.
+type DrawableImage = HTMLImageElement | HTMLCanvasElement;
+function drawableWidth(img: DrawableImage): number {
+  return "naturalWidth" in img ? img.naturalWidth : img.width;
+}
+function drawableHeight(img: DrawableImage): number {
+  return "naturalHeight" in img ? img.naturalHeight : img.height;
+}
+
 // object-fit: contain — scales `img` down (never up, never cropped) to fit
 // inside the x/y/w/h box, centered. Used for the logo, whose own proportions
 // (never square) must never be stretched or cropped the way drawImageCover
 // would.
 function drawImageContain(
   ctx: CanvasRenderingContext2D,
-  img: HTMLImageElement,
+  img: DrawableImage,
   x: number,
   y: number,
   w: number,
   h: number,
 ) {
-  const scale = Math.min(w / img.naturalWidth, h / img.naturalHeight, 1);
-  const dw = img.naturalWidth * scale;
-  const dh = img.naturalHeight * scale;
+  const iw = drawableWidth(img);
+  const ih = drawableHeight(img);
+  const scale = Math.min(w / iw, h / ih, 1);
+  const dw = iw * scale;
+  const dh = ih * scale;
   ctx.drawImage(img, x + (w - dw) / 2, y + (h - dh) / 2, dw, dh);
+}
+
+// FIXED (2026-12-11) — per Mike, live-reproduced on Puja Yagnik's real
+// account: "you have the white background, you didn't strip off the logo
+// on the PNG, so you have a big white box to the left." Confirmed by
+// fetching her actual uploaded file (named "Desktop_Transparent__Logo.png")
+// and sampling it directly: every pixel in the entire 1000x1000 image has
+// alpha=255 — it is NOT transparent anywhere, despite the filename. That's
+// a mislabeled export (flattened onto white in whatever tool made it), not
+// something a prompt or a "please re-upload a transparent PNG" ask can fix
+// reliably — agents will keep uploading files like this. So the
+// deterministic compositor now defends itself: before drawing a logo,
+// sample its four corners; if they're opaque and agree with each other
+// (a real flat background, not just a photo with light corners), key that
+// color out to transparent with a soft feather at the edge so anti-aliased
+// logo edges don't get a hard halo. A logo that's already properly
+// transparent (any corner alpha < 250) or that has a non-flat/photo-like
+// background is returned untouched.
+function stripFlatBackground(img: HTMLImageElement): DrawableImage {
+  const w = img.naturalWidth;
+  const h = img.naturalHeight;
+  if (!w || !h) return img;
+  const probe = document.createElement("canvas");
+  probe.width = w;
+  probe.height = h;
+  const pctx = probe.getContext("2d");
+  if (!pctx) return img;
+  pctx.drawImage(img, 0, 0);
+  let full: ImageData;
+  try {
+    full = pctx.getImageData(0, 0, w, h);
+  } catch {
+    // A CORS-tainted canvas can't be read back — fall back to drawing the
+    // logo as-is rather than losing it entirely.
+    return img;
+  }
+  const data = full.data;
+  const cornerAt = (x: number, y: number) => {
+    const i = (y * w + x) * 4;
+    return [data[i] ?? 0, data[i + 1] ?? 0, data[i + 2] ?? 0, data[i + 3] ?? 0] as const;
+  };
+  const corners = [cornerAt(0, 0), cornerAt(w - 1, 0), cornerAt(0, h - 1), cornerAt(w - 1, h - 1)];
+  if (corners.some((c) => c[3] < 250)) return img; // already has real transparency
+  const [r0, g0, b0] = corners[0] ?? [0, 0, 0, 0];
+  const cornersAgree = corners.every(
+    (c) => Math.abs(c[0] - r0) < 12 && Math.abs(c[1] - g0) < 12 && Math.abs(c[2] - b0) < 12,
+  );
+  if (!cornersAgree) return img; // not a flat background — don't touch a real photo
+
+  const tolerance = 24;
+  const feather = 16;
+  for (let i = 0; i < data.length; i += 4) {
+    const dr = (data[i] ?? 0) - r0;
+    const dg = (data[i + 1] ?? 0) - g0;
+    const db = (data[i + 2] ?? 0) - b0;
+    const dist = Math.sqrt(dr * dr + dg * dg + db * db);
+    if (dist <= tolerance) {
+      data[i + 3] = 0;
+    } else if (dist <= tolerance + feather) {
+      data[i + 3] = Math.round((data[i + 3] ?? 0) * ((dist - tolerance) / feather));
+    }
+  }
+  pctx.putImageData(full, 0, 0);
+  return probe;
 }
 
 async function renderYouTubeBannerDeterministic(opts: {
@@ -297,14 +374,21 @@ async function renderYouTubeBannerDeterministic(opts: {
   // out there, not crowded in with everything else.
   if (logo) {
     const pad = 24;
-    drawImageContain(ctx, logo, pad, YT_SAFE_Y, Math.max(0, YT_SAFE_X - pad * 2), YT_SAFE_H);
+    const cleanLogo = stripFlatBackground(logo);
+    drawImageContain(ctx, cleanLogo, pad, YT_SAFE_Y, Math.max(0, YT_SAFE_X - pad * 2), YT_SAFE_H);
   }
 
   // Headshot — a real circular crop of the agent's actual photo, never an
   // AI redraw, so it's always their real face and never larger than this
   // fixed diameter can make it. 180px against a 423px-tall safe box leaves
   // ~120px of clear margin above and below — comfortably inside, not "close
-  // to the edge."
+  // to the edge." REVERTED (2026-12-11) — per Mike: the earlier pass today
+  // also re-centered this whole group within the safe box, which wasn't
+  // what he asked for — "the actual image of the person is always in the
+  // middle... why are we working backwards." The layout/positioning here
+  // was never the complaint; the white box behind an untransparent logo
+  // was. Back to the original fixed-left position, unchanged from before
+  // today — only the logo's own background-stripping (above) is new.
   const headshotDiameter = 180;
   const headshotMarginLeft = 36;
   let textLeftX = YT_SAFE_X + headshotMarginLeft;

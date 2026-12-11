@@ -87,7 +87,7 @@ export const listMarketingAgents = createServerFn({ method: "GET" })
       .from("agents")
       .select("id, full_name, market_area, email, voice_summary")
       .order("full_name", { ascending: true });
-    if (error) throw error;
+    if (error) throw new Error(supabaseErrorMessage(error, "Something went wrong saving this."));
     return data;
   });
 
@@ -116,7 +116,7 @@ export const resolveAgentByEmail = createServerFn({ method: "GET" })
       .select("id, full_name, email")
       .eq("email", data.email.toLowerCase().trim())
       .maybeSingle();
-    if (error) throw error;
+    if (error) throw new Error(supabaseErrorMessage(error, "Something went wrong saving this."));
     if (!agent) return null;
     return { id: agent.id, name: agent.full_name ?? agent.email ?? "Unnamed agent", email: agent.email ?? null };
   });
@@ -145,6 +145,26 @@ export function sortAgentsByLastName<T extends { name: string }>(agents: T[]): T
     const byLast = lastNameKey(a.name).localeCompare(lastNameKey(b.name));
     return byLast !== 0 ? byLast : a.name.localeCompare(b.name);
   });
+}
+
+// Added 2026-12-11 chasing Mike's "no emails are coming out for January"
+// report. Root cause of the "[object Object]" he actually saw on screen: a
+// Supabase query's `error` is a plain object ({message, code, details,
+// hint}), never a real `Error` instance — `throw error` on one of these
+// used to reject with something the client's `reason instanceof Error ?
+// reason.message : String(reason)` check falls through on, and
+// String(plainObject) always gives the literal text "[object Object]" with
+// zero information in it. This repo has 150+ other `if (x) throw x;`
+// call sites with Supabase errors that have the exact same latent bug —
+// flagged to Mike as a separate, scoped hardening pass rather than mass-
+// edited here under time pressure with no chance to test each one; this
+// helper is the fix for generateMonthlyBatch specifically today, and the
+// pattern every future fix of this class should reuse.
+export function supabaseErrorMessage(
+  error: { message?: string | null | undefined } | null | undefined,
+  fallback: string,
+): string {
+  return (error && typeof error.message === "string" && error.message.trim()) || fallback;
 }
 
 // Admin-only — added 2026-11-26 per Mike's "Choose an agent" screen request:
@@ -176,7 +196,7 @@ export const getAgentApprovalDots = createServerFn({ method: "GET" })
       .from("generated_posts")
       .select("agent_id, month, status")
       .eq("archived", false);
-    if (error) throw error;
+    if (error) throw new Error(supabaseErrorMessage(error, "Something went wrong saving this."));
     // month is nullable in the schema even though every real generated post
     // has one set — filtering those out here (rather than widening every
     // type below to `string | null`) means there's nothing to actually do
@@ -242,8 +262,7 @@ export const deleteAgent = createServerFn({ method: "POST" })
     await supabaseAdmin.from("agent_photos").delete().eq("agent_id", agentId);
 
     const { error: agentDeleteErr } = await supabaseAdmin.from("agents").delete().eq("id", agentId);
-    if (agentDeleteErr) throw agentDeleteErr;
-
+    if (agentDeleteErr) throw new Error(supabaseErrorMessage(agentDeleteErr, "Couldn't delete this agent."));
     // Also removes the Supabase Auth login itself, not just the agents row
     // — otherwise the person could still sign in (they'd just land on
     // "not set up in Monthly Marketing yet"), and the email stays tied up
@@ -253,7 +272,7 @@ export const deleteAgent = createServerFn({ method: "POST" })
     // deleted at this point regardless.
     const { error: authErr } = await supabaseAdmin.auth.admin.deleteUser(agentId);
     if (authErr && !/not.*found/i.test(authErr.message ?? "")) {
-      throw authErr;
+      throw new Error(supabaseErrorMessage(authErr, "Couldn't remove this agent's login."));
     }
     return { ok: true };
   });
@@ -331,7 +350,7 @@ async function agentHasGeneratedContent(agentId: string): Promise<boolean> {
     .from("generated_posts")
     .select("id", { count: "exact", head: true })
     .eq("agent_id", agentId);
-  if (error) throw error;
+  if (error) throw new Error(supabaseErrorMessage(error, "Something went wrong saving this."));
   return (count ?? 0) > 0;
 }
 
@@ -348,8 +367,7 @@ export const getOnboardingProgress = createServerFn({ method: "POST" })
       .select("voice_summary, headshot_url, logo_url, onboarding_legacy")
       .eq("id", data.agentId)
       .maybeSingle();
-    if (error) throw error;
-
+    if (error) throw new Error(supabaseErrorMessage(error, "Something went wrong saving this."));
     if (row?.onboarding_legacy) {
       return {
         legacy: true,
@@ -368,7 +386,7 @@ export const getOnboardingProgress = createServerFn({ method: "POST" })
       .select("id", { count: "exact", head: true })
       .eq("agent_id", data.agentId)
       .eq("media_type", "photo");
-    if (photoErr) throw photoErr;
+    if (photoErr) throw new Error(supabaseErrorMessage(photoErr, "Couldn't load this photo."));
     const step2Photos = (photoCount ?? 0) >= MIN_ONBOARDING_PHOTOS;
 
     const contentCreated = await agentHasGeneratedContent(data.agentId);
@@ -669,8 +687,7 @@ async function assignSuggestedMedia(
     .eq("status", "available")
     .order("created_at", { ascending: true })
     .limit(50);
-  if (error) throw error;
-
+  if (error) throw new Error(supabaseErrorMessage(error, "Something went wrong saving this."));
   type Candidate = { key: string; category: string; pick: SuggestedMediaPick };
 
   const candidates: Candidate[] = (data ?? [])
@@ -820,7 +837,7 @@ export const listMarketingPosts = createServerFn({ method: "GET" })
       .order("id", { ascending: true });
     if (data.month) query = query.eq("month", data.month);
     const { data: posts, error } = await query;
-    if (error) throw error;
+    if (error) throw new Error(supabaseErrorMessage(error, "Something went wrong saving this."));
     return (posts ?? []) as unknown as PostRow[];
   });
 
@@ -947,15 +964,14 @@ export const approveBatch = createServerFn({ method: "POST" })
       .select("id, metadata")
       .eq("agent_id", data.agentId)
       .eq("metadata->>batch_id", data.batchId);
-    if (fetchErr) throw fetchErr;
+    if (fetchErr) throw new Error(supabaseErrorMessage(fetchErr, "Couldn't load the requested data."));
     const ids = (rows ?? []).map((r) => r.id);
     if (!ids.length) return { ok: true, updated: 0 };
     const { error } = await supabaseAdmin
       .from("generated_posts")
       .update({ status: "approved", updated_at: new Date().toISOString() })
       .in("id", ids);
-    if (error) throw error;
-
+    if (error) throw new Error(supabaseErrorMessage(error, "Something went wrong saving this."));
     // Same auto-mark-used behavior as the single-post approve path, applied
     // to the whole batch at once, across both photo sources.
     await markAttachedMediaUsedForBatch(supabaseAdmin, data.agentId, rows ?? []);
@@ -982,15 +998,14 @@ export const approveAllPending = createServerFn({ method: "POST" })
       .neq("status", "approved");
     if (data.month) query = query.eq("month", data.month);
     const { data: rows, error: fetchErr } = await query;
-    if (fetchErr) throw fetchErr;
+    if (fetchErr) throw new Error(supabaseErrorMessage(fetchErr, "Couldn't load the requested data."));
     const ids = (rows ?? []).map((r) => r.id);
     if (!ids.length) return { ok: true, updated: 0 };
     const { error } = await supabaseAdmin
       .from("generated_posts")
       .update({ status: "approved", updated_at: new Date().toISOString() })
       .in("id", ids);
-    if (error) throw error;
-
+    if (error) throw new Error(supabaseErrorMessage(error, "Something went wrong saving this."));
     await markAttachedMediaUsedForBatch(supabaseAdmin, data.agentId, rows ?? []);
 
     return { ok: true, updated: ids.length };
@@ -1007,7 +1022,7 @@ export const listMarketingMonths = createServerFn({ method: "GET" })
       .from("generated_posts")
       .select("month")
       .eq("agent_id", data.agentId);
-    if (error) throw error;
+    if (error) throw new Error(supabaseErrorMessage(error, "Something went wrong saving this."));
     const months = Array.from(new Set((rows ?? []).map((r) => r.month).filter((m): m is string => Boolean(m))));
     months.sort();
     months.reverse();
@@ -1030,7 +1045,7 @@ export const updateMarketingPost = createServerFn({ method: "POST" })
       .select("agent_id, content, metadata")
       .eq("id", data.postId)
       .maybeSingle();
-    if (fetchErr) throw fetchErr;
+    if (fetchErr) throw new Error(supabaseErrorMessage(fetchErr, "Couldn't load the requested data."));
     if (!existing || existing.agent_id !== data.agentId) {
       throw new Error("Post not found for this agent.");
     }
@@ -1042,8 +1057,7 @@ export const updateMarketingPost = createServerFn({ method: "POST" })
     if (data.status !== undefined) update.status = data.status;
 
     const { error } = await supabaseAdmin.from("generated_posts").update(update).eq("id", data.postId);
-    if (error) throw error;
-
+    if (error) throw new Error(supabaseErrorMessage(error, "Something went wrong saving this."));
     // Log a direct manual edit as a learning signal too — added 2026-09-29
     // per Mike: "Regardless of whether they edit the post themselves and
     // rewrite it or speak into the mic or AI to give it feedback it needs to
@@ -1096,7 +1110,7 @@ export const setPostMedia = createServerFn({ method: "POST" })
       .select("agent_id, metadata")
       .eq("id", data.postId)
       .maybeSingle();
-    if (fetchErr) throw fetchErr;
+    if (fetchErr) throw new Error(supabaseErrorMessage(fetchErr, "Couldn't load the requested data."));
     if (!existing || existing.agent_id !== data.agentId) {
       throw new Error("Post not found for this agent.");
     }
@@ -1110,7 +1124,7 @@ export const setPostMedia = createServerFn({ method: "POST" })
         .select("id, url, media_type, agent_id")
         .eq("id", data.mediaId)
         .maybeSingle();
-      if (mediaErr) throw mediaErr;
+      if (mediaErr) throw new Error(supabaseErrorMessage(mediaErr, "Couldn't load this media item."));
       if (!media || media.agent_id !== data.agentId) {
         throw new Error("That media item doesn't belong to this agent.");
       }
@@ -1136,8 +1150,7 @@ export const setPostMedia = createServerFn({ method: "POST" })
       .from("generated_posts")
       .update({ metadata: nextMetadata, updated_at: new Date().toISOString() })
       .eq("id", data.postId);
-    if (error) throw error;
-
+    if (error) throw new Error(supabaseErrorMessage(error, "Something went wrong saving this."));
     if (data.mediaId !== prevMediaId) {
       await supabaseAdmin.from("feedback_history").insert({
         agent_id: data.agentId,
@@ -1172,7 +1185,7 @@ export const setPostDrivePhoto = createServerFn({ method: "POST" })
       .select("agent_id, metadata")
       .eq("id", data.postId)
       .maybeSingle();
-    if (fetchErr) throw fetchErr;
+    if (fetchErr) throw new Error(supabaseErrorMessage(fetchErr, "Couldn't load the requested data."));
     if (!existing || existing.agent_id !== data.agentId) {
       throw new Error("Post not found for this agent.");
     }
@@ -1193,8 +1206,7 @@ export const setPostDrivePhoto = createServerFn({ method: "POST" })
       .from("generated_posts")
       .update({ metadata: nextMetadata, updated_at: new Date().toISOString() })
       .eq("id", data.postId);
-    if (error) throw error;
-
+    if (error) throw new Error(supabaseErrorMessage(error, "Something went wrong saving this."));
     await supabaseAdmin.from("feedback_history").insert({
       agent_id: data.agentId,
       post_id: data.postId,
@@ -1326,7 +1338,7 @@ export const setPostUnsplashPhoto = createServerFn({ method: "POST" })
       .select("agent_id, metadata")
       .eq("id", data.postId)
       .maybeSingle();
-    if (fetchErr) throw fetchErr;
+    if (fetchErr) throw new Error(supabaseErrorMessage(fetchErr, "Couldn't load the requested data."));
     if (!existing || existing.agent_id !== data.agentId) {
       throw new Error("Post not found for this agent.");
     }
@@ -1346,8 +1358,7 @@ export const setPostUnsplashPhoto = createServerFn({ method: "POST" })
       .from("generated_posts")
       .update({ metadata: nextMetadata, updated_at: new Date().toISOString() })
       .eq("id", data.postId);
-    if (error) throw error;
-
+    if (error) throw new Error(supabaseErrorMessage(error, "Something went wrong saving this."));
     await supabaseAdmin.from("feedback_history").insert({
       agent_id: data.agentId,
       post_id: data.postId,
@@ -1415,7 +1426,7 @@ async function requireEmailPost(agentId: string, postId: string): Promise<EmailP
     .select("agent_id, content_type, metadata")
     .eq("id", postId)
     .maybeSingle();
-  if (error) throw error;
+  if (error) throw new Error(supabaseErrorMessage(error, "Something went wrong saving this."));
   if (!existing || existing.agent_id !== agentId) {
     throw new Error("Post not found for this agent.");
   }
@@ -1436,7 +1447,7 @@ async function writeEmailPhotos(postId: string, photos: EmailPhoto[]): Promise<v
     .select("metadata")
     .eq("id", postId)
     .maybeSingle();
-  if (fetchErr) throw fetchErr;
+  if (fetchErr) throw new Error(supabaseErrorMessage(fetchErr, "Couldn't load the requested data."));
   const nextMetadata = {
     ...((existing?.metadata as Record<string, unknown> | null) ?? {}),
     email_photos: photos,
@@ -1445,7 +1456,7 @@ async function writeEmailPhotos(postId: string, photos: EmailPhoto[]): Promise<v
     .from("generated_posts")
     .update({ metadata: nextMetadata, updated_at: new Date().toISOString() })
     .eq("id", postId);
-  if (error) throw error;
+  if (error) throw new Error(supabaseErrorMessage(error, "Something went wrong saving this."));
 }
 
 // Adds a photo from the agent's own native Media Library — re-verifies the
@@ -1468,7 +1479,7 @@ export const addEmailPhotoFromLibrary = createServerFn({ method: "POST" })
       .select("id, url, media_type, agent_id")
       .eq("id", data.mediaId)
       .maybeSingle();
-    if (mediaErr) throw mediaErr;
+    if (mediaErr) throw new Error(supabaseErrorMessage(mediaErr, "Couldn't load this media item."));
     if (!media || media.agent_id !== data.agentId || !media.url) {
       throw new Error("That media item doesn't belong to this agent.");
     }
@@ -1679,7 +1690,7 @@ async function requireReelPost(agentId: string, postId: string): Promise<ReelPho
     .select("agent_id, content_type, metadata")
     .eq("id", postId)
     .maybeSingle();
-  if (error) throw error;
+  if (error) throw new Error(supabaseErrorMessage(error, "Something went wrong saving this."));
   if (!existing || existing.agent_id !== agentId) {
     throw new Error("Post not found for this agent.");
   }
@@ -1699,7 +1710,7 @@ async function writeReelPhotos(postId: string, photos: ReelPhoto[]): Promise<voi
     .select("metadata")
     .eq("id", postId)
     .maybeSingle();
-  if (fetchErr) throw fetchErr;
+  if (fetchErr) throw new Error(supabaseErrorMessage(fetchErr, "Couldn't load the requested data."));
   const nextMetadata = {
     ...((existing?.metadata as Record<string, unknown> | null) ?? {}),
     reel_photos: photos,
@@ -1708,7 +1719,7 @@ async function writeReelPhotos(postId: string, photos: ReelPhoto[]): Promise<voi
     .from("generated_posts")
     .update({ metadata: nextMetadata, updated_at: new Date().toISOString() })
     .eq("id", postId);
-  if (error) throw error;
+  if (error) throw new Error(supabaseErrorMessage(error, "Something went wrong saving this."));
 }
 
 export const addReelPhotoFromLibrary = createServerFn({ method: "POST" })
@@ -1727,7 +1738,7 @@ export const addReelPhotoFromLibrary = createServerFn({ method: "POST" })
       .select("id, url, media_type, agent_id")
       .eq("id", data.mediaId)
       .maybeSingle();
-    if (mediaErr) throw mediaErr;
+    if (mediaErr) throw new Error(supabaseErrorMessage(mediaErr, "Couldn't load this media item."));
     if (!media || media.agent_id !== data.agentId || !media.url) {
       throw new Error("That media item doesn't belong to this agent.");
     }
@@ -1826,7 +1837,7 @@ export const submitMarketingFeedback = createServerFn({ method: "POST" })
       .select("agent_id")
       .eq("id", data.postId)
       .maybeSingle();
-    if (fetchErr) throw fetchErr;
+    if (fetchErr) throw new Error(supabaseErrorMessage(fetchErr, "Couldn't load the requested data."));
     if (!existing || existing.agent_id !== data.agentId) {
       throw new Error("Post not found for this agent.");
     }
@@ -1837,7 +1848,7 @@ export const submitMarketingFeedback = createServerFn({ method: "POST" })
       rating: data.rating ?? null,
       notes: data.notes ?? null,
     });
-    if (error) throw error;
+    if (error) throw new Error(supabaseErrorMessage(error, "Something went wrong saving this."));
     return { ok: true };
   });
 
@@ -1869,7 +1880,7 @@ export const rewritePostContent = createServerFn({ method: "POST" })
       .select("agent_id, content, content_type, title")
       .eq("id", data.postId)
       .maybeSingle();
-    if (fetchErr) throw fetchErr;
+    if (fetchErr) throw new Error(supabaseErrorMessage(fetchErr, "Couldn't load the requested data."));
     if (!existing || existing.agent_id !== data.agentId) {
       throw new Error("Post not found for this agent.");
     }
@@ -1879,7 +1890,7 @@ export const rewritePostContent = createServerFn({ method: "POST" })
       .select("full_name, market_area, voice_summary, voice_answers")
       .eq("id", data.agentId)
       .maybeSingle();
-    if (agentErr) throw agentErr;
+    if (agentErr) throw new Error(supabaseErrorMessage(agentErr, "Couldn't load this agent."));
     const agentName = agent?.full_name ?? "the agent";
     const firstName = agentName.split(" ")[0] || agentName;
     const agentCity = agent?.market_area ?? "their market";
@@ -1927,8 +1938,7 @@ export const rewritePostContent = createServerFn({ method: "POST" })
       .from("generated_posts")
       .update({ content: rewritten, status: "pending", updated_at: new Date().toISOString() })
       .eq("id", data.postId);
-    if (error) throw error;
-
+    if (error) throw new Error(supabaseErrorMessage(error, "Something went wrong saving this."));
     await supabaseAdmin.from("feedback_history").insert({
       agent_id: data.agentId,
       post_id: data.postId,
@@ -1990,7 +2000,7 @@ export const listPostFeedbackThread = createServerFn({ method: "GET" })
       .eq("mode", POST_FEEDBACK_MODE)
       .order("created_at", { ascending: true })
       .limit(500);
-    if (error) throw error;
+    if (error) throw new Error(supabaseErrorMessage(error, "Something went wrong saving this."));
     const scoped = ((rows ?? []) as unknown as ChatMessageRow[]).filter((r) => postFeedbackMatches(r, data.postId));
     return messagesSinceLastClear(scoped);
   });
@@ -2018,7 +2028,7 @@ export const sendPostFeedbackMessage = createServerFn({ method: "POST" })
       .select("agent_id, content, content_type, title")
       .eq("id", data.postId)
       .maybeSingle();
-    if (fetchErr) throw fetchErr;
+    if (fetchErr) throw new Error(supabaseErrorMessage(fetchErr, "Couldn't load the requested data."));
     if (!existing || existing.agent_id !== data.agentId) {
       throw new Error("Post not found for this agent.");
     }
@@ -2122,7 +2132,7 @@ export const sendPostFeedbackMessage = createServerFn({ method: "POST" })
         .from("generated_posts")
         .update({ content: revisedContent, status: "pending", updated_at: new Date().toISOString() })
         .eq("id", data.postId);
-      if (updateErr) throw updateErr;
+      if (updateErr) throw new Error(supabaseErrorMessage(updateErr, "Couldn't save the update."));
       await supabaseAdmin.from("feedback_history").insert({
         agent_id: data.agentId,
         post_id: data.postId,
@@ -2142,8 +2152,8 @@ export const sendPostFeedbackMessage = createServerFn({ method: "POST" })
       })
       .select("id, role, content, mode, metadata, created_at")
       .single();
-    if (assistantInsertErr) throw assistantInsertErr;
-
+    if (assistantInsertErr)
+      throw new Error(supabaseErrorMessage(assistantInsertErr, "Couldn't save the assistant's reply."));
     return { ok: true, reply: assistantRow as unknown as ChatMessageRow, revisedContent };
   });
 
@@ -2161,7 +2171,7 @@ export const clearPostFeedbackThread = createServerFn({ method: "POST" })
       content: "",
       metadata: { type: CHAT_THREAD_CLEAR_MARKER, post_id: data.postId },
     });
-    if (error) throw error;
+    if (error) throw new Error(supabaseErrorMessage(error, "Something went wrong saving this."));
     return { ok: true };
   });
 
@@ -2185,7 +2195,7 @@ export const listMarketingPhotos = createServerFn({ method: "GET" })
       .select("id, url, caption, tags, created_at")
       .eq("agent_id", data.agentId)
       .order("created_at", { ascending: false });
-    if (error) throw error;
+    if (error) throw new Error(supabaseErrorMessage(error, "Something went wrong saving this."));
     return (photos ?? []) as PhotoRow[];
   });
 
@@ -2250,7 +2260,7 @@ export const listMarketingMedia = createServerFn({ method: "GET" })
       .order("created_at", { ascending: false });
     if (data.status) query = query.eq("status", data.status);
     const { data: rows, error } = await query;
-    if (error) throw error;
+    if (error) throw new Error(supabaseErrorMessage(error, "Something went wrong saving this."));
     return (rows ?? []) as MediaRow[];
   });
 
@@ -2270,7 +2280,7 @@ export const createMediaUploadUrl = createServerFn({ method: "POST" })
     const safeName = data.fileName.replace(/[^a-zA-Z0-9._-]/g, "_").slice(-120);
     const path = `${data.agentId}/${crypto.randomUUID()}-${safeName}`;
     const { data: signed, error } = await supabaseAdmin.storage.from("media").createSignedUploadUrl(path);
-    if (error) throw error;
+    if (error) throw new Error(supabaseErrorMessage(error, "Something went wrong saving this."));
     return { path, token: signed.token };
   });
 
@@ -2325,7 +2335,7 @@ export const finalizeMediaUpload = createServerFn({ method: "POST" })
       })
       .select("id")
       .single();
-    if (error) throw error;
+    if (error) throw new Error(supabaseErrorMessage(error, "Something went wrong saving this."));
     return { ok: true, id: row.id };
   });
 
@@ -2353,7 +2363,7 @@ export const replaceMediaFile = createServerFn({ method: "POST" })
       .select("agent_id, storage_path")
       .eq("id", data.mediaId)
       .maybeSingle();
-    if (fetchErr) throw fetchErr;
+    if (fetchErr) throw new Error(supabaseErrorMessage(fetchErr, "Couldn't load the requested data."));
     if (!existing || existing.agent_id !== data.agentId) {
       throw new Error("Media not found for this agent.");
     }
@@ -2362,7 +2372,7 @@ export const replaceMediaFile = createServerFn({ method: "POST" })
       .from("agent_photos")
       .update({ url: pub.publicUrl, storage_path: data.storagePath })
       .eq("id", data.mediaId);
-    if (updErr) throw updErr;
+    if (updErr) throw new Error(supabaseErrorMessage(updErr, "Couldn't save the update."));
     const oldPath = existing.storage_path;
     if (oldPath && oldPath !== data.storagePath) {
       await supabaseAdmin.storage.from("media").remove([oldPath]);
@@ -2388,7 +2398,7 @@ export const setMediaTags = createServerFn({ method: "POST" })
       .select("agent_id")
       .eq("id", data.mediaId)
       .maybeSingle();
-    if (fetchErr) throw fetchErr;
+    if (fetchErr) throw new Error(supabaseErrorMessage(fetchErr, "Couldn't load the requested data."));
     if (!existing || existing.agent_id !== data.agentId) {
       throw new Error("Media not found for this agent.");
     }
@@ -2398,7 +2408,7 @@ export const setMediaTags = createServerFn({ method: "POST" })
       .from("agent_photos")
       .update({ tags, updated_at: new Date().toISOString() })
       .eq("id", data.mediaId);
-    if (error) throw error;
+    if (error) throw new Error(supabaseErrorMessage(error, "Something went wrong saving this."));
     return { ok: true };
   });
 
@@ -2425,7 +2435,7 @@ export const setMediaNotes = createServerFn({ method: "POST" })
       .select("agent_id")
       .eq("id", data.mediaId)
       .maybeSingle();
-    if (fetchErr) throw fetchErr;
+    if (fetchErr) throw new Error(supabaseErrorMessage(fetchErr, "Couldn't load the requested data."));
     if (!existing || existing.agent_id !== data.agentId) {
       throw new Error("Media not found for this agent.");
     }
@@ -2434,7 +2444,7 @@ export const setMediaNotes = createServerFn({ method: "POST" })
       .from("agent_photos")
       .update({ notes: notes || null, updated_at: new Date().toISOString() })
       .eq("id", data.mediaId);
-    if (error) throw error;
+    if (error) throw new Error(supabaseErrorMessage(error, "Something went wrong saving this."));
     return { ok: true };
   });
 
@@ -2465,7 +2475,7 @@ export const markMediaUsed = createServerFn({ method: "POST" })
       })
       .eq("agent_id", data.agentId)
       .in("id", data.mediaIds);
-    if (error) throw error;
+    if (error) throw new Error(supabaseErrorMessage(error, "Something went wrong saving this."));
     return { ok: true, updated: data.mediaIds.length };
   });
 
@@ -2488,7 +2498,7 @@ export const restoreMediaToAvailable = createServerFn({ method: "POST" })
       .update({ status: "available", used_at: null, used_in_post_id: null })
       .eq("agent_id", data.agentId)
       .eq("id", data.mediaId);
-    if (error) throw error;
+    if (error) throw new Error(supabaseErrorMessage(error, "Something went wrong saving this."));
     return { ok: true };
   });
 
@@ -2504,7 +2514,7 @@ export const deleteMarketingMedia = createServerFn({ method: "POST" })
       .select("agent_id, storage_path, source")
       .eq("id", data.mediaId)
       .maybeSingle();
-    if (fetchErr) throw fetchErr;
+    if (fetchErr) throw new Error(supabaseErrorMessage(fetchErr, "Couldn't load the requested data."));
     if (!existing || existing.agent_id !== data.agentId) {
       throw new Error("Media not found for this agent.");
     }
@@ -2512,7 +2522,7 @@ export const deleteMarketingMedia = createServerFn({ method: "POST" })
       await supabaseAdmin.storage.from("media").remove([existing.storage_path]);
     }
     const { error } = await supabaseAdmin.from("agent_photos").delete().eq("id", data.mediaId);
-    if (error) throw error;
+    if (error) throw new Error(supabaseErrorMessage(error, "Something went wrong saving this."));
     return { ok: true };
   });
 
@@ -2551,11 +2561,11 @@ export const getMediaUploadLink = createServerFn({ method: "POST" })
       .select("media_upload_token")
       .eq("id", data.agentId)
       .maybeSingle();
-    if (fetchErr) throw fetchErr;
+    if (fetchErr) throw new Error(supabaseErrorMessage(fetchErr, "Couldn't load the requested data."));
     if (agent?.media_upload_token) return { token: agent.media_upload_token };
     const token = crypto.randomUUID();
     const { error } = await supabaseAdmin.from("agents").update({ media_upload_token: token }).eq("id", data.agentId);
-    if (error) throw error;
+    if (error) throw new Error(supabaseErrorMessage(error, "Something went wrong saving this."));
     return { token };
   });
 
@@ -2571,7 +2581,7 @@ export const regenerateMediaUploadLink = createServerFn({ method: "POST" })
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
     const token = crypto.randomUUID();
     const { error } = await supabaseAdmin.from("agents").update({ media_upload_token: token }).eq("id", data.agentId);
-    if (error) throw error;
+    if (error) throw new Error(supabaseErrorMessage(error, "Something went wrong saving this."));
     return { token };
   });
 
@@ -2582,7 +2592,7 @@ async function resolveAgentIdFromUploadToken(token: string): Promise<{ agentId: 
     .select("id, full_name")
     .eq("media_upload_token", token)
     .maybeSingle();
-  if (error) throw error;
+  if (error) throw new Error(supabaseErrorMessage(error, "Something went wrong saving this."));
   if (!agent) throw new Error("This upload link isn't valid — ask your team for a new one.");
   return { agentId: agent.id, agentName: agent.full_name ?? "this agent" };
 }
@@ -2607,7 +2617,7 @@ export const createPublicMediaUploadUrl = createServerFn({ method: "POST" })
     const safeName = data.fileName.replace(/[^a-zA-Z0-9._-]/g, "_").slice(-120);
     const path = `${agentId}/${crypto.randomUUID()}-${safeName}`;
     const { data: signed, error } = await supabaseAdmin.storage.from("media").createSignedUploadUrl(path);
-    if (error) throw error;
+    if (error) throw new Error(supabaseErrorMessage(error, "Something went wrong saving this."));
     return { path, uploadToken: signed.token };
   });
 
@@ -2648,7 +2658,7 @@ export const finalizePublicMediaUpload = createServerFn({ method: "POST" })
       tags: [],
       thumbnail_url: thumbnailUrl,
     });
-    if (error) throw error;
+    if (error) throw new Error(supabaseErrorMessage(error, "Something went wrong saving this."));
     return { ok: true };
   });
 
@@ -2672,7 +2682,7 @@ export const listPublicMedia = createServerFn({ method: "POST" })
       .eq("agent_id", agentId)
       .eq("status", "available")
       .order("created_at", { ascending: false });
-    if (error) throw error;
+    if (error) throw new Error(supabaseErrorMessage(error, "Something went wrong saving this."));
     return (rows ?? []) as MediaRow[];
   });
 
@@ -2697,7 +2707,7 @@ async function resolveAgentIdFromReviewToken(token: string): Promise<{ agentId: 
     .select("id, full_name")
     .eq("review_token", token)
     .maybeSingle();
-  if (error) throw error;
+  if (error) throw new Error(supabaseErrorMessage(error, "Something went wrong saving this."));
   if (!agent) throw new Error("This review link isn't valid — ask your team for a new one.");
   return { agentId: agent.id, agentName: agent.full_name ?? "there" };
 }
@@ -2719,11 +2729,11 @@ export const getReviewLink = createServerFn({ method: "POST" })
       .select("review_token")
       .eq("id", data.agentId)
       .maybeSingle();
-    if (fetchErr) throw fetchErr;
+    if (fetchErr) throw new Error(supabaseErrorMessage(fetchErr, "Couldn't load the requested data."));
     if (agent?.review_token) return { token: agent.review_token };
     const token = crypto.randomUUID();
     const { error } = await supabaseAdmin.from("agents").update({ review_token: token }).eq("id", data.agentId);
-    if (error) throw error;
+    if (error) throw new Error(supabaseErrorMessage(error, "Something went wrong saving this."));
     return { token };
   });
 
@@ -2739,7 +2749,7 @@ export const regenerateReviewLink = createServerFn({ method: "POST" })
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
     const token = crypto.randomUUID();
     const { error } = await supabaseAdmin.from("agents").update({ review_token: token }).eq("id", data.agentId);
-    if (error) throw error;
+    if (error) throw new Error(supabaseErrorMessage(error, "Something went wrong saving this."));
     return { token };
   });
 
@@ -2766,7 +2776,7 @@ export const listPublicReviewMonths = createServerFn({ method: "POST" })
       .eq("agent_id", agentId)
       .eq("archived", false)
       .not("month", "is", null);
-    if (error) throw error;
+    if (error) throw new Error(supabaseErrorMessage(error, "Something went wrong saving this."));
     const months = Array.from(new Set((rows ?? []).map((r) => r.month as string)))
       .sort()
       .reverse();
@@ -2794,7 +2804,7 @@ export const listPublicReviewPosts = createServerFn({ method: "POST" })
       .order("scheduled_for", { ascending: true, nullsFirst: false })
       .order("created_at", { ascending: true })
       .order("id", { ascending: true });
-    if (error) throw error;
+    if (error) throw new Error(supabaseErrorMessage(error, "Something went wrong saving this."));
     return (posts ?? []) as unknown as PostRow[];
   });
 
@@ -2810,11 +2820,10 @@ export const approvePublicReviewPost = createServerFn({ method: "POST" })
       .select("agent_id, metadata")
       .eq("id", data.postId)
       .maybeSingle();
-    if (fetchErr) throw fetchErr;
+    if (fetchErr) throw new Error(supabaseErrorMessage(fetchErr, "Couldn't load the requested data."));
     if (!existing || existing.agent_id !== agentId) throw new Error("Post not found for this agent.");
     const { error } = await supabaseAdmin.from("generated_posts").update({ status: "approved" }).eq("id", data.postId);
-    if (error) throw error;
-
+    if (error) throw new Error(supabaseErrorMessage(error, "Something went wrong saving this."));
     // Added 2026-09-30 — this was the one approve path with NO used-marking
     // logic at all, single-photo or multi-photo, since a client approving on
     // the public link never went through updateMarketingPost. Per Mike:
@@ -2845,15 +2854,14 @@ export const approveAllPublicReviewPending = createServerFn({ method: "POST" })
       .eq("month", data.month)
       .eq("archived", false)
       .neq("status", "approved");
-    if (fetchErr) throw fetchErr;
+    if (fetchErr) throw new Error(supabaseErrorMessage(fetchErr, "Couldn't load the requested data."));
     const ids = (rows ?? []).map((r) => r.id);
     if (!ids.length) return { ok: true, updated: 0 };
     const { error } = await supabaseAdmin
       .from("generated_posts")
       .update({ status: "approved", updated_at: new Date().toISOString() })
       .in("id", ids);
-    if (error) throw error;
-
+    if (error) throw new Error(supabaseErrorMessage(error, "Something went wrong saving this."));
     await markAttachedMediaUsedForBatch(supabaseAdmin, agentId, rows ?? []);
 
     return { ok: true, updated: ids.length };
@@ -2872,22 +2880,21 @@ export const submitPublicReviewFeedback = createServerFn({ method: "POST" })
       .select("agent_id")
       .eq("id", data.postId)
       .maybeSingle();
-    if (fetchErr) throw fetchErr;
+    if (fetchErr) throw new Error(supabaseErrorMessage(fetchErr, "Couldn't load the requested data."));
     if (!existing || existing.agent_id !== agentId) throw new Error("Post not found for this agent.");
 
     const { error: updateErr } = await supabaseAdmin
       .from("generated_posts")
       .update({ status: "flagged" })
       .eq("id", data.postId);
-    if (updateErr) throw updateErr;
-
+    if (updateErr) throw new Error(supabaseErrorMessage(updateErr, "Couldn't save the update."));
     const { error } = await supabaseAdmin.from("feedback_history").insert({
       agent_id: agentId,
       post_id: data.postId,
       rating: "flagged",
       notes: data.notes ?? null,
     });
-    if (error) throw error;
+    if (error) throw new Error(supabaseErrorMessage(error, "Something went wrong saving this."));
     return { ok: true };
   });
 
@@ -2919,15 +2926,14 @@ export const updatePublicReviewPostContent = createServerFn({ method: "POST" })
       .select("agent_id, content")
       .eq("id", data.postId)
       .maybeSingle();
-    if (fetchErr) throw fetchErr;
+    if (fetchErr) throw new Error(supabaseErrorMessage(fetchErr, "Couldn't load the requested data."));
     if (!existing || existing.agent_id !== agentId) throw new Error("Post not found for this agent.");
 
     const { error } = await supabaseAdmin
       .from("generated_posts")
       .update({ content: data.content, updated_at: new Date().toISOString() })
       .eq("id", data.postId);
-    if (error) throw error;
-
+    if (error) throw new Error(supabaseErrorMessage(error, "Something went wrong saving this."));
     if (data.content !== existing.content) {
       await supabaseAdmin.from("feedback_history").insert({
         agent_id: agentId,
@@ -2959,7 +2965,7 @@ export const rewritePublicReviewPost = createServerFn({ method: "POST" })
       .select("agent_id, content, content_type, title")
       .eq("id", data.postId)
       .maybeSingle();
-    if (fetchErr) throw fetchErr;
+    if (fetchErr) throw new Error(supabaseErrorMessage(fetchErr, "Couldn't load the requested data."));
     if (!existing || existing.agent_id !== agentId) throw new Error("Post not found for this agent.");
 
     const { data: agent, error: agentErr } = await supabaseAdmin
@@ -2967,7 +2973,7 @@ export const rewritePublicReviewPost = createServerFn({ method: "POST" })
       .select("full_name, market_area, voice_summary, voice_answers")
       .eq("id", agentId)
       .maybeSingle();
-    if (agentErr) throw agentErr;
+    if (agentErr) throw new Error(supabaseErrorMessage(agentErr, "Couldn't load this agent."));
     const agentName = agent?.full_name ?? "the agent";
     const firstName = agentName.split(" ")[0] || agentName;
     const agentCity = agent?.market_area ?? "their market";
@@ -3015,8 +3021,7 @@ export const rewritePublicReviewPost = createServerFn({ method: "POST" })
       .from("generated_posts")
       .update({ content: rewritten, status: "pending", updated_at: new Date().toISOString() })
       .eq("id", data.postId);
-    if (error) throw error;
-
+    if (error) throw new Error(supabaseErrorMessage(error, "Something went wrong saving this."));
     await supabaseAdmin.from("feedback_history").insert({
       agent_id: agentId,
       post_id: data.postId,
@@ -3044,7 +3049,7 @@ export const listPublicReviewMedia = createServerFn({ method: "POST" })
       .select("id, url, caption, tags, media_type, source, status, created_at, used_at")
       .eq("agent_id", agentId)
       .order("created_at", { ascending: false });
-    if (error) throw error;
+    if (error) throw new Error(supabaseErrorMessage(error, "Something went wrong saving this."));
     return (rows ?? []) as MediaRow[];
   });
 
@@ -3060,7 +3065,7 @@ export const setPublicReviewPostMedia = createServerFn({ method: "POST" })
       .select("agent_id, metadata")
       .eq("id", data.postId)
       .maybeSingle();
-    if (fetchErr) throw fetchErr;
+    if (fetchErr) throw new Error(supabaseErrorMessage(fetchErr, "Couldn't load the requested data."));
     if (!existing || existing.agent_id !== agentId) throw new Error("Post not found for this agent.");
     const prevMediaId = (existing.metadata as PostMetadata | null)?.media_id ?? null;
 
@@ -3072,7 +3077,7 @@ export const setPublicReviewPostMedia = createServerFn({ method: "POST" })
         .select("id, url, media_type, agent_id")
         .eq("id", data.mediaId)
         .maybeSingle();
-      if (mediaErr) throw mediaErr;
+      if (mediaErr) throw new Error(supabaseErrorMessage(mediaErr, "Couldn't load this media item."));
       if (!media || media.agent_id !== agentId) {
         throw new Error("That media item doesn't belong to this agent.");
       }
@@ -3095,8 +3100,7 @@ export const setPublicReviewPostMedia = createServerFn({ method: "POST" })
       .from("generated_posts")
       .update({ metadata: nextMetadata, updated_at: new Date().toISOString() })
       .eq("id", data.postId);
-    if (error) throw error;
-
+    if (error) throw new Error(supabaseErrorMessage(error, "Something went wrong saving this."));
     if (data.mediaId !== prevMediaId) {
       await supabaseAdmin.from("feedback_history").insert({
         agent_id: agentId,
@@ -3125,7 +3129,7 @@ export const getPublicReviewDriveFolderId = createServerFn({ method: "POST" })
       .select("drive_folder_id")
       .eq("id", agentId)
       .maybeSingle();
-    if (error) throw error;
+    if (error) throw new Error(supabaseErrorMessage(error, "Something went wrong saving this."));
     return { folderId: agent?.drive_folder_id ?? null };
   });
 
@@ -3667,7 +3671,7 @@ export const listAgentDriveMedia = createServerFn({ method: "GET" })
       .select("drive_folder_id")
       .eq("id", data.agentId)
       .maybeSingle();
-    if (agentErr) throw agentErr;
+    if (agentErr) throw new Error(supabaseErrorMessage(agentErr, "Couldn't load this agent."));
     const folderId = agent?.drive_folder_id ?? null;
     if (!folderId) return { folderId: null, files: [] };
 
@@ -3681,7 +3685,7 @@ export const listAgentDriveMedia = createServerFn({ method: "GET" })
       .from("agent_drive_used_files")
       .select("drive_file_id, used_at")
       .eq("agent_id", data.agentId);
-    if (trackedErr) throw trackedErr;
+    if (trackedErr) throw new Error(supabaseErrorMessage(trackedErr, "Couldn't save the tracked status."));
     const trackedUsed = new Map((trackedRows ?? []).map((r) => [r.drive_file_id as string, r.used_at as string]));
 
     // Two sources, merged: (1) whatever's structurally sitting inside a
@@ -3743,7 +3747,7 @@ export const listPublicReviewDriveMedia = createServerFn({ method: "POST" })
       .select("drive_folder_id")
       .eq("id", agentId)
       .maybeSingle();
-    if (agentErr) throw agentErr;
+    if (agentErr) throw new Error(supabaseErrorMessage(agentErr, "Couldn't load this agent."));
     const folderId = agent?.drive_folder_id ?? null;
     if (!folderId) return { folderId: null, files: [] };
 
@@ -3754,7 +3758,7 @@ export const listPublicReviewDriveMedia = createServerFn({ method: "POST" })
       .from("agent_drive_used_files")
       .select("drive_file_id, used_at")
       .eq("agent_id", agentId);
-    if (trackedErr) throw trackedErr;
+    if (trackedErr) throw new Error(supabaseErrorMessage(trackedErr, "Couldn't save the tracked status."));
     const trackedUsed = new Map((trackedRows ?? []).map((r) => [r.drive_file_id as string, r.used_at as string]));
 
     if (data.status === "all") {
@@ -3784,7 +3788,7 @@ export const setPublicReviewDrivePhoto = createServerFn({ method: "POST" })
       .select("agent_id, metadata")
       .eq("id", data.postId)
       .maybeSingle();
-    if (fetchErr) throw fetchErr;
+    if (fetchErr) throw new Error(supabaseErrorMessage(fetchErr, "Couldn't load the requested data."));
     if (!existing || existing.agent_id !== agentId) throw new Error("Post not found for this agent.");
 
     const nextMetadata = {
@@ -3803,8 +3807,7 @@ export const setPublicReviewDrivePhoto = createServerFn({ method: "POST" })
       .from("generated_posts")
       .update({ metadata: nextMetadata, updated_at: new Date().toISOString() })
       .eq("id", data.postId);
-    if (error) throw error;
-
+    if (error) throw new Error(supabaseErrorMessage(error, "Something went wrong saving this."));
     await supabaseAdmin.from("feedback_history").insert({
       agent_id: agentId,
       post_id: data.postId,
@@ -3839,7 +3842,7 @@ export const addPublicReviewEmailPhotoFromLibrary = createServerFn({ method: "PO
       .select("id, url, media_type, agent_id")
       .eq("id", data.mediaId)
       .maybeSingle();
-    if (mediaErr) throw mediaErr;
+    if (mediaErr) throw new Error(supabaseErrorMessage(mediaErr, "Couldn't load this media item."));
     if (!media || media.agent_id !== agentId || !media.url) {
       throw new Error("That media item doesn't belong to this agent.");
     }
@@ -3978,7 +3981,7 @@ export const addPublicReviewReelPhotoFromLibrary = createServerFn({ method: "POS
       .select("id, url, media_type, agent_id")
       .eq("id", data.mediaId)
       .maybeSingle();
-    if (mediaErr) throw mediaErr;
+    if (mediaErr) throw new Error(supabaseErrorMessage(mediaErr, "Couldn't load this media item."));
     if (!media || media.agent_id !== agentId || !media.url) {
       throw new Error("That media item doesn't belong to this agent.");
     }
@@ -4135,7 +4138,7 @@ export const markDriveFileUsed = createServerFn({ method: "POST" })
       },
       { onConflict: "agent_id,drive_file_id" },
     );
-    if (error) throw error;
+    if (error) throw new Error(supabaseErrorMessage(error, "Something went wrong saving this."));
     return { ok: true };
   });
 
@@ -4159,7 +4162,7 @@ export const restoreDriveFileToActive = createServerFn({ method: "POST" })
       .delete()
       .eq("agent_id", data.agentId)
       .eq("drive_file_id", data.driveFileId);
-    if (error) throw error;
+    if (error) throw new Error(supabaseErrorMessage(error, "Something went wrong saving this."));
     return { ok: true };
   });
 
@@ -4178,7 +4181,7 @@ export const setAgentDriveFolder = createServerFn({ method: "POST" })
       .from("agents")
       .update({ drive_folder_id: data.driveFolderId.trim() || null })
       .eq("id", data.agentId);
-    if (error) throw error;
+    if (error) throw new Error(supabaseErrorMessage(error, "Something went wrong saving this."));
     return { ok: true };
   });
 
@@ -4509,8 +4512,7 @@ export const generateMarketingContent = createServerFn({ method: "POST" })
       .select("full_name, market_area, voice_summary, voice_answers")
       .eq("id", data.agentId)
       .maybeSingle();
-    if (agentErr) throw agentErr;
-
+    if (agentErr) throw new Error(supabaseErrorMessage(agentErr, "Couldn't load this agent."));
     const agentName = agent?.full_name ?? "the agent";
     const agentCity = agent?.market_area ?? "their market";
     const voiceDna = withContentBrandingStrategy(
@@ -4582,7 +4584,7 @@ export const generateMarketingContent = createServerFn({ method: "POST" })
       })
       .select("id")
       .single();
-    if (error) throw error;
+    if (error) throw new Error(supabaseErrorMessage(error, "Something went wrong saving this."));
     return { ok: true, postId: row.id };
   });
 
@@ -4795,7 +4797,7 @@ export const listAgentChatMessages = createServerFn({ method: "GET" })
       .eq("mode", data.mode)
       .order("created_at", { ascending: true })
       .limit(200);
-    if (error) throw error;
+    if (error) throw new Error(supabaseErrorMessage(error, "Something went wrong saving this."));
     return messagesSinceLastClear((rows ?? []) as unknown as ChatMessageRow[]);
   });
 
@@ -4844,8 +4846,7 @@ export const sendAgentChatMessage = createServerFn({ method: "POST" })
       mode: data.mode,
       content: message,
     });
-    if (userInsertErr) throw userInsertErr;
-
+    if (userInsertErr) throw new Error(supabaseErrorMessage(userInsertErr, "Couldn't save the new message."));
     // Recent thread as conversational context — scoped to THIS mode's own
     // thread only (2026-11-13, see the big comment block above), and to
     // messages since the last "Clear thread" for this mode, if any. Fetched
@@ -4909,8 +4910,8 @@ export const sendAgentChatMessage = createServerFn({ method: "POST" })
       .insert({ agent_id: data.agentId, role: "assistant", mode: data.mode, content: raw })
       .select("id, role, content, mode, metadata, created_at")
       .single();
-    if (assistantInsertErr) throw assistantInsertErr;
-
+    if (assistantInsertErr)
+      throw new Error(supabaseErrorMessage(assistantInsertErr, "Couldn't save the assistant's reply."));
     return { ok: true, reply: assistantRow as unknown as ChatMessageRow };
   });
 
@@ -5022,8 +5023,7 @@ export const generateTemplateEmail = createServerFn({ method: "POST" })
       mode: "email",
       content: userLabel,
     });
-    if (userInsertErr) throw userInsertErr;
-
+    if (userInsertErr) throw new Error(supabaseErrorMessage(userInsertErr, "Couldn't save the new message."));
     const raw = await callClaude(apiKey, prompt, maxTokens, { webSearch });
     const body = cleanCopy(raw.trim());
     if (!body) throw new Error("Empty response from Claude — try again.");
@@ -5033,8 +5033,8 @@ export const generateTemplateEmail = createServerFn({ method: "POST" })
       .insert({ agent_id: data.agentId, role: "assistant", mode: "email", content: body })
       .select("id, role, content, mode, metadata, created_at")
       .single();
-    if (assistantInsertErr) throw assistantInsertErr;
-
+    if (assistantInsertErr)
+      throw new Error(supabaseErrorMessage(assistantInsertErr, "Couldn't save the assistant's reply."));
     return { ok: true, reply: assistantRow as unknown as ChatMessageRow };
   });
 
@@ -5056,7 +5056,7 @@ export const clearAgentChatThread = createServerFn({ method: "POST" })
       content: "",
       metadata: { type: CHAT_THREAD_CLEAR_MARKER, clearedAt: new Date().toISOString() },
     });
-    if (error) throw error;
+    if (error) throw new Error(supabaseErrorMessage(error, "Something went wrong saving this."));
     return { ok: true };
   });
 
@@ -5079,7 +5079,7 @@ export const saveChatMessageAsPost = createServerFn({ method: "POST" })
       .select("agent_id, role, content")
       .eq("id", data.messageId)
       .maybeSingle();
-    if (msgErr) throw msgErr;
+    if (msgErr) throw new Error(supabaseErrorMessage(msgErr, "Couldn't save this message."));
     if (!msg || msg.agent_id !== data.agentId || msg.role !== "assistant") {
       throw new Error("That message can't be saved as a post.");
     }
@@ -5097,7 +5097,7 @@ export const saveChatMessageAsPost = createServerFn({ method: "POST" })
       })
       .select("id")
       .single();
-    if (error) throw error;
+    if (error) throw new Error(supabaseErrorMessage(error, "Something went wrong saving this."));
     return { ok: true, postId: row.id };
   });
 
@@ -5160,7 +5160,7 @@ export const logPhotoScanToChat = createServerFn({ method: "POST" })
       })
       .select("id, role, content, mode, metadata, created_at")
       .single();
-    if (error) throw error;
+    if (error) throw new Error(supabaseErrorMessage(error, "Something went wrong saving this."));
     return { ok: true, message: row as unknown as ChatMessageRow };
   });
 
@@ -5211,7 +5211,7 @@ export const listCalendarMonths = createServerFn({ method: "GET" })
       .select("id, month, archived")
       .eq("archived", false)
       .order("created_at", { ascending: false });
-    if (error) throw error;
+    if (error) throw new Error(supabaseErrorMessage(error, "Something went wrong saving this."));
     return (data ?? []) as CalendarMonth[];
   });
 
@@ -5228,7 +5228,7 @@ export const listAllCalendarMonthsForAdmin = createServerFn({ method: "GET" })
       .from("content_calendar_months")
       .select("id, month, archived")
       .order("created_at", { ascending: false });
-    if (error) throw error;
+    if (error) throw new Error(supabaseErrorMessage(error, "Something went wrong saving this."));
     return (data ?? []) as CalendarMonth[];
   });
 
@@ -5243,7 +5243,7 @@ export const setCalendarMonthArchived = createServerFn({ method: "POST" })
       .from("content_calendar_months")
       .update({ archived: data.archived })
       .eq("id", data.monthId);
-    if (error) throw error;
+    if (error) throw new Error(supabaseErrorMessage(error, "Something went wrong saving this."));
     return { ok: true };
   });
 
@@ -5260,7 +5260,7 @@ export const addCalendarMonth = createServerFn({ method: "POST" })
       .insert({ month: data.month.trim() })
       .select("id, month, archived")
       .single();
-    if (error) throw error;
+    if (error) throw new Error(supabaseErrorMessage(error, "Something went wrong saving this."));
     return { ok: true, month: row as CalendarMonth };
   });
 
@@ -5272,7 +5272,7 @@ export const removeCalendarMonth = createServerFn({ method: "POST" })
     await requireAdmin(context.userId, email);
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
     const { error } = await supabaseAdmin.from("content_calendar_months").delete().eq("id", data.monthId);
-    if (error) throw error;
+    if (error) throw new Error(supabaseErrorMessage(error, "Something went wrong saving this."));
     return { ok: true };
   });
 
@@ -5325,7 +5325,7 @@ export const listCalendarItems = createServerFn({ method: "GET" })
       .eq("month_id", data.monthId)
       .order("sort_order", { ascending: true })
       .order("created_at", { ascending: true });
-    if (error) throw error;
+    if (error) throw new Error(supabaseErrorMessage(error, "Something went wrong saving this."));
     return (rows ?? []).map((r) => {
       const { targetDate, rawText } = splitTargetDate(r.raw_text);
       return { id: r.id, docType: r.doc_type as CalendarItem["docType"], title: r.title, rawText, targetDate };
@@ -5357,7 +5357,7 @@ export const addCalendarItem = createServerFn({ method: "POST" })
       raw_text: composeRawText(data.targetDate, data.rawText),
     };
     const { error } = await supabaseAdmin.from("content_calendar_items").insert(row);
-    if (error) throw error;
+    if (error) throw new Error(supabaseErrorMessage(error, "Something went wrong saving this."));
     return { ok: true };
   });
 
@@ -5392,7 +5392,7 @@ export const updateCalendarItem = createServerFn({ method: "POST" })
         raw_text: composeRawText(data.targetDate, data.rawText),
       })
       .eq("id", data.itemId);
-    if (error) throw error;
+    if (error) throw new Error(supabaseErrorMessage(error, "Something went wrong saving this."));
     return { ok: true };
   });
 
@@ -5404,7 +5404,7 @@ export const removeCalendarItem = createServerFn({ method: "POST" })
     await requireAdmin(context.userId, email);
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
     const { error } = await supabaseAdmin.from("content_calendar_items").delete().eq("id", data.itemId);
-    if (error) throw error;
+    if (error) throw new Error(supabaseErrorMessage(error, "Something went wrong saving this."));
     return { ok: true };
   });
 
@@ -5688,7 +5688,7 @@ async function fetchNativeCalendarDocs(monthId: string): Promise<CalendarDoc[]> 
     .eq("month_id", monthId)
     .order("sort_order", { ascending: true })
     .order("created_at", { ascending: true });
-  if (error) throw error;
+  if (error) throw new Error(supabaseErrorMessage(error, "Something went wrong saving this."));
   const docs = (data ?? [])
     .map((row) => {
       // targetDate lives in a marker line at the top of raw_text (see
@@ -5736,15 +5736,14 @@ export const auditCalendarParsingFailures = createServerFn({ method: "GET" })
     const { data: months, error: monthsErr } = await supabaseAdmin
       .from("content_calendar_months")
       .select("id, month, archived");
-    if (monthsErr) throw monthsErr;
+    if (monthsErr) throw new Error(supabaseErrorMessage(monthsErr, "Couldn't load the content calendar months."));
     const monthInfoById = new Map((months ?? []).map((m) => [m.id, { month: m.month, archived: m.archived }]));
 
     const { data: items, error: itemsErr } = await supabaseAdmin
       .from("content_calendar_items")
       .select("id, doc_type, title, raw_text, month_id")
       .order("created_at", { ascending: true });
-    if (itemsErr) throw itemsErr;
-
+    if (itemsErr) throw new Error(supabaseErrorMessage(itemsErr, "Couldn't load this month's calendar items."));
     const results: CalendarParsingAuditRow[] = [];
     for (const row of items ?? []) {
       const { rawText } = splitTargetDate(row.raw_text);
@@ -6328,7 +6327,7 @@ export const generateMonthlyBatch = createServerFn({ method: "POST" })
   .inputValidator(
     (data: { agentId: string; monthId: string; month: string; useHashtags?: boolean; useEmojis?: boolean }) => data,
   )
-  .handler(async ({ data, context }): Promise<{ ok: true; batchId: string; created: number }> => {
+  .handler(async ({ data, context }): Promise<{ ok: true; batchId: string; created: number; failures: string[] }> => {
     const email = (context.claims as { email?: string } | undefined)?.email;
     await requireAgentAccess(context.userId, email, data.agentId);
 
@@ -6342,7 +6341,16 @@ export const generateMonthlyBatch = createServerFn({ method: "POST" })
       .select("full_name, market_area, voice_summary, voice_answers")
       .eq("id", data.agentId)
       .maybeSingle();
-    if (agentErr) throw agentErr;
+    // FIXED 2026-12-11 — a Supabase error object is a plain object, never a
+    // real `Error` instance, so `throw agentErr` used to reject with
+    // something `instanceof Error` checks on the client (marketing.tsx) fail
+    // for — `String(reason)` on a plain object gives the literal text
+    // "[object Object]" with zero information in it. Same fix applied to
+    // every other raw Supabase `throw X` in this function below. Root-caused
+    // live 2026-12-11 chasing Mike's "no emails are coming out for January" —
+    // this was one of two stacked causes (see the failures[] array below for
+    // the other one, the real fix "still outstanding" since round sixty-eight).
+    if (agentErr) throw new Error(supabaseErrorMessage(agentErr, "Couldn't load this agent."));
     const agentName = agent?.full_name ?? "the agent";
     const agentCity = agent?.market_area ?? "their market";
 
@@ -6400,7 +6408,8 @@ export const generateMonthlyBatch = createServerFn({ method: "POST" })
       .select("content_type, title, metadata")
       .eq("agent_id", data.agentId)
       .eq("month", data.month);
-    if (existingCalendarErr) throw existingCalendarErr;
+    if (existingCalendarErr)
+      throw new Error(supabaseErrorMessage(existingCalendarErr, "Couldn't check this month's existing content."));
     const alreadyGenerated = new Set(
       (existingCalendarRows ?? [])
         .filter((r) => (r.metadata as { source?: string } | null)?.source === "content_calendar")
@@ -6424,6 +6433,17 @@ export const generateMonthlyBatch = createServerFn({ method: "POST" })
 
     const batchId = `${data.agentId}-${data.month}-${Date.now()}`;
     const rows: TablesInsert<"generated_posts">[] = [];
+    // FIXED 2026-12-11 — every per-item catch below used to just
+    // `return null` with zero record of WHY, so a month could come back
+    // "created: 0" whether there was genuinely nothing to generate or every
+    // single item silently failed (a Claude API error, a rate limit, a
+    // timeout, an empty response). Mike's "no emails are coming out for
+    // January" traced to exactly this: this was flagged as "the real fix,
+    // still outstanding" back in round sixty-eight and never actually done.
+    // Every catch block below now records a real reason here instead of
+    // swallowing it, and generateFromList/generateContent (marketing.tsx)
+    // surface this list directly instead of just a count.
+    const failures: string[] = [];
 
     // Posts — one Claude call PER post, same Promise.all pattern as
     // emails/videos below. FIXED 2026-11-18 per Mike, round 2 on this same
@@ -6497,7 +6517,10 @@ export const generateMonthlyBatch = createServerFn({ method: "POST" })
           const raw = await callClaude(anthropicKey, postPrompt, 800, { webSearch: true });
           const rm = raw.match(/REWRITTEN:\s*([\s\S]*)$/);
           const rewritten = cleanCopy((rm ? rm[1]! : raw).trim());
-          if (!rewritten) return null;
+          if (!rewritten) {
+            failures.push(`Post "${doc.title}": Claude returned an empty post`);
+            return null;
+          }
           const pick = media[i] ?? null;
           return {
             agent_id: data.agentId,
@@ -6523,8 +6546,9 @@ export const generateMonthlyBatch = createServerFn({ method: "POST" })
               drive_download_url: pick?.source === "drive" ? driveDownloadUrl(pick.driveFileId) : null,
             },
           };
-        } catch {
+        } catch (err) {
           // Skip this post, keep generating the rest — same resilience pattern as emails/videos below.
+          failures.push(`Post "${doc.title}": ${err instanceof Error ? err.message : String(err)}`);
           return null;
         }
       }),
@@ -6659,7 +6683,10 @@ export const generateMonthlyBatch = createServerFn({ method: "POST" })
           // metadata and just... no content. Same fix as the other two
           // places: treat an empty body as a real failure (skip it, same as
           // a thrown error) instead of silently saving a blank email.
-          if (!body.trim()) return null;
+          if (!body.trim()) {
+            failures.push(`Email "${ed.title}": Claude returned an empty email body`);
+            return null;
+          }
           return {
             agent_id: data.agentId,
             content:
@@ -6672,8 +6699,9 @@ export const generateMonthlyBatch = createServerFn({ method: "POST" })
             scheduled_for: targetDateToScheduledFor(ed.targetDate),
             metadata: { batch_id: batchId, month: data.month, goal: ed.goal, source: "content_calendar" },
           };
-        } catch {
+        } catch (err) {
           // Skip this email but keep generating the rest, same as the old app.
+          failures.push(`Email "${ed.title}": ${err instanceof Error ? err.message : String(err)}`);
           return null;
         }
       }),
@@ -6746,7 +6774,10 @@ export const generateMonthlyBatch = createServerFn({ method: "POST" })
           // Same empty-content guard as the email loop just above, added
           // 2026-12-01 for the same reason — nothing here ever checked that
           // a script actually came back with something in it before saving.
-          if (!vraw.trim()) return null;
+          if (!vraw.trim()) {
+            failures.push(`Video script "${vd.title}": Claude returned an empty script`);
+            return null;
+          }
           return {
             agent_id: data.agentId,
             content: vraw,
@@ -6757,8 +6788,9 @@ export const generateMonthlyBatch = createServerFn({ method: "POST" })
             scheduled_for: targetDateToScheduledFor(vd.targetDate),
             metadata: { batch_id: batchId, month: data.month, goal: vd.goal, source: "content_calendar" },
           };
-        } catch {
+        } catch (err) {
           // Skip, keep going.
+          failures.push(`Video script "${vd.title}": ${err instanceof Error ? err.message : String(err)}`);
           return null;
         }
       }),
@@ -6795,7 +6827,10 @@ export const generateMonthlyBatch = createServerFn({ method: "POST" })
           const sm = raw.match(/SUBJECT OPTIONS:([\s\S]*?)EMAIL BODY:/);
           const bm = raw.match(/EMAIL BODY:([\s\S]*)/);
           const body = cleanCopy((bm ? bm[1]! : raw).replace(/#+\s*VISUAL ASSETS[\s\S]*/i, "").trim());
-          if (!body.trim()) return null;
+          if (!body.trim()) {
+            failures.push(`The Local Letter: Claude returned an empty email body`);
+            return null;
+          }
           const subjectsRaw = sm ? sm[1]!.trim() : "";
           const subjects = subjectsRaw
             .split("\n")
@@ -6818,8 +6853,9 @@ export const generateMonthlyBatch = createServerFn({ method: "POST" })
               source: "auto_local_letter",
             },
           };
-        } catch {
+        } catch (err) {
           // Skip this month's Local Letter, keep the rest of the batch going.
+          failures.push(`The Local Letter: ${err instanceof Error ? err.message : String(err)}`);
           return null;
         }
       })(),
@@ -6836,7 +6872,10 @@ export const generateMonthlyBatch = createServerFn({ method: "POST" })
           const sm = raw.match(/SUBJECT OPTIONS:([\s\S]*?)EMAIL BODY:/);
           const bm = raw.match(/EMAIL BODY:([\s\S]*)/);
           const body = cleanCopy((bm ? bm[1]! : raw).trim());
-          if (!body.trim()) return null;
+          if (!body.trim()) {
+            failures.push(`${thisMonthHoliday} Greeting: Claude returned an empty email body`);
+            return null;
+          }
           const subjectsRaw = sm ? sm[1]!.trim() : "";
           const subjects = subjectsRaw
             .split("\n")
@@ -6858,8 +6897,9 @@ export const generateMonthlyBatch = createServerFn({ method: "POST" })
               source: "auto_holiday_greeting",
             },
           };
-        } catch {
+        } catch (err) {
           // Skip this month's Holiday Greeting, keep the rest of the batch going.
+          failures.push(`${thisMonthHoliday} Greeting: ${err instanceof Error ? err.message : String(err)}`);
           return null;
         }
       })(),
@@ -6880,7 +6920,10 @@ export const generateMonthlyBatch = createServerFn({ method: "POST" })
           const pm = raw.match(/PREVIEW TEXT:([\s\S]*?)EMAIL BODY:/);
           const bm = raw.match(/EMAIL BODY:([\s\S]*)/);
           const body = cleanCopy((bm ? bm[1]! : raw).trim());
-          if (!body.trim()) return null;
+          if (!body.trim()) {
+            failures.push(`Market Update: Claude returned an empty email body`);
+            return null;
+          }
           const subjectsRaw = sm ? sm[1]!.trim() : "";
           const subjects = subjectsRaw
             .split("\n")
@@ -6904,8 +6947,9 @@ export const generateMonthlyBatch = createServerFn({ method: "POST" })
               source: "auto_market_update",
             },
           };
-        } catch {
+        } catch (err) {
           // Skip this quarter's Market Update, keep the rest of the batch going.
+          failures.push(`Market Update: ${err instanceof Error ? err.message : String(err)}`);
           return null;
         }
       })(),
@@ -6914,9 +6958,18 @@ export const generateMonthlyBatch = createServerFn({ method: "POST" })
 
     if (rows.length) {
       const { error } = await supabaseAdmin.from("generated_posts").insert(rows);
-      if (error) throw error;
+      // Same raw-Supabase-error fix as agentErr/existingCalendarErr above —
+      // this is the one that actually produced Mike's literal "[object
+      // Object]" report: if this single batched insert ever fails (bad data
+      // in one row, a constraint, a transient DB error), it used to reject
+      // with a plain object that `instanceof Error` fails on, so the client
+      // had no way to show what went wrong — and since this insert is one
+      // atomic statement for every row in the batch, a failure here silently
+      // discarded every post/email/video that WAS successfully generated
+      // this run too, not just the auto-emails.
+      if (error) throw new Error(supabaseErrorMessage(error, "Couldn't save this month's generated content."));
     }
-    return { ok: true, batchId, created: rows.length };
+    return { ok: true, batchId, created: rows.length, failures };
   });
 
 // The three metadata.source values that mean "this row belongs to a month's
@@ -6989,13 +7042,13 @@ export const deleteMonthContent = createServerFn({ method: "POST" })
       .select("id, metadata")
       .eq("agent_id", data.agentId)
       .eq("month", data.month);
-    if (selErr) throw selErr;
+    if (selErr) throw new Error(supabaseErrorMessage(selErr, "Couldn't load this record."));
     const idsToDelete = (rows ?? [])
       .filter((r) => BATCH_CONTENT_SOURCES.has((r.metadata as { source?: string } | null)?.source ?? ""))
       .map((r) => r.id);
     if (!idsToDelete.length) return { ok: true, deleted: 0 };
     const { error: delErr } = await supabaseAdmin.from("generated_posts").delete().in("id", idsToDelete);
-    if (delErr) throw delErr;
+    if (delErr) throw new Error(supabaseErrorMessage(delErr, "Couldn't delete this."));
     return { ok: true, deleted: idsToDelete.length };
   });
 
@@ -7021,12 +7074,12 @@ export const deleteGeneratedPost = createServerFn({ method: "POST" })
       .select("agent_id")
       .eq("id", data.postId)
       .maybeSingle();
-    if (fetchErr) throw fetchErr;
+    if (fetchErr) throw new Error(supabaseErrorMessage(fetchErr, "Couldn't load the requested data."));
     if (!existing || existing.agent_id !== data.agentId) {
       throw new Error("Post not found for this agent.");
     }
     const { error: delErr } = await supabaseAdmin.from("generated_posts").delete().eq("id", data.postId);
-    if (delErr) throw delErr;
+    if (delErr) throw new Error(supabaseErrorMessage(delErr, "Couldn't delete this."));
     return { ok: true };
   });
 
@@ -7088,7 +7141,7 @@ export const scheduleAgentPostToSocial = createServerFn({ method: "POST" })
       .select("id, content, title, metadata, agent_id")
       .eq("id", data.postId)
       .maybeSingle();
-    if (postErr) throw postErr;
+    if (postErr) throw new Error(supabaseErrorMessage(postErr, "Couldn't load this post."));
     if (!post || post.agent_id !== data.agentId) throw new Error("Post not found for this agent.");
 
     const meta = (post.metadata ?? {}) as PostMetadata;
@@ -7170,8 +7223,7 @@ export const scheduleAgentPostToSocial = createServerFn({ method: "POST" })
         },
       })
       .eq("id", data.postId);
-    if (updateErr) throw updateErr;
-
+    if (updateErr) throw new Error(supabaseErrorMessage(updateErr, "Couldn't save the update."));
     return { ok: true, jobId };
   });
 
@@ -7194,7 +7246,7 @@ export const cancelAgentPostSchedule = createServerFn({ method: "POST" })
       .select("id, metadata, agent_id")
       .eq("id", data.postId)
       .maybeSingle();
-    if (postErr) throw postErr;
+    if (postErr) throw new Error(supabaseErrorMessage(postErr, "Couldn't load this post."));
     if (!post || post.agent_id !== data.agentId) throw new Error("Post not found for this agent.");
 
     const meta = (post.metadata ?? {}) as PostMetadata;
@@ -7219,7 +7271,7 @@ export const cancelAgentPostSchedule = createServerFn({ method: "POST" })
         },
       })
       .eq("id", data.postId);
-    if (updateErr) throw updateErr;
+    if (updateErr) throw new Error(supabaseErrorMessage(updateErr, "Couldn't save the update."));
     return { ok: true };
   });
 
@@ -7276,7 +7328,7 @@ export const refreshAgentPostScheduleStatus = createServerFn({ method: "GET" })
       .select("id, metadata, agent_id")
       .eq("id", data.postId)
       .maybeSingle();
-    if (postErr) throw postErr;
+    if (postErr) throw new Error(supabaseErrorMessage(postErr, "Couldn't load this post."));
     if (!post || post.agent_id !== data.agentId) throw new Error("Post not found for this agent.");
 
     const meta = (post.metadata ?? {}) as PostMetadata;
@@ -7443,7 +7495,7 @@ export const archiveMonthContent = createServerFn({ method: "POST" })
       .eq("agent_id", data.agentId)
       .eq("month", data.month)
       .eq("archived", false);
-    if (selErr) throw selErr;
+    if (selErr) throw new Error(supabaseErrorMessage(selErr, "Couldn't load this record."));
     const idsToArchive = (rows ?? [])
       .filter((r) => BATCH_CONTENT_SOURCES.has((r.metadata as { source?: string } | null)?.source ?? ""))
       .map((r) => r.id);
@@ -7452,7 +7504,7 @@ export const archiveMonthContent = createServerFn({ method: "POST" })
       .from("generated_posts")
       .update({ archived: true, updated_at: new Date().toISOString() })
       .in("id", idsToArchive);
-    if (error) throw error;
+    if (error) throw new Error(supabaseErrorMessage(error, "Something went wrong saving this."));
     return { ok: true, archived: idsToArchive.length };
   });
 
@@ -7478,7 +7530,7 @@ export const listArchivedBatchesForMonth = createServerFn({ method: "GET" })
       .eq("agent_id", data.agentId)
       .eq("month", data.month)
       .eq("archived", true);
-    if (error) throw error;
+    if (error) throw new Error(supabaseErrorMessage(error, "Something went wrong saving this."));
     const groups = new Map<string, { count: number; earliest: string }>();
     for (const r of rows ?? []) {
       const meta = r.metadata as { batch_id?: string; source?: string } | null;
@@ -7515,14 +7567,14 @@ export const restoreArchivedBatch = createServerFn({ method: "POST" })
       .eq("agent_id", data.agentId)
       .eq("archived", true)
       .eq("metadata->>batch_id", data.batchId);
-    if (selErr) throw selErr;
+    if (selErr) throw new Error(supabaseErrorMessage(selErr, "Couldn't load this record."));
     const ids = (rows ?? []).map((r) => r.id);
     if (!ids.length) return { ok: true, restored: 0 };
     const { error } = await supabaseAdmin
       .from("generated_posts")
       .update({ archived: false, updated_at: new Date().toISOString() })
       .in("id", ids);
-    if (error) throw error;
+    if (error) throw new Error(supabaseErrorMessage(error, "Something went wrong saving this."));
     return { ok: true, restored: ids.length };
   });
 
@@ -8195,8 +8247,7 @@ export const scanAgentLibraryPhotos = createServerFn({ method: "POST" })
       .eq("status", "available")
       .order("created_at", { ascending: true })
       .limit(50);
-    if (error) throw error;
-
+    if (error) throw new Error(supabaseErrorMessage(error, "Something went wrong saving this."));
     // Added 2026-12-07 — this function started life as a one-off manual
     // scan ("Scan my photos" chat tab) where honoring just the caller's own
     // excludeFileIds was enough. It's now ALSO called from
@@ -8211,7 +8262,7 @@ export const scanAgentLibraryPhotos = createServerFn({ method: "POST" })
       .from("generated_posts")
       .select("metadata")
       .eq("agent_id", data.agentId);
-    if (pendingMediaErr) throw pendingMediaErr;
+    if (pendingMediaErr) throw new Error(supabaseErrorMessage(pendingMediaErr, "Couldn't load the pending media."));
     const alreadyAttached = new Set<string>();
     for (const row of pendingMediaRows ?? []) {
       const meta = row.metadata as { media_id?: string | null; carousel_slides?: { mediaId?: string | null }[] } | null;
@@ -8332,7 +8383,7 @@ export const scanMediaLibraryForMonth = createServerFn({ method: "POST" })
         .select("full_name, market_area, voice_summary, voice_answers")
         .eq("id", data.agentId)
         .maybeSingle();
-      if (agentErr) throw agentErr;
+      if (agentErr) throw new Error(supabaseErrorMessage(agentErr, "Couldn't load this agent."));
       const agentName = agent?.full_name ?? "the agent";
       const agentCity = agent?.market_area ?? "their market";
       // Same hard gate generateMonthlyBatch applies — see its own comment
@@ -8383,7 +8434,7 @@ export const scanMediaLibraryForMonth = createServerFn({ method: "POST" })
         .from("generated_posts")
         .select("metadata")
         .eq("agent_id", data.agentId);
-      if (pendingMediaErr) throw pendingMediaErr;
+      if (pendingMediaErr) throw new Error(supabaseErrorMessage(pendingMediaErr, "Couldn't load the pending media."));
       // Real estate nod quota (2026-11-24) — per Mike: "I like #2 but we can
       // allow 2 non real estate reminders a month, let's see how it does."
       // Reuses this same already-fetched query (every post's metadata, this
@@ -8409,8 +8460,7 @@ export const scanMediaLibraryForMonth = createServerFn({ method: "POST" })
         .eq("status", "available")
         .order("created_at", { ascending: true })
         .limit(200);
-      if (error) throw error;
-
+      if (error) throw new Error(supabaseErrorMessage(error, "Something went wrong saving this."));
       // Added 2026-11-24 per Mike's own repro on his test account
       // (mike@sweetassist.com): "I have 7 photos in there... scan my photos
       // only returns one." Two very different things can produce that exact
@@ -8586,8 +8636,7 @@ export const scanMediaLibraryForMonth = createServerFn({ method: "POST" })
         },
       }));
       const { error: insertErr } = await supabaseAdmin.from("generated_posts").insert(rows);
-      if (insertErr) throw insertErr;
-
+      if (insertErr) throw new Error(supabaseErrorMessage(insertErr, "Couldn't save this."));
       const lanes = { gratitude: 0, local: 0, real_estate: 0, personal_brand: 0 };
       chosen.forEach((s) => lanes[s.lane]++);
 
@@ -8649,7 +8698,7 @@ export const listAgentScannableVideos = createServerFn({ method: "GET" })
         .eq("media_type", "video")
         .order("created_at", { ascending: true })
         .limit(50);
-      if (error) throw error;
+      if (error) throw new Error(supabaseErrorMessage(error, "Something went wrong saving this."));
       const maxVideos = data.maxVideos ?? 3;
       const excludeIds = new Set(data.excludeFileIds ?? []);
       const toReturn = (videos ?? []).filter((v) => v.url && !excludeIds.has(v.id)).slice(0, maxVideos);
@@ -8871,13 +8920,13 @@ export const applyRegeneratedVideoCaption = createServerFn({ method: "POST" })
       .select("agent_id")
       .eq("id", data.postId)
       .maybeSingle();
-    if (fetchErr) throw fetchErr;
+    if (fetchErr) throw new Error(supabaseErrorMessage(fetchErr, "Couldn't load the requested data."));
     if (!existing || existing.agent_id !== data.agentId) throw new Error("Post not found for this agent.");
     const { error } = await supabaseAdmin
       .from("generated_posts")
       .update({ title: data.title, content: data.content, updated_at: new Date().toISOString() })
       .eq("id", data.postId);
-    if (error) throw error;
+    if (error) throw new Error(supabaseErrorMessage(error, "Something went wrong saving this."));
     return { ok: true };
   });
 
@@ -8968,7 +9017,7 @@ export const addPhotoPostsToBatch = createServerFn({ method: "POST" })
               },
     }));
     const { error } = await supabaseAdmin.from("generated_posts").insert(rows);
-    if (error) throw error;
+    if (error) throw new Error(supabaseErrorMessage(error, "Something went wrong saving this."));
     return { ok: true, created: rows.length };
   });
 
@@ -9009,7 +9058,7 @@ export const getCarouselQuota = createServerFn({ method: "GET" })
       .eq("agent_id", data.agentId)
       .eq("content_type", "carousel")
       .eq("month", data.month);
-    if (error) throw error;
+    if (error) throw new Error(supabaseErrorMessage(error, "Something went wrong saving this."));
     const used = rows?.length ?? 0;
     return { used, limit: CAROUSEL_MONTHLY_LIMIT, remaining: Math.max(0, CAROUSEL_MONTHLY_LIMIT - used) };
   });
@@ -9182,7 +9231,7 @@ export const generateCarouselSlides = createServerFn({ method: "POST" })
       .eq("agent_id", data.agentId)
       .eq("content_type", "carousel")
       .eq("month", data.month);
-    if (quotaErr) throw quotaErr;
+    if (quotaErr) throw new Error(supabaseErrorMessage(quotaErr, "Couldn't check this month's quota."));
     if ((existingRows?.length ?? 0) >= CAROUSEL_MONTHLY_LIMIT) {
       throw new Error(
         `You've already created ${CAROUSEL_MONTHLY_LIMIT} carousels this month — that's this month's limit.`,
@@ -9224,7 +9273,7 @@ export const regenerateCarouselConcept = createServerFn({ method: "POST" })
       .eq("id", data.postId)
       .eq("agent_id", data.agentId)
       .single();
-    if (error) throw error;
+    if (error) throw new Error(supabaseErrorMessage(error, "Something went wrong saving this."));
     if (!row || row.content_type !== "carousel") throw new Error("That post isn't a carousel.");
     const meta = (row.metadata ?? {}) as {
       carousel_slides?: CarouselSlide[];
@@ -9241,7 +9290,7 @@ export const regenerateCarouselConcept = createServerFn({ method: "POST" })
       .from("agent_photos")
       .select("id, url")
       .in("id", mediaIds);
-    if (mediaErr) throw mediaErr;
+    if (mediaErr) throw new Error(supabaseErrorMessage(mediaErr, "Couldn't load this media item."));
     const urlById = new Map((mediaRows ?? []).map((m) => [m.id, m.url]));
     const format: "multi-photo" | "repeated-photo" =
       meta.carousel_format === "repeated-photo" ? "repeated-photo" : "multi-photo";
@@ -9305,7 +9354,7 @@ export const saveCarouselPost = createServerFn({ method: "POST" })
       .eq("agent_id", data.agentId)
       .eq("content_type", "carousel")
       .eq("month", data.month);
-    if (quotaErr) throw quotaErr;
+    if (quotaErr) throw new Error(supabaseErrorMessage(quotaErr, "Couldn't check this month's quota."));
     if ((existingRows?.length ?? 0) >= CAROUSEL_MONTHLY_LIMIT) {
       throw new Error(
         `You've already created ${CAROUSEL_MONTHLY_LIMIT} carousels this month — that's this month's limit.`,
@@ -9339,7 +9388,7 @@ export const saveCarouselPost = createServerFn({ method: "POST" })
       })
       .select("id")
       .single();
-    if (error) throw error;
+    if (error) throw new Error(supabaseErrorMessage(error, "Something went wrong saving this."));
     return { ok: true, id: row.id };
   });
 
@@ -9368,7 +9417,7 @@ export const updateCarouselSlide = createServerFn({ method: "POST" })
       .eq("id", data.postId)
       .eq("agent_id", data.agentId)
       .single();
-    if (error) throw error;
+    if (error) throw new Error(supabaseErrorMessage(error, "Something went wrong saving this."));
     if (!row || row.content_type !== "carousel") throw new Error("That post isn't a carousel.");
     const meta = (row.metadata ?? {}) as { carousel_slides?: CarouselSlide[] };
     const slides = [...(meta.carousel_slides ?? [])];
@@ -9380,7 +9429,7 @@ export const updateCarouselSlide = createServerFn({ method: "POST" })
       .from("generated_posts")
       .update({ metadata: { ...meta, carousel_slides: slides } })
       .eq("id", data.postId);
-    if (updateErr) throw updateErr;
+    if (updateErr) throw new Error(supabaseErrorMessage(updateErr, "Couldn't save the update."));
     return { ok: true };
   });
 
@@ -9405,7 +9454,7 @@ export const replaceCarouselConcept = createServerFn({ method: "POST" })
       .eq("id", data.postId)
       .eq("agent_id", data.agentId)
       .single();
-    if (error) throw error;
+    if (error) throw new Error(supabaseErrorMessage(error, "Something went wrong saving this."));
     if (!row || row.content_type !== "carousel") throw new Error("That post isn't a carousel.");
     const meta = (row.metadata ?? {}) as Record<string, unknown>;
     const { error: updateErr } = await supabaseAdmin
@@ -9416,7 +9465,7 @@ export const replaceCarouselConcept = createServerFn({ method: "POST" })
         updated_at: new Date().toISOString(),
       })
       .eq("id", data.postId);
-    if (updateErr) throw updateErr;
+    if (updateErr) throw new Error(supabaseErrorMessage(updateErr, "Couldn't save the update."));
     return { ok: true };
   });
 
@@ -9467,7 +9516,7 @@ export const pickMonthlyCarouselCandidates = createServerFn({ method: "POST" })
         .eq("agent_id", data.agentId)
         .eq("content_type", "carousel")
         .eq("month", data.month);
-      if (quotaErr) throw quotaErr;
+      if (quotaErr) throw new Error(supabaseErrorMessage(quotaErr, "Couldn't check this month's quota."));
       const remaining = Math.max(0, CAROUSEL_MONTHLY_LIMIT - (existingRows?.length ?? 0));
       if (remaining <= 0) return { picks: [], remaining: 0 };
 
@@ -9497,7 +9546,7 @@ export const pickMonthlyCarouselCandidates = createServerFn({ method: "POST" })
         .from("generated_posts")
         .select("metadata")
         .eq("agent_id", data.agentId);
-      if (pendingMediaErr) throw pendingMediaErr;
+      if (pendingMediaErr) throw new Error(supabaseErrorMessage(pendingMediaErr, "Couldn't load the pending media."));
       const excludeIds = new Set<string>();
       for (const row of pendingMediaRows ?? []) {
         const meta = row.metadata as {
@@ -9518,7 +9567,7 @@ export const pickMonthlyCarouselCandidates = createServerFn({ method: "POST" })
         .eq("status", "available")
         .order("created_at", { ascending: true })
         .limit(60);
-      if (error) throw error;
+      if (error) throw new Error(supabaseErrorMessage(error, "Something went wrong saving this."));
       const pool = (photos ?? []).filter((p) => p.url && !excludeIds.has(p.id)).slice(0, CAROUSEL_AUTOPICK_POOL);
       if (!pool.length) return { picks: [], remaining };
 
@@ -9646,7 +9695,7 @@ export const regeneratePhotoScanCaption = createServerFn({ method: "POST" })
       .select("agent_id, content, metadata")
       .eq("id", data.postId)
       .maybeSingle();
-    if (error) throw error;
+    if (error) throw new Error(supabaseErrorMessage(error, "Something went wrong saving this."));
     if (!post || post.agent_id !== data.agentId) throw new Error("Post not found for this agent.");
     const metadata = (post.metadata ?? {}) as PostMetadata;
     const hasDrivePhoto = !!metadata.drive_file_id;
@@ -9795,8 +9844,7 @@ export const regeneratePhotoScanCaption = createServerFn({ method: "POST" })
           : {}),
       })
       .eq("id", data.postId);
-    if (updateErr) throw updateErr;
-
+    if (updateErr) throw new Error(supabaseErrorMessage(updateErr, "Couldn't save the update."));
     return { ok: true, title: caption.description, content: caption.suggestedPost };
   });
 
@@ -9833,7 +9881,7 @@ export const sendContentToAgent = createServerFn({ method: "POST" })
       .select("full_name, email, review_token")
       .eq("id", data.agentId)
       .maybeSingle();
-    if (error) throw error;
+    if (error) throw new Error(supabaseErrorMessage(error, "Something went wrong saving this."));
     if (!agent?.email) throw new Error("No email address on file for this agent.");
 
     // Read-or-create the review token inline (same logic as getReviewLink
@@ -9846,7 +9894,7 @@ export const sendContentToAgent = createServerFn({ method: "POST" })
         .from("agents")
         .update({ review_token: reviewToken })
         .eq("id", data.agentId);
-      if (tokenErr) throw tokenErr;
+      if (tokenErr) throw new Error(supabaseErrorMessage(tokenErr, "Couldn't verify this token."));
     }
 
     // FIXED (2026-09-29): "Send to Agent" started throwing "GoHighLevel
@@ -10678,7 +10726,7 @@ export const finalizeVideoTextRender = createServerFn({ method: "POST" })
     const { error: uploadErr } = await supabaseAdmin.storage
       .from("media")
       .upload(path, bytes, { contentType: "video/mp4" });
-    if (uploadErr) throw uploadErr;
+    if (uploadErr) throw new Error(supabaseErrorMessage(uploadErr, "Couldn't upload this file."));
     const { data: pub } = supabaseAdmin.storage.from("media").getPublicUrl(path);
     const { data: row, error } = await supabaseAdmin
       .from("agent_photos")
@@ -10694,6 +10742,6 @@ export const finalizeVideoTextRender = createServerFn({ method: "POST" })
       })
       .select("id")
       .single();
-    if (error) throw error;
+    if (error) throw new Error(supabaseErrorMessage(error, "Something went wrong saving this."));
     return { ok: true, id: row.id, url: pub.publicUrl };
   });

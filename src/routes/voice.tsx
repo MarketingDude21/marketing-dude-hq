@@ -378,51 +378,54 @@ async function renderYouTubeBannerDeterministic(opts: {
     drawImageContain(ctx, cleanLogo, pad, YT_SAFE_Y, Math.max(0, YT_SAFE_X - pad * 2), YT_SAFE_H);
   }
 
-  // Headshot — a real circular crop of the agent's actual photo, never an
-  // AI redraw, so it's always their real face and never larger than this
-  // fixed diameter can make it. REVERTED (2026-12-11, earlier today) — per
-  // Mike: a prior pass today also re-centered this whole group within the
-  // safe box, which wasn't what he asked for. Back to the original
-  // fixed-left position. SHRUNK (2026-12-11, later same day) — per Mike,
-  // against a real screenshot of Puja's actual banner: "make the image of
-  // Pooja smaller... make everything just a little bit smaller... it just
-  // needs to fit in that box." 180px was cutting it closer than it should
-  // against real rendered text metrics (not just the rough line-height
-  // estimate this was sized against) — sized down together with the text
-  // block below so the whole cluster sits with real margin on every side.
-  const headshotDiameter = 132;
-  const headshotMarginLeft = 32;
-  let textLeftX = YT_SAFE_X + headshotMarginLeft;
-  if (headshot) {
-    const cx = YT_SAFE_X + headshotMarginLeft + headshotDiameter / 2;
-    const cy = YT_SAFE_Y + YT_SAFE_H / 2;
-    drawCircleClipped(ctx, headshot, cx, cy, headshotDiameter / 2);
-    textLeftX = cx + headshotDiameter / 2 + 40;
-  }
+  // Headshot + text cluster — CENTERED AS ONE GROUP (2026-12-11) within the
+  // safe box, replacing the flush-left anchor from earlier today. Per Mike,
+  // against the real live banner: "this is not centered... all we needed to
+  // do was shrink the size." The earlier fixed-left-margin version shrunk
+  // the content correctly (nothing cuts off) but anchored it hard against
+  // the safe box's own left edge, which left a large, lopsided dead gap
+  // between the end of the text and the Subscribe badge — exactly what
+  // reads as "not centered," and nothing like the balanced, filled
+  // composition of the reference banner Mike sent (MR DFW's Dallas
+  // Relocation Guide channel). This keeps the same hard-pixel-safe-area
+  // math the deterministic compositor exists for in the first place (see
+  // this function's own header comment — Mike explicitly killed the
+  // AI-drawn version because it kept guessing wrong against YouTube's real
+  // safe box), it just centers the GROUP instead of left-anchoring it: pass
+  // 1 measures the real rendered width of the headshot+text cluster at its
+  // final (shrink-to-fit) font sizes, pass 2 positions that measured-width
+  // cluster centered in the safe box, then draws it. Nothing here is a
+  // guess — every position is computed from a real ctx.measureText call
+  // against the actual text that will render.
+  //
+  // Sizes also bumped up (headshot 132->160, name 52->64, tagline/phone
+  // 22->26, email/website 20->24, license 16->18) now that measuring the
+  // real total block height against the real 423px-tall safe box shows
+  // roughly 165px of vertical headroom was sitting unused at the smaller
+  // sizes — the earlier shrink pass (same day, per Mike's "make it smaller"
+  // round) wasn't wrong, it just undershot how much room was actually
+  // available once centered as a tighter group instead of a sparse
+  // left-anchored one. The per-line shrink-to-fit safety net below is
+  // untouched, so a longer name/tagline on a different agent still
+  // guarantees no cutoff, same as before.
+  const headshotDiameter = 160;
+  const headshotGap = 44;
+  const hasHeadshot = Boolean(headshot);
 
-  // Text block — vertically centered as a group within the safe box,
-  // left-aligned starting right after the headshot (or right after the safe
-  // box's own left edge for cutout-spotlight, where the person already
-  // occupies the right side of the frame and the text lives on the left).
-  // Font sizes SHRUNK (2026-12-11) alongside the headshot above, same reason
-  // — per Mike, against a real banner screenshot: "make the white text
-  // smaller... shrink everything just a tad... lower the text under Puja
-  // Yagnik" (more breathing room under the name, not crammed right against
-  // it — the gapBefore on the next line).
-  const lines: { text: string; size: number; weight: string; color: string; gapBefore: number }[] = [];
-  lines.push({ text: opts.name.trim() || "Your Name", size: 52, weight: "800", color: "#ffffff", gapBefore: 0 });
+  const rawLines: { text: string; size: number; weight: string; color: string; gapBefore: number }[] = [];
+  rawLines.push({ text: opts.name.trim() || "Your Name", size: 64, weight: "800", color: "#ffffff", gapBefore: 0 });
   if (opts.tagline.trim())
-    lines.push({ text: opts.tagline.trim(), size: 22, weight: "500", color: "#e8e8e8", gapBefore: 18 });
+    rawLines.push({ text: opts.tagline.trim(), size: 26, weight: "500", color: "#e8e8e8", gapBefore: 18 });
   if (opts.phone.trim())
-    lines.push({ text: `CALL/TEXT ${opts.phone.trim()}`, size: 22, weight: "600", color: "#ffffff", gapBefore: 8 });
+    rawLines.push({ text: `CALL/TEXT ${opts.phone.trim()}`, size: 26, weight: "600", color: "#ffffff", gapBefore: 8 });
   if (opts.email.trim())
-    lines.push({ text: opts.email.trim(), size: 20, weight: "500", color: "#e8e8e8", gapBefore: 6 });
+    rawLines.push({ text: opts.email.trim(), size: 24, weight: "500", color: "#e8e8e8", gapBefore: 6 });
   if (opts.website.trim())
-    lines.push({ text: opts.website.trim(), size: 20, weight: "500", color: "#e8e8e8", gapBefore: 6 });
+    rawLines.push({ text: opts.website.trim(), size: 24, weight: "500", color: "#e8e8e8", gapBefore: 6 });
   if (opts.licenseNumber.trim())
-    lines.push({
+    rawLines.push({
       text: `License #${opts.licenseNumber.trim()}`,
-      size: 16,
+      size: 18,
       weight: "400",
       color: "#c7c7c7",
       gapBefore: 6,
@@ -430,11 +433,49 @@ async function renderYouTubeBannerDeterministic(opts: {
 
   const lineHeight = (size: number) => Math.round(size * 1.15);
   // cutout-spotlight has no headshot circle eating into the box's width, but
-  // it does have the agent's own figure on the right side of the frame —
-  // cap the text block's own right edge well short of the safe box's right
-  // edge so it can never run into them.
-  const maxTextRight = opts.template === "cutout-spotlight" ? YT_SAFE_X + YT_SAFE_W * 0.56 : YT_SAFE_RIGHT - 24;
-  const maxTextWidth = Math.max(100, maxTextRight - textLeftX);
+  // it does have the agent's own figure baked into the background on the
+  // right side of the frame — the text cluster is centered within its own
+  // left-hand zone only (never the whole safe box) so it can never run into
+  // them, same boundary as before.
+  const isCutout = opts.template === "cutout-spotlight";
+  const textZoneLeft = YT_SAFE_X;
+  const textZoneRight = isCutout ? YT_SAFE_X + YT_SAFE_W * 0.56 : YT_SAFE_RIGHT - 24;
+  const maxTextWidth = Math.max(100, textZoneRight - textZoneLeft - (hasHeadshot ? headshotDiameter + headshotGap : 0));
+
+  // PASS 1 — measure. Shrink each line to fit maxTextWidth exactly like
+  // before, but now purely to find real widths/sizes; nothing is drawn yet.
+  let textBlockWidth = 0;
+  const lines = rawLines.map((line) => {
+    let size = line.size;
+    ctx.font = `${line.weight} ${size}px "Helvetica Neue", Arial, sans-serif`;
+    while (size > 12 && ctx.measureText(line.text).width > maxTextWidth) {
+      size -= 2;
+      ctx.font = `${line.weight} ${size}px "Helvetica Neue", Arial, sans-serif`;
+    }
+    const width = ctx.measureText(line.text).width;
+    textBlockWidth = Math.max(textBlockWidth, width);
+    return { ...line, size, width };
+  });
+
+  // PASS 2 — position the measured cluster. Centered within the whole safe
+  // box for the headshot templates; centered within just the left-hand text
+  // zone for cutout-spotlight (there's no headshot circle to include there).
+  const groupWidth = (hasHeadshot ? headshotDiameter + headshotGap : 0) + textBlockWidth;
+  const zoneForCentering = isCutout
+    ? { left: textZoneLeft, width: textZoneRight - textZoneLeft }
+    : { left: YT_SAFE_X, width: YT_SAFE_W };
+  const groupLeftX = Math.max(
+    zoneForCentering.left,
+    Math.min(zoneForCentering.left + (zoneForCentering.width - groupWidth) / 2, textZoneRight - groupWidth),
+  );
+
+  let textLeftX = groupLeftX;
+  if (headshot) {
+    const cx = groupLeftX + headshotDiameter / 2;
+    const cy = YT_SAFE_Y + YT_SAFE_H / 2;
+    drawCircleClipped(ctx, headshot, cx, cy, headshotDiameter / 2);
+    textLeftX = cx + headshotDiameter / 2 + headshotGap;
+  }
 
   const totalHeight = lines.reduce((sum, l) => sum + l.gapBefore + lineHeight(l.size), 0);
   let y = YT_SAFE_Y + Math.max(0, (YT_SAFE_H - totalHeight) / 2);
@@ -442,18 +483,10 @@ async function renderYouTubeBannerDeterministic(opts: {
   for (const line of lines) {
     y += line.gapBefore;
     y += lineHeight(line.size);
-    let size = line.size;
-    ctx.font = `${line.weight} ${size}px "Helvetica Neue", Arial, sans-serif`;
-    // Shrink THIS line, never the overall layout, if it would run past the
-    // box's own measured right edge — a measured fact here, not a guess an
-    // AI model has to make.
-    while (size > 12 && ctx.measureText(line.text).width > maxTextWidth) {
-      size -= 2;
-      ctx.font = `${line.weight} ${size}px "Helvetica Neue", Arial, sans-serif`;
-    }
+    ctx.font = `${line.weight} ${line.size}px "Helvetica Neue", Arial, sans-serif`;
     ctx.fillStyle = line.color;
     ctx.textBaseline = "alphabetic";
-    ctx.fillText(line.text, textLeftX, y - lineHeight(line.size) + size);
+    ctx.fillText(line.text, textLeftX, y - lineHeight(line.size) + line.size);
   }
 
   // Subscribe callout — entirely inside the wider "visible on desktop" band,

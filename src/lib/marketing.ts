@@ -6422,11 +6422,30 @@ export const generateMonthlyBatch = createServerFn({ method: "POST" })
     // that exact type+title already exists — a brand new calendar item
     // added partway through the month, or a title that's never been
     // generated yet, still goes through normally.
+    // FIXED 2026-12-11 — root cause of Mike's "no emails are coming out,
+    // every single run" after repeated rounds of testing this same month:
+    // this query had no `.eq("archived", false)`, so once ANY email/post/
+    // video from a calendar doc (or an auto email below) got archived —
+    // exactly what "Archived content" is FOR, per listMarketingPosts' own
+    // comment ("get it out of the way so 'Generate Now' can be run again
+    // cleanly") and archiveMonthContent's own success message ("the review
+    // screen is clear for a fresh 'Generate content'") — it still counted
+    // here as "already generated this month" FOREVER, silently blocking
+    // every one of The Local Letter/Holiday Greeting/Market Update/News
+    // Reaction (and any calendar-doc post/email/video with the same title)
+    // from ever regenerating again this month, with zero visible row and
+    // zero error anywhere — archiving looked like a clean slate but
+    // actually poisoned this exact check permanently. Same bug, same fix,
+    // in the 4 carousel-quota queries below this function (getCarouselQuota/
+    // generateCarouselSlides/saveCarouselSlides/pickMonthlyCarouselCandidates)
+    // — every one of them counted archived carousels against the 2/month
+    // cap too.
     const { data: existingCalendarRows, error: existingCalendarErr } = await supabaseAdmin
       .from("generated_posts")
       .select("content_type, title, metadata")
       .eq("agent_id", data.agentId)
-      .eq("month", data.month);
+      .eq("month", data.month)
+      .eq("archived", false);
     if (existingCalendarErr)
       throw new Error(supabaseErrorMessage(existingCalendarErr, "Couldn't check this month's existing content."));
     const alreadyGenerated = new Set(
@@ -9127,12 +9146,18 @@ export const getCarouselQuota = createServerFn({ method: "GET" })
     const email = (context.claims as { email?: string } | undefined)?.email;
     await requireAgentAccess(context.userId, email, data.agentId);
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+    // FIXED 2026-12-11 — same archived-blind bug as generateMonthlyBatch's
+    // existingCalendarRows query (see that function's own comment): with no
+    // `.eq("archived", false)` here, an archived carousel from an earlier
+    // test run this month still counted against the 2/month cap forever,
+    // even though archiving a month is supposed to mean a clean slate.
     const { data: rows, error } = await supabaseAdmin
       .from("generated_posts")
       .select("id")
       .eq("agent_id", data.agentId)
       .eq("content_type", "carousel")
-      .eq("month", data.month);
+      .eq("month", data.month)
+      .eq("archived", false);
     if (error) throw new Error(supabaseErrorMessage(error, "Something went wrong saving this."));
     const used = rows?.length ?? 0;
     return { used, limit: CAROUSEL_MONTHLY_LIMIT, remaining: Math.max(0, CAROUSEL_MONTHLY_LIMIT - used) };
@@ -9300,12 +9325,15 @@ export const generateCarouselSlides = createServerFn({ method: "POST" })
     if (!data.photos.length) throw new Error("Pick at least one photo first.");
 
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+    // FIXED 2026-12-11 — same archived-blind quota bug as getCarouselQuota
+    // above (see its own comment).
     const { data: existingRows, error: quotaErr } = await supabaseAdmin
       .from("generated_posts")
       .select("id")
       .eq("agent_id", data.agentId)
       .eq("content_type", "carousel")
-      .eq("month", data.month);
+      .eq("month", data.month)
+      .eq("archived", false);
     if (quotaErr) throw new Error(supabaseErrorMessage(quotaErr, "Couldn't check this month's quota."));
     if ((existingRows?.length ?? 0) >= CAROUSEL_MONTHLY_LIMIT) {
       throw new Error(
@@ -9423,12 +9451,15 @@ export const saveCarouselPost = createServerFn({ method: "POST" })
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
     // Re-checked here too (not just in generateCarouselSlides) — the save is
     // the moment this actually counts against the quota for good.
+    // FIXED 2026-12-11 — same archived-blind quota bug as getCarouselQuota
+    // above (see its own comment).
     const { data: existingRows, error: quotaErr } = await supabaseAdmin
       .from("generated_posts")
       .select("id")
       .eq("agent_id", data.agentId)
       .eq("content_type", "carousel")
-      .eq("month", data.month);
+      .eq("month", data.month)
+      .eq("archived", false);
     if (quotaErr) throw new Error(supabaseErrorMessage(quotaErr, "Couldn't check this month's quota."));
     if ((existingRows?.length ?? 0) >= CAROUSEL_MONTHLY_LIMIT) {
       throw new Error(
@@ -9585,12 +9616,18 @@ export const pickMonthlyCarouselCandidates = createServerFn({ method: "POST" })
         throw new Error("Carousel Creator needs an ANTHROPIC_API_KEY secret — add it in Lovable Cloud → Secrets.");
 
       const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+      // FIXED 2026-12-11 — same archived-blind quota bug as getCarouselQuota
+      // above (see its own comment) — this is the one the monthly auto-batch
+      // (autoBuildMonthlyCarousels, marketing.tsx) actually calls, so this
+      // was the direct cause of Mike's "supposed to get 2 carousels, only
+      // got 1 (or 0)" on any month that had ever had a carousel archived.
       const { data: existingRows, error: quotaErr } = await supabaseAdmin
         .from("generated_posts")
         .select("id")
         .eq("agent_id", data.agentId)
         .eq("content_type", "carousel")
-        .eq("month", data.month);
+        .eq("month", data.month)
+        .eq("archived", false);
       if (quotaErr) throw new Error(supabaseErrorMessage(quotaErr, "Couldn't check this month's quota."));
       const remaining = Math.max(0, CAROUSEL_MONTHLY_LIMIT - (existingRows?.length ?? 0));
       if (remaining <= 0) return { picks: [], remaining: 0 };

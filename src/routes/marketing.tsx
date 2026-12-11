@@ -5723,6 +5723,48 @@ async function resizeImage(file: File, maxEdge = 2000, quality = 0.85): Promise<
 // not another settings panel.
 type TextOverlayStyle = "white" | "box" | "yellow" | "outline";
 
+// ADDED 2026-12-11 per Mike, off a real posted Instagram photo where a text
+// block's left edge was visibly sliced off: "on photos, everything should
+// automatically be on screen... some of the text is cut off here." Root
+// cause — a text block's wrap width (widthPct, below) was always a flat
+// percentage of the WHOLE photo, with no regard for how close to an edge
+// its own xPct center actually was. A block centered off to one side (the
+// "2+ text boxes" feature's own left/right default spots included — see
+// DEFAULT_TEXT_POSITIONS) could easily be wrapped to a width wider than the
+// actual room between its center and the nearest edge, so roughly half its
+// own box would extend straight past that edge — invisible in the live
+// editor only because its preview frame clips overflow (overflow-hidden on
+// photoBoxRef/videoBoxRef below), never actually fixed, just hidden from
+// view until the real exported image/video showed it for real. This shrinks
+// a block's effective wrap width so it can never reach further than
+// `marginPct` from whichever edge it's actually closest to, however far off
+// center it's dragged — used by BOTH compositeTextOnPhoto's real canvas
+// render below AND the live drag-and-drop preview's own CSS width, so what
+// you see while dragging is what you actually get, not something the
+// preview's own clipping was quietly papering over.
+function safeOverlayWidthPct(xPct: number, widthPct: number, marginPct = 3): number {
+  // Clamped internally (not left to each caller) so this behaves the same
+  // whether it's fed an already-clamped xPct (compositeTextOnPhoto's own
+  // render) or the raw 0-100 a live drag can produce (the preview boxes
+  // below, via dragHandlers) — both end up measured from the same effective
+  // position. CAUGHT BY TESTING 2026-12-11: an earlier version of this
+  // function used a flat `Math.max(10, ...)` floor on the allowed width,
+  // meant only to keep a block from shrinking to an invisible sliver — but
+  // right at xPct 5 or 95 (exactly where entry.xPct/t.xPct/s.xPct already
+  // get clamped to elsewhere in this file) that floor could itself push a
+  // "safe" width back out past the margin it was supposed to enforce. A
+  // quick standalone script checking every xPct from 0-100 against every
+  // real widthPct this app uses caught it before it ever shipped. The floor
+  // here (4) is small enough that, once xPct is clamped to 5-95, the real
+  // formula (half * 2) is mathematically always at or above it on its own
+  // — so this floor can never again override the margin it's meant to
+  // respect, it's just a defensive minimum.
+  const clampedX = Math.min(95, Math.max(5, xPct));
+  const half = Math.min(clampedX, 100 - clampedX) - marginPct;
+  const maxAllowedPct = Math.max(4, half * 2);
+  return Math.min(widthPct, maxAllowedPct);
+}
+
 // Draws simple, bold text onto a photo, entirely client-side via canvas —
 // same no-library approach as resizeImage above. Originally (2026-11-06)
 // this used one fixed safe placement; WIDENED the same day per Mike's
@@ -5764,22 +5806,33 @@ async function compositeTextOnPhoto(
     const trimmed = entry.text.trim();
     if (!trimmed) continue;
 
-    // Per-entry wrap width, 2026-12-06: this used to be one shared 84%-wide
-    // margin for every text block on the photo. Mike's corner-drag resize
-    // feature needs each block to wrap at ITS OWN width, so this is now
-    // computed per entry from widthPct (same field the live preview and
-    // Shotstack's render both read) instead of once outside the loop.
-    // ?? 84 matches the old hardcoded 100% - 2*8% margin exactly, so any
-    // text saved before this feature existed still wraps identically.
-    const widthPct = Math.min(98, Math.max(20, entry.widthPct ?? 84));
-    const maxLineWidth = width * (widthPct / 100);
-
     const clampedFontScale = Math.min(3, Math.max(0.4, entry.fontScale || 1));
     const fontSize = Math.max(22, Math.round(width * 0.065 * clampedFontScale));
     const lineHeight = fontSize * 1.25;
     ctx.font = `800 ${fontSize}px system-ui, -apple-system, Arial, sans-serif`;
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
+    // Only "box"/"yellow" add this background padding around the text, but
+    // it's computed either way (cheap, fontSize-only) so the edge-safety
+    // math below can account for it regardless of style.
+    const padX = fontSize * 0.55;
+    const padY = fontSize * 0.35;
+
+    // Clamped xPct/yPct moved up here (was computed further down, after the
+    // wrap) — FIXED 2026-12-11, see safeOverlayWidthPct's own comment above
+    // for the bug this closes: wrap width now also depends on where this
+    // block's center actually sits, not just its own requested widthPct.
+    const xPctClamped = Math.min(95, Math.max(5, entry.xPct));
+    const centerX = width * (xPctClamped / 100);
+    // Per-entry wrap width, 2026-12-06: this used to be one shared 84%-wide
+    // margin for every text block on the photo; 2026-12-11, also shrunk to
+    // whatever room is actually left between this block's own center and
+    // its nearest edge (accounting for the box background's own padding, if
+    // this style has one), so a block dragged — or auto-placed — off
+    // center can never wrap wide enough to run past that edge.
+    const requestedWidthPct = Math.min(98, Math.max(20, entry.widthPct ?? 84));
+    const safeWidthPct = safeOverlayWidthPct(xPctClamped, requestedWidthPct);
+    const maxLineWidth = Math.max(fontSize * 2, width * (safeWidthPct / 100) - padX * 2);
 
     // Simple word-wrap to the safe width.
     const words = trimmed.split(/\s+/).filter(Boolean);
@@ -5797,17 +5850,25 @@ async function compositeTextOnPhoto(
     if (line) lines.push(line);
     if (!lines.length) lines.push(trimmed);
 
-    // Free placement — wherever the editor's drag handle was dropped, clamped
-    // a little so even a corner drop doesn't push text fully off-canvas.
-    const centerX = width * (Math.min(95, Math.max(5, entry.xPct)) / 100);
-    const centerY = height * (Math.min(95, Math.max(5, entry.yPct)) / 100);
     const totalTextHeight = lines.length * lineHeight;
+    // Vertical counterpart of the same fix — FIXED 2026-12-11: a tall stack
+    // of wrapped lines centered near the top or bottom of the photo could
+    // still run past that edge even though horizontal overflow is now
+    // covered above. Rather than truncate anything, nudge the block's
+    // center up/down just enough that the whole stack (plus this style's
+    // own box padding, if any) fits between the top and bottom margins —
+    // "automatically on screen" the same way the horizontal fix is, not a
+    // hard cutoff.
+    const marginY = Math.max(fontSize * 0.4, height * 0.03);
+    const halfBlockHeight = totalTextHeight / 2 + (style === "box" || style === "yellow" ? padY : 0);
+    const minCenterY = marginY + halfBlockHeight;
+    const maxCenterY = height - marginY - halfBlockHeight;
+    const rawCenterY = height * (Math.min(95, Math.max(5, entry.yPct)) / 100);
+    const centerY = minCenterY <= maxCenterY ? Math.min(maxCenterY, Math.max(minCenterY, rawCenterY)) : height / 2;
     const startY = centerY - totalTextHeight / 2 + lineHeight / 2;
 
     if (style === "box" || style === "yellow") {
       const maxMeasured = Math.max(...lines.map((l) => ctx.measureText(l).width));
-      const padX = fontSize * 0.55;
-      const padY = fontSize * 0.35;
       const boxW = maxMeasured + padX * 2;
       const boxH = totalTextHeight + padY * 2;
       const boxX = centerX - boxW / 2;
@@ -6081,6 +6142,16 @@ type ReelClip =
       kind: "photo";
       url: string;
       photoDurationSec: number;
+      // Added 2026-12-11 — a photo clip never tracked its own real pixel
+      // dimensions before, only a video clip did. 0 until probeImageFromUrl
+      // (below) resolves, same "still probing" convention sourceWidthPx/
+      // sourceHeightPx already use on the video variant. See startRender's
+      // own comment for why this needed adding: the render's shared output
+      // canvas used to be based on "the first VIDEO clip's own size, or a
+      // flat 1280x720 fallback if there isn't one" — silently wrong for any
+      // photo-only (or photo-first) Reel, which is the common case.
+      sourceWidthPx: number;
+      sourceHeightPx: number;
       texts: PhotoTextEntry[];
     }
   | {
@@ -6115,6 +6186,19 @@ function probeVideoFromUrl(url: string): Promise<{ durationSec: number; widthPx:
     };
     video.onerror = () => resolve({ durationSec: 0.5, widthPx: 0, heightPx: 0 });
     video.src = url;
+  });
+}
+
+// The photo half of the same idea (2026-12-11) — reads a photo's real pixel
+// dimensions from its URL alone, the same way probeVideoFromUrl does for
+// video, so a Reel's shared output canvas (see startRender) can be based on
+// whichever clip is actually first, not only a video.
+function probeImageFromUrl(url: string): Promise<{ widthPx: number; heightPx: number }> {
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => resolve({ widthPx: img.naturalWidth || 0, heightPx: img.naturalHeight || 0 });
+    img.onerror = () => resolve({ widthPx: 0, heightPx: 0 });
+    img.src = url;
   });
 }
 
@@ -6263,6 +6347,8 @@ function TextOverlayEditor({
           kind: "photo",
           url: mediaUrl,
           photoDurationSec: DEFAULT_PHOTO_DURATION_SEC,
+          sourceWidthPx: 0,
+          sourceHeightPx: 0,
           texts: initialPhotoTexts,
         }
       : {
@@ -6396,6 +6482,31 @@ function TextOverlayEditor({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [clips]);
 
+  // Photo half of the same probe (2026-12-11) — see probeImageFromUrl and
+  // the ReelClip type comment above for why this needed adding: a photo
+  // clip's own real pixel dimensions, not just a video clip's, are now part
+  // of deciding the Reel's shared output canvas in startRender below.
+  // sourceWidthPx === 0 doubles as "not probed yet" the same way it already
+  // does for video, so this converges the same safe way.
+  useEffect(() => {
+    const unprobed = clips.filter(
+      (c): c is Extract<ReelClip, { kind: "photo" }> => c.kind === "photo" && c.sourceWidthPx === 0,
+    );
+    if (!unprobed.length) return;
+    unprobed.forEach((c) => {
+      probeImageFromUrl(c.url).then(({ widthPx, heightPx }) => {
+        setClips((cur) =>
+          cur.map((x) =>
+            x.id === c.id && x.kind === "photo" && x.sourceWidthPx === 0
+              ? { ...x, sourceWidthPx: widthPx, sourceHeightPx: heightPx }
+              : x,
+          ),
+        );
+      });
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [clips]);
+
   // Added 2026-12-01, the video half of the fix described above the initial
   // `clips` state — a video's real duration isn't known until the probe
   // above resolves, so the suggestions can't be spread across it until
@@ -6473,6 +6584,8 @@ function TextOverlayEditor({
             kind: "photo",
             url: m.url,
             photoDurationSec: DEFAULT_PHOTO_DURATION_SEC,
+            sourceWidthPx: 0,
+            sourceHeightPx: 0,
             texts: [],
           }
         : {
@@ -6969,6 +7082,15 @@ function TextOverlayEditor({
       setError("Still reading one of the videos — give it a second and try again.");
       return;
     }
+    // Added 2026-12-11 alongside the output-size fix below — a photo clip
+    // now gets probed for its own real dimensions too (see probeImageFromUrl
+    // above), and that probe is what decides the shared output canvas for a
+    // photo-first Reel, so this has to wait on it the same way the video
+    // check just above always has.
+    if (clips.some((c) => c.kind === "photo" && c.sourceWidthPx === 0)) {
+      setError("Still reading one of the photos — give it a second and try again.");
+      return;
+    }
     if (!clips.some((c) => c.texts.length > 0)) {
       setError("Add at least one text block first.");
       return;
@@ -6976,19 +7098,40 @@ function TextOverlayEditor({
     setRenderState("submitting");
     setRenderStatusLabel("Sending to the renderer…");
     try {
-      // The combined output frame follows the first VIDEO clip's own
-      // native dimensions (same reasoning as the single-video build this
-      // grew out of — an explicit size is required, see
-      // shotstackOutputSize in marketing.ts); a photo-only Reel has no
-      // video to measure, so it falls back to that function's own default.
-      const firstVideoClip = clips.find((c): c is Extract<ReelClip, { kind: "video" }> => c.kind === "video");
+      // FIXED 2026-12-11 per Mike: "the text is still appearing a little
+      // bit larger in the final render than it is on the actual preview...
+      // anything in the video needs to display within the video." Root
+      // cause: this used to follow the first VIDEO clip's own native
+      // dimensions ONLY — a photo-only Reel has no video clip at all, so it
+      // silently fell through to shotstackOutputSize's own flat 1280x720
+      // LANDSCAPE default, no matter what shape the actual photos were
+      // (almost always a vertical phone photo for this app's clients). That
+      // mismatched both the crop (every clip renders with fit: "crop" to
+      // whatever this output size is, per clip in submitReelRender) AND the
+      // burned-in text size (shotstackTextAsset sizes font as a percentage
+      // of THIS width, same 6.5% ratio the editor's own preview already
+      // uses against each clip's OWN on-screen width) against what the
+      // on-screen preview showed while editing, since the preview always
+      // measures whichever clip is actually active, not this one shared
+      // value. Now follows the FIRST clip overall, of either kind, since
+      // that's also the one the person sees first and most often while
+      // editing — photo or video, each now probes its own real pixel size
+      // (see probeImageFromUrl/probeVideoFromUrl above) before this ever
+      // runs, thanks to the two guard checks just above. Falls back to a
+      // standard vertical Reel shape (1080x1920) rather than landscape if
+      // the first clip's own probe somehow still came back empty, since
+      // every real client Reel here is a vertical short-form video, never
+      // landscape.
+      const first = clips[0];
+      const outputWidthPx = first?.sourceWidthPx || 1080;
+      const outputHeightPx = first?.sourceHeightPx || 1920;
 
       const { renderId } = await submitReelRender({
         data: {
           agentId,
           style,
-          outputWidthPx: firstVideoClip?.sourceWidthPx ?? 0,
-          outputHeightPx: firstVideoClip?.sourceHeightPx ?? 0,
+          outputWidthPx,
+          outputHeightPx,
           musicPrompt: musicPrompt.trim() || undefined,
           musicVolume,
           videoAudioVolume,
@@ -7490,8 +7633,14 @@ function TextOverlayEditor({
                     // effect, exactly as Mike described. A real width has no
                     // such "how much room is left" guesswork — it's simply
                     // this percentage of the picture, however this block is
-                    // centered.
-                    width: `${t.widthPct ?? 90}%`,
+                    // centered. CLAMPED 2026-12-11 (safeOverlayWidthPct,
+                    // see its own comment above) so a block dragged near an
+                    // edge visibly wraps narrower right here in the editor,
+                    // matching what compositeTextOnPhoto actually renders,
+                    // instead of silently relying on this frame's own
+                    // overflow-hidden to hide a box that's really still too
+                    // wide for where it's sitting.
+                    width: `${safeOverlayWidthPct(t.xPct, t.widthPct ?? 90)}%`,
                     transform: "translate(-50%, -50%)",
                     animation: "ymdTextPop 0.35s ease-out",
                   }}
@@ -7695,7 +7844,8 @@ function TextOverlayEditor({
                       // any block at or right of center.
                       // Draggable via s.widthPct since 2026-12-06 — same
                       // corner-drag feature as the photo block above.
-                      width: `${s.widthPct ?? 90}%`,
+                      // CLAMPED 2026-12-11 — see safeOverlayWidthPct above.
+                      width: `${safeOverlayWidthPct(s.xPct, s.widthPct ?? 90)}%`,
                       transform: "translate(-50%, -50%)",
                       animation: "ymdTextPop 0.35s ease-out",
                     }}

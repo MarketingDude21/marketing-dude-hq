@@ -233,6 +233,17 @@ const BATCH_SOURCES = new Set([
   "auto_local_letter",
   "auto_holiday_greeting",
   "auto_market_update",
+  // FIXED 2026-12-11 — the fourth auto email (News Reaction, see
+  // buildNewsReactionPrompt's own comment in marketing.ts) was wired into
+  // generateMonthlyBatch and into marketing.ts's BATCH_CONTENT_SOURCES, but
+  // this client-side mirror was never updated to match — exactly the
+  // "values must always match" split this set's own comment warns about.
+  // Without this, a generated News Reaction email would save fine but never
+  // show up on the Content Calendar tab where the other three auto emails
+  // live — it would silently fall through to "Create Individual Posts"
+  // instead, looking like a stray one-off post rather than this month's
+  // 4th email.
+  "auto_news_reaction",
 ]);
 
 const CATEGORY_META: Record<ContentCategory, { label: string; icon: string; accent: string }> = {
@@ -9962,8 +9973,8 @@ function ContentCalendarTab({
       if (calendarSettled.status === "fulfilled") {
         parts.push(
           calendarSettled.value.created > 0
-            ? `Generated ${calendarSettled.value.created} piece${calendarSettled.value.created === 1 ? "" : "s"} from this month's manually-added calendar items and auto emails (The Local Letter, Holiday Greeting, Market Update).`
-            : "Nothing new to generate from this month's manually-added calendar items or auto emails (The Local Letter, Holiday Greeting, Market Update) — add calendar items on the calendar tab if this month should have any, or see below if something actually failed.",
+            ? `Generated ${calendarSettled.value.created} piece${calendarSettled.value.created === 1 ? "" : "s"} from this month's manually-added calendar items and auto emails (The Local Letter, Holiday Greeting, Market Update, News Reaction).`
+            : "Nothing new to generate from this month's manually-added calendar items or auto emails (The Local Letter, Holiday Greeting, Market Update, News Reaction) — add calendar items on the calendar tab if this month should have any, or see below if something actually failed.",
         );
         // FIXED 2026-12-11 — see the failures[] comment in
         // generateMonthlyBatch (marketing.ts): a per-item failure (a bad
@@ -9982,7 +9993,9 @@ function ContentCalendarTab({
           `Generating this month's calendar items failed: ${calendarSettled.reason instanceof Error ? calendarSettled.reason.message : String(calendarSettled.reason)}`,
         );
       }
-      if (scanSettled.status === "rejected") {
+      if (scanSettled.status === "fulfilled") {
+        parts.push(buildPhotoScanNote(scanSettled.value));
+      } else {
         parts.push(
           `Photo scan for social posts failed: ${scanSettled.reason instanceof Error ? scanSettled.reason.message : String(scanSettled.reason)}`,
         );
@@ -10457,6 +10470,43 @@ function downloadContentExport(posts: Post[], monthLabel: string) {
 // scanAndGenerate() and the Months-list card's generateFromList() — call
 // the exact same logic instead of the two screens quietly drifting apart.
 
+// FIXED (2026-12-11) — per Mike: "it gave me 4 posts, I want 8." scanMediaLibraryForMonth
+// already computes and returns exactly why a scan falls short of its target
+// (res.requested/res.scanned/res.available, plus unsupportedFormatSkipped and
+// excludedAlreadyAttached — see that function's own comments in marketing.ts)
+// but only runLibraryScan (MonthWorkspace's in-workspace button) ever turned
+// that into a note anyone could read. generateFromList (the Months-list
+// card's quick action) called the exact same server function and threw the
+// whole success value away — on a short month it landed on the workspace
+// with no explanation at all for why posts came up short, the one thing that
+// would have told Mike (or me) whether this is "not enough unused photos in
+// the library" (self-explanatory, fixable by uploading more) versus an
+// actual bug. Pulled out here so both entry points show the identical note
+// instead of one of them staying silent.
+function buildPhotoScanNote(res: Awaited<ReturnType<typeof scanMediaLibraryForMonth>>): string {
+  const heicNote =
+    res.unsupportedFormatSkipped > 0
+      ? ` (${res.unsupportedFormatSkipped} photo${res.unsupportedFormatSkipped === 1 ? "" : "s"} skipped — still in HEIC/an iPhone format Claude can't read yet. Open the Media Library, let those finish auto-converting, then scan again.)`
+      : "";
+  const dedupNote =
+    res.excludedAlreadyAttached > 0
+      ? ` (${res.excludedAlreadyAttached} photo${res.excludedAlreadyAttached === 1 ? "" : "s"} already used in another post for this agent — somewhere in this month or a different one — so skipped here too. Check Archived content or other months if that's more than expected.)`
+      : "";
+  const extraNotes = heicNote + dedupNote;
+  if (res.created === 0) {
+    return res.unsupportedFormatSkipped > 0 || res.excludedAlreadyAttached > 0
+      ? `No unused photos could be scanned.${extraNotes}`
+      : "No unused photos left to scan — upload more to the Media Library, then scan again.";
+  }
+  if (res.created < res.requested) {
+    return (
+      `Created ${res.created} of ${res.requested} posts — only ${res.available} unused photo${res.available === 1 ? "" : "s"} ` +
+      `were available to scan.${extraNotes} Upload more and scan again for a fuller month.`
+    );
+  }
+  return `Created ${res.created} posts from your photos — review them below before anything's scheduled.${extraNotes}`;
+}
+
 // The Reels half — this used to be its own separate "Scan Videos" button
 // (scanVideos, now folded into scanAndGenerate below); the actual
 // frame-extract/caption/save logic is unchanged, just lifted out so it's
@@ -10914,47 +10964,12 @@ function MonthWorkspace({
     const res = await scanMediaLibraryForMonth({
       data: { agentId, month: folder.month, excludeFileIds: alreadyScanned, targetCount },
     });
-    // Added 2026-11-24 per Mike: "it's only giving me 1 photo scanned when
-    // I have several in there." A photo still sitting as raw HEIC (never
-    // opened in the Media Library to trigger the auto-convert fix a round
-    // back, or uploaded through a path that skipped conversion) fails
-    // inside the scan's own captioning step — Claude's vision API can't
-    // read it — and used to just silently vanish with no sign why, which
-    // is exactly what reads as "I have several in there" but almost
-    // nothing came out the other end. Called out by name here instead,
-    // with the actual fix (the Media Library auto-converts these now).
-    const heicNote =
-      res.unsupportedFormatSkipped > 0
-        ? ` (${res.unsupportedFormatSkipped} photo${res.unsupportedFormatSkipped === 1 ? "" : "s"} skipped — still in HEIC/an iPhone format Claude can't read yet. Open the Media Library, let those finish auto-converting, then scan again.)`
-        : "";
-    // Added 2026-11-24, same round — a photo already attached to SOME
-    // other generated post for this agent (any month, pending or
-    // approved) is deliberately excluded here so it's never scanned
-    // twice (see scanMediaLibraryForMonth's excludedAlreadyAttached
-    // comment). That's correct behavior, but on an account that's been
-    // used for repeated testing of this exact feature, it can look
-    // identical from the outside to "the scan is broken" — most of the
-    // library may already be spoken for by old test posts. Called out
-    // by name so that's distinguishable from an actual bug.
-    const dedupNote =
-      res.excludedAlreadyAttached > 0
-        ? ` (${res.excludedAlreadyAttached} photo${res.excludedAlreadyAttached === 1 ? "" : "s"} already used in another post for this agent — somewhere in this month or a different one — so skipped here too. Check Archived content or other months if that's more than expected.)`
-        : "";
-    const extraNotes = heicNote + dedupNote;
-    let note: string;
-    if (res.created === 0) {
-      note =
-        res.unsupportedFormatSkipped > 0 || res.excludedAlreadyAttached > 0
-          ? `No unused photos could be scanned.${extraNotes}`
-          : "No unused photos left to scan — upload more to the Media Library, then scan again.";
-    } else if (res.created < res.requested) {
-      note =
-        `Created ${res.created} of ${res.requested} — only ${res.available} unused photo${res.available === 1 ? "" : "s"} ` +
-        `were available to scan.${extraNotes} Upload more and scan again for a fuller month.`;
-    } else {
-      note = `Created ${res.created} posts from your photos — review them below before anything's scheduled.${extraNotes}`;
-    }
-    return { res, note };
+    // Note wording lives in buildPhotoScanNote (module scope, above) so this
+    // and generateFromList's own call to scanMediaLibraryForMonth can never
+    // drift apart again — see that function's own comment for the bug this
+    // fixed (2026-12-11): generateFromList used to throw this whole result
+    // away instead of calling this.
+    return { res, note: buildPhotoScanNote(res) };
   }
 
   // REBUILT 2026-12-02 per Mike: "We can remove the generate content now as
@@ -11048,8 +11063,8 @@ function MonthWorkspace({
         newestBatchId = calendarSettled.value.batchId ?? newestBatchId;
         parts.push(
           calendarSettled.value.created > 0
-            ? `Generated ${calendarSettled.value.created} piece${calendarSettled.value.created === 1 ? "" : "s"} from this month's manually-added calendar items and auto emails (The Local Letter, Holiday Greeting, Market Update).`
-            : "Nothing new to generate from this month's manually-added calendar items or auto emails (The Local Letter, Holiday Greeting, Market Update) — add some on the calendar tab, everything already there has already been generated, or see below if something actually failed.",
+            ? `Generated ${calendarSettled.value.created} piece${calendarSettled.value.created === 1 ? "" : "s"} from this month's manually-added calendar items and auto emails (The Local Letter, Holiday Greeting, Market Update, News Reaction).`
+            : "Nothing new to generate from this month's manually-added calendar items or auto emails (The Local Letter, Holiday Greeting, Market Update, News Reaction) — add some on the calendar tab, everything already there has already been generated, or see below if something actually failed.",
         );
         // Same fix as generateFromList above — see the failures[] comment in
         // generateMonthlyBatch (marketing.ts).

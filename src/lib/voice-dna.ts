@@ -7,6 +7,7 @@ import {
   EMOTIONAL_INTELLIGENCE_CHECK,
   isRealEstateProfession,
   getAgentProfession,
+  supabaseErrorMessage,
   type ChatMessageRow,
 } from "@/lib/marketing";
 
@@ -479,7 +480,7 @@ export const getAgentVoiceProfile = createServerFn({ method: "POST" })
       .select("full_name, market_area, phone, voice_answers, voice_summary, headshot_url, logo_url")
       .eq("id", data.agentId)
       .maybeSingle();
-    if (error) throw error;
+    if (error) throw new Error(supabaseErrorMessage(error, "Something went wrong saving this."));
     if (!row) return null;
     return {
       full_name: row.full_name,
@@ -1462,7 +1463,7 @@ export const generateBrandBios = createServerFn({ method: "POST" })
       .select("full_name, market_area, phone, voice_answers, voice_summary")
       .eq("id", data.agentId)
       .maybeSingle();
-    if (error) throw error;
+    if (error) throw new Error(supabaseErrorMessage(error, "Something went wrong saving this."));
     if (!row) throw new Error("Couldn't find this agent.");
 
     const voiceAnswers = (row.voice_answers as VoiceDnaAnswers | null) ?? null;
@@ -1549,7 +1550,7 @@ export const regenerateBrandBio = createServerFn({ method: "POST" })
       .select("full_name, market_area, phone, voice_answers, voice_summary")
       .eq("id", data.agentId)
       .maybeSingle();
-    if (error) throw error;
+    if (error) throw new Error(supabaseErrorMessage(error, "Something went wrong saving this."));
     if (!row) throw new Error("Couldn't find this agent.");
 
     const voiceAnswers = (row.voice_answers as VoiceDnaAnswers | null) ?? null;
@@ -1628,7 +1629,7 @@ export const listBioFeedbackThread = createServerFn({ method: "GET" })
       .eq("mode", BIO_FEEDBACK_MODE)
       .order("created_at", { ascending: true })
       .limit(500);
-    if (error) throw error;
+    if (error) throw new Error(supabaseErrorMessage(error, "Something went wrong saving this."));
     const scoped = ((rows ?? []) as unknown as ChatMessageRow[]).filter((r) => bioFeedbackMatches(r, data.variant));
     return messagesSinceLastClear(scoped);
   });
@@ -1745,8 +1746,8 @@ export const sendBioFeedbackMessage = createServerFn({ method: "POST" })
       })
       .select("id, role, content, mode, metadata, created_at")
       .single();
-    if (assistantInsertErr) throw assistantInsertErr;
-
+    if (assistantInsertErr)
+      throw new Error(supabaseErrorMessage(assistantInsertErr, "Couldn't save the assistant's reply."));
     return { ok: true, reply: assistantRow as unknown as ChatMessageRow, revisedText };
   });
 
@@ -1764,7 +1765,7 @@ export const clearBioFeedbackThread = createServerFn({ method: "POST" })
       content: "",
       metadata: { type: CHAT_THREAD_CLEAR_MARKER, bio_variant: data.variant },
     });
-    if (error) throw error;
+    if (error) throw new Error(supabaseErrorMessage(error, "Something went wrong saving this."));
     return { ok: true };
   });
 
@@ -1804,9 +1805,9 @@ export type BrandGraphicTemplate = "bold-split" | "photo-backdrop" | "centered-m
 // marketing.ts and build-status.md's fortieth round.
 const BRAND_GRAPHIC_TEMPLATE_BRIEFS: Record<BrandGraphicTemplate, string> = {
   "bold-split":
-    "STYLE: Bold modern editorial. Deep, rich dark background in the brand color (moody gradient, subtle diagonal light streak or soft geometric shapes for depth — never flat/empty). The headshot sits in a clean circular frame with a thin glowing ring in a light accent color, positioned left-of-center. Large, confident, bold condensed sans-serif typography for the name, in white, immediately to the right of the headshot. A thinner, lighter-weight tagline line beneath the name. This should feel like a premium professional brand's YouTube channel art — polished, a little dramatic, unmistakably professional.",
+    "STYLE: Bold modern editorial. Deep, rich dark background in the brand color (moody gradient, subtle diagonal light streak or soft geometric shapes for depth — never flat/empty). The headshot sits in a clean circular frame with a thin glowing ring in a light accent color, positioned left-of-center. Large, confident, bold condensed sans-serif typography for the name, in white, immediately to the right of the headshot. A thinner, lighter-weight tagline line beneath the name. This should feel like a premium professional brand's cover photo — polished, a little dramatic, unmistakably professional.",
   "photo-backdrop":
-    "STYLE: Lifestyle photo backdrop. Use the provided website photo as a full-bleed background, subtly darkened/color-graded toward the brand color with a soft gradient overlay so text stays perfectly legible — never leave it bright/uncolored, and never leave text low-contrast. The headshot sits in a clean white-bordered circular badge, with the name and tagline in a semi-opaque rounded card/panel so they read clearly over the photo. This should feel like a real, published business's cover photo — warm, inviting, true to their actual business, not a stock-photo collage.",
+    "STYLE: Lifestyle photo backdrop. Use the provided website photo as a full-bleed background, subtly darkened/color-graded toward the brand color with a soft gradient overlay so text stays perfectly legible — never leave it bright/uncolored, and never leave text low-contrast. If the reference photo itself already has any text, words, a tagline, a watermark, or a logo baked into it (many real estate website hero photos do), paint over and remove it completely — the finished background must have zero readable text or lettering of any kind anywhere in it, only the photo's scenery. The headshot sits in a clean white-bordered circular badge, with the name and tagline in a semi-opaque rounded card/panel so they read clearly over the photo. This should feel like a real, published business's cover photo — warm, inviting, true to their actual business, not a stock-photo collage.",
   "centered-minimal":
     'STYLE: Clean minimal centered. Soft, airy, light background in a gentle tint of the brand color (think warm cream, soft sage, or pale sand depending on the brand color given — never stark white, never a hard gradient). Headshot centered in a clean circular frame with a soft drop shadow. Name centered beneath it in confident, elegant typography (a refined serif or a clean bold sans — designer\'s choice), tagline centered below that in a lighter weight. Tasteful, generous whitespace. This should feel like a boutique professional practice\'s polished About page hero image. IMPORTANT: "centered" and "airy" describe the ARRANGEMENT of the headshot/name/tagline relative to EACH OTHER, not the overall shape of the canvas — the canvas itself is a WIDE landscape banner, not a square or portrait card, and the headshot-plus-text group, taken together, must read as a short, wide horizontal cluster sitting in the middle of a much wider frame (see the composition constraint below for exact proportions) — never a tall stack that would look like a square Instagram post or a phone wallpaper if the sides were trimmed away.',
   // Added 2026-12-04 per Mike: "Yes — cutout spotlight style" (answering
@@ -1876,7 +1877,7 @@ function buildBrandGraphicPrompt(opts: {
   const isRE = isRealEstateProfession(opts.profession);
   const personLabel = isRE ? "real estate agent" : (opts.profession ?? "").trim() || "real estate agent";
 
-  return `You are a senior graphic designer creating a professional marketing banner (usable as both a YouTube channel banner and a Facebook cover photo) for a ${personLabel}. Output a single polished, high-end, realistic marketing graphic — not a mockup, not a collage, not a template with placeholder-looking text. This needs to look like it came out of a real design agency.
+  return `You are a senior graphic designer creating a professional Facebook cover photo for a ${personLabel}. Output a single polished, high-end, realistic marketing graphic — not a mockup, not a collage, not a template with placeholder-looking text. This needs to look like it came out of a real design agency.
 
 ${BRAND_GRAPHIC_TEMPLATE_BRIEFS[opts.template]}
 
@@ -1900,17 +1901,9 @@ ${emailLine ? `Email line, its own short line with a small envelope icon before 
 ${websiteLine ? `Website line, its own short line with a small globe or browser icon before it: "${websiteLine}"` : ""}
 ${opts.licenseNumber.trim() ? `License line (small, subtle): "License #${opts.licenseNumber.trim()}"` : ""}
 
-SUBSCRIBE CALLOUT (required on every design): a small, clean callout — a bold red rounded badge with a simple white right-pointing play triangle (a generic "video" glyph, not any one company's exact logo artwork), paired with "SUBSCRIBE" in bold, and a small bell-outline icon with "AND TURN ON NOTIFICATIONS" beneath it in a lighter weight. This is the ONE element allowed to sit further to the right than everything else described below — out in the wider "visible on desktop" band explained next, even past where the narrower "visible on every device" box ends — but it still has to sit inside that SAME horizontal band vertically, never higher or lower than the headshot and text.
+CRITICAL COMPOSITION CONSTRAINT — this is a Facebook cover photo ONLY (851×315, a wide, short, letterbox-shaped canvas — nothing here is ever shown as a YouTube banner or judged against YouTube's safe-area spec; that's an entirely separate, deterministically-composited graphic built elsewhere, not this one). Facebook itself crops this cover photo a little differently between desktop and mobile, so keep the headshot, logo, name, tagline, and every contact line comfortably inside the centered middle of the frame — real visible margin on all four sides, nothing crowding the outer edges — rather than running anything edge-to-edge. Within that centered area, size things so the whole design reads clearly at this wide, short aspect ratio: the agent's name should be the largest text, tagline and contact lines clearly smaller and spaced in a tight, compact stack.
 
-CRITICAL COMPOSITION CONSTRAINT — read this twice. This is YouTube's own real, published spec, not an estimate: the full banner canvas is 2560×1440 pixels, and the text-and-logo safe area YouTube itself defines is 1546×423 pixels, centered — that's exactly 60.4% of the width and 29.4% of the height, and it is the same safe area visible on a phone, a tablet, a TV, and a desktop browser alike (a wider desktop-only band also exists, covered below, but the 1546×423 box is the one every device actually shows). Mike has now caught this exact mistake four times running on a real client's actual banner, checked directly against YouTube Studio's own banner editor, which draws this exact box for real: three different attempts have each still had the TOP of the agent's own hair or head crossing above this box's top edge, and the agent's name has twice come out far too large relative to the box — both are still the headshot and the name being sized as if they were the centerpiece of the WHOLE canvas, when they only ever have this one short 423-pixel-tall band to live in. Fix this with real, specific proportions, not a vague "make it smaller": the headshot circle's own diameter should be no more than roughly half the safe box's height (so, at full 2560×1440 resolution, no taller than about 210-230 pixels across) — small enough that there is real visible gap above the top of the hair and below the chin before the safe box's own top and bottom edges. The agent's name should be the largest text in the design, but its own letter height should still be no more than roughly 18-20% of the safe box's height — a strong, confident single line, not a wall-filling headline. Everything else (tagline, Call/Text, Email, Website, license) must read clearly smaller than the name, in a tight, compact stack.
-
-This banner also gets cropped by YouTube into a SECOND, wider safe area at the same time, centered on that exact same horizontal band through the middle of the image: this wider band spans nearly the FULL width of the banner (not just the narrower 1546px box above) but is the exact same height — visible on a desktop browser, not on a phone or TV.
-
-EVERYTHING except the Subscribe callout above — the headshot, the logo, the agent's name, the tagline, the Call/Text line, the Email line, the Website line, and the license line — must sit entirely inside the NARROWER 1546×423 box (not just the wider desktop one), with real visible breathing room on all four sides, nowhere near touching any edge, top or bottom included. The Subscribe callout is the only thing allowed to extend into the wider band instead.
-
-This is a genuinely large amount of real content to fit into one short, narrow box — a headshot, a logo, a name, a tagline, and four separate lines of contact info — so do not give every line the same bold, headline-sized treatment. The agent's name can be the single largest line in the design; the tagline, the three contact lines, the CTA line, and the license line must all be noticeably SMALLER than the name and spaced tightly together, closer to a few compact rows of fine print beneath one bold headline than four more headline-sized lines stacked underneath it. If stacking everything at a comfortably legible size would still run taller than this box, shrink the type further rather than letting a single line spill past its top or bottom edge — a banner that's a little conservative and easy to read beats one that slices off a real client's own contact information, which has now happened more than once.
-
-Landscape orientation. No watermarks, no stock-photo text, no placeholder text of any kind. Do not add an "As seen on" row of press/media logos — this agent doesn't have press features to show, so skip that element entirely even though a reference banner might have one.`;
+Landscape orientation. No watermarks, no stock-photo text, no placeholder text of any kind. Do not add an "As seen on" row of press/media logos — this agent doesn't have press features to show, so skip that element entirely even though a reference banner might have one. Do not render a "Subscribe" button, bell icon, or any other YouTube-specific callout anywhere in this design — this is a Facebook cover photo, never YouTube.`;
 }
 
 // Refine/re-prompt (2026-11-16) — per Mike: "you need the ability to
@@ -1974,13 +1967,9 @@ ${websiteLine ? `Website line, its own short line with a small globe or browser 
 ${opts.licenseNumber.trim() ? `License line: "License #${opts.licenseNumber.trim()}"` : ""}
 If the existing design above has a second, separate "Call Me At" or phone-number line beyond the Call/Text line listed here — a duplicate of the same phone number — remove it. One phone number, one line, is correct; two is not, even if that duplicate isn't the specific thing requested.
 
-SUBSCRIBE CALLOUT (required on every design — add this even if the existing design above doesn't have one yet and it isn't what the agent explicitly asked to change, the same way the edge-crowding fix below gets force-applied): a small, clean callout — a bold red rounded badge with a simple white right-pointing play triangle inside it (a generic "video" glyph, not any single company's exact logo artwork), paired with "SUBSCRIBE" in bold, and a small bell-outline icon with "AND TURN ON NOTIFICATIONS" beneath it in a lighter weight. This is the ONE element allowed to sit further to the right than everything else described below, out in the wider "visible on desktop" band explained next — but it still has to stay inside that SAME horizontal band vertically, never higher or lower than the headshot and text.
+CRITICAL COMPOSITION CONSTRAINT (apply this even if the existing design above doesn't fully follow it): this is a Facebook cover photo ONLY (851×315, a wide, short, letterbox-shaped canvas — nothing here is ever shown as a YouTube banner or judged against YouTube's safe-area spec; that's an entirely separate, deterministically-composited graphic built elsewhere, not this one). Facebook crops this cover photo a little differently between desktop and mobile, so keep the headshot, logo, name, tagline, and every contact line comfortably inside the centered middle of the frame — real visible margin on all four sides — rather than running anything edge-to-edge, even if the existing design above crowds an edge. The name should be the largest text; tagline and contact lines clearly smaller and spaced in a tight, compact stack.
 
-CRITICAL COMPOSITION CONSTRAINT (apply this even if the existing design above doesn't fully follow it — do not just copy its current positioning or sizing if it's too close to an edge, or too large, even if that isn't what the agent explicitly asked you to change): this is YouTube's own real, published spec, not an estimate: the full banner canvas is 2560×1440 pixels, and the text-and-logo safe area YouTube itself defines is 1546×423 pixels, centered — exactly 60.4% of the width and 29.4% of the height, the same safe area visible on a phone, tablet, TV, and desktop browser alike (a wider desktop-only band also exists, covered below, but this 1546×423 box is the one every device actually shows). Mike has now caught this exact mistake four times running on a real client's actual banner, checked directly against YouTube Studio's own banner editor, which draws this exact box for real — most recently the top of the agent's own hair or head still crossing above this box's top edge, and the agent's name still coming out far too large relative to the box. Actively fix both in the design you're editing if either is still there, even if neither is the specific thing requested: the headshot circle's own diameter should be no more than roughly half the safe box's height (at full 2560×1440 resolution, no taller than about 210-230 pixels across), with real visible gap above the hair and below the chin before the box's own top and bottom edges; the agent's name should be the largest text in the design but its own letter height should still be no more than roughly 18-20% of the safe box's height.
-
-This banner also gets cropped by YouTube into a second, wider safe area at the same time, centered on that exact same horizontal band through the middle of the image: this wider band spans nearly the FULL width of the banner (not just the narrower 1546px box above) but is the exact same height — visible on a desktop browser, not on a phone or TV. EVERYTHING except the Subscribe callout above — the headshot, the logo, the agent's name, the tagline, the Call/Text line, the Email line, the Website line, and the license line — must sit entirely inside the NARROWER 1546×423 box, with real visible breathing room on all four sides, top and bottom included. The Subscribe callout is the only thing allowed to extend into the wider band instead.
-
-This is a genuinely large amount of real content for one short, narrow box — a headshot, a logo, a name, a tagline, and three separate lines of contact info — so do not give every line the same bold, headline-sized treatment. The name can be the single largest line, within the 18-20%-of-box-height cap above; the tagline, the three contact lines, and the license line must all be noticeably SMALLER than the name and spaced tightly, closer to a few compact rows of fine print beneath one bold headline. If stacking everything at a comfortably legible size would still run taller than this box, shrink the type further rather than letting a single line spill past its edge.
+If the existing design above has a "Subscribe" button, bell icon, or any other YouTube-specific callout, remove it — this is a Facebook cover photo, never YouTube, even if removing it isn't the specific thing requested.
 
 Landscape orientation. No watermarks, no stock-photo text, no placeholder text of any kind. Do not add an "As seen on" row of press/media logos unless this agent genuinely has press features on file — skip that element by default.`;
 }
@@ -2047,7 +2036,7 @@ export const generateBrandGraphicAI = createServerFn({ method: "POST" })
       .select("full_name, phone, headshot_url, logo_url, voice_answers")
       .eq("id", data.agentId)
       .maybeSingle();
-    if (error) throw error;
+    if (error) throw new Error(supabaseErrorMessage(error, "Something went wrong saving this."));
     if (!row) throw new Error("Couldn't find this agent.");
     if (!row.headshot_url) throw new Error("Upload a headshot above first — these are built from it.");
     // See headshotOverrideUrl on the validator above — falls back to the
@@ -2179,7 +2168,7 @@ export const generateBrandGraphicAI = createServerFn({ method: "POST" })
     const { error: uploadErr } = await supabaseAdmin.storage
       .from("media")
       .upload(path, buf, { contentType: "image/png", upsert: true });
-    if (uploadErr) throw uploadErr;
+    if (uploadErr) throw new Error(supabaseErrorMessage(uploadErr, "Couldn't upload this file."));
     const { data: pub } = supabaseAdmin.storage.from("media").getPublicUrl(path);
     return { imageUrl: pub.publicUrl };
   });
@@ -2220,7 +2209,7 @@ const YOUTUBE_BACKGROUND_TEMPLATE_BRIEFS: Record<BrandGraphicTemplate, string> =
   "bold-split":
     "STYLE: Bold modern editorial. Deep, rich dark background in the brand color — a moody gradient, a subtle diagonal light streak, soft geometric shapes for depth. Never flat or empty. Do NOT depict any person, any circular frame, any badge, any text, or any logo anywhere in the image — this is pure background art. Keep the vertical-center third of the frame relatively calm and uncluttered (soft gradient or gentle shapes only, nothing with hard edges or fine detail) since a real photo and real text get placed there afterward by a separate, precise process — a busy or detailed background right through the middle will fight with that content once it's added.",
   "photo-backdrop":
-    "STYLE: Lifestyle photo backdrop. Use the provided website photo as a full-bleed background, subtly darkened/color-graded toward the brand color with a soft gradient overlay. Never leave it bright/uncolored. Do NOT depict any person's headshot, any circular frame, any badge, any text, or any logo anywhere in the image. Keep the vertical-center third of the frame reasonably calm within the photo's own natural look (favor a part of the photo with simpler/softer detail through that band if the photo allows it) since real text gets placed there afterward.",
+    "STYLE: Lifestyle photo backdrop. Use the provided website photo as a full-bleed background, subtly darkened/color-graded toward the brand color with a soft gradient overlay. Never leave it bright/uncolored. Do NOT depict any person's headshot, any circular frame, any badge, any text, or any logo anywhere in the image — and if the reference photo itself already has any text, words, a tagline, a watermark, or a logo baked into it (many real estate website hero photos do), paint over and remove it completely, since this is background art only and must end up with zero readable text or lettering anywhere. Keep the vertical-center third of the frame reasonably calm within the photo's own natural look (favor a part of the photo with simpler/softer detail through that band if the photo allows it) since real text gets placed there afterward.",
   "centered-minimal":
     "STYLE: Clean minimal. Soft, airy, light background in a gentle tint of the brand color (warm cream, soft sage, or pale sand depending on the brand color given — never stark white, never a hard gradient). Tasteful, generous whitespace. Do NOT depict any person, any circular frame, any badge, any text, or any logo anywhere in the image — pure background art, calm and uncluttered all the way through, especially through the vertical-center band, since a real photo and real text get placed there afterward by a separate, precise process.",
   "cutout-spotlight":
@@ -2308,7 +2297,7 @@ export const generateYouTubeBannerBackground = createServerFn({ method: "POST" }
       .select("headshot_url, voice_answers")
       .eq("id", data.agentId)
       .maybeSingle();
-    if (error) throw error;
+    if (error) throw new Error(supabaseErrorMessage(error, "Something went wrong saving this."));
     if (!row) throw new Error("Couldn't find this agent.");
 
     const voiceAnswers = (row.voice_answers as VoiceDnaAnswers | null) ?? null;
@@ -2388,7 +2377,7 @@ export const generateYouTubeBannerBackground = createServerFn({ method: "POST" }
     const { error: uploadErr } = await supabaseAdmin.storage
       .from("media")
       .upload(path, buf, { contentType: "image/png", upsert: true });
-    if (uploadErr) throw uploadErr;
+    if (uploadErr) throw new Error(supabaseErrorMessage(uploadErr, "Couldn't upload this file."));
     const { data: pub } = supabaseAdmin.storage.from("media").getPublicUrl(path);
     return { imageUrl: pub.publicUrl };
   });
@@ -2428,7 +2417,7 @@ export const createBrandAssetUploadUrl = createServerFn({ method: "POST" })
     const safeName = data.fileName.replace(/[^a-zA-Z0-9._-]/g, "_").slice(-120);
     const path = `${data.agentId}/brand/${data.kind}-${crypto.randomUUID()}-${safeName}`;
     const { data: signed, error } = await supabaseAdmin.storage.from("media").createSignedUploadUrl(path);
-    if (error) throw error;
+    if (error) throw new Error(supabaseErrorMessage(error, "Something went wrong saving this."));
     return { path, token: signed.token };
   });
 
@@ -2467,6 +2456,6 @@ export const finalizeBrandAssetUpload = createServerFn({ method: "POST" })
         ? { headshot_url: pub.publicUrl, updated_at: new Date().toISOString() }
         : { logo_url: pub.publicUrl, updated_at: new Date().toISOString() };
     const { error } = await supabaseAdmin.from("agents").update(updatePayload).eq("id", data.agentId);
-    if (error) throw error;
+    if (error) throw new Error(supabaseErrorMessage(error, "Something went wrong saving this."));
     return { ok: true, url: pub.publicUrl };
   });

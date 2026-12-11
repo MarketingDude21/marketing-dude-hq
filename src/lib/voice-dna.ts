@@ -2184,6 +2184,215 @@ export const generateBrandGraphicAI = createServerFn({ method: "POST" })
     return { imageUrl: pub.publicUrl };
   });
 
+// YouTube banner v2 — deterministic compositing, scoped to YouTube ONLY
+// (2026-12-11). Four straight rounds of tightening the SAME prompt language
+// above never once produced a banner that actually measured up against
+// YouTube Studio's own "viewable on all devices" box, because asking an AI
+// image model in English to hit an exact pixel proportion gets you its best
+// guess, not a measurement. Mike, after the 4th regenerated banner still
+// crossed the box: "You have the dimensions, so you use your own dimension
+// builder." So this stops asking the model to place the headshot, the name,
+// the contact lines, the logo, or the Subscribe callout for YouTube at all —
+// the model below only ever paints BACKGROUND art (mood, color, and — for
+// cutout-spotlight only — the stylized photo of the agent, since that
+// template's whole identity IS that cutout figure). Everything else — the
+// real headshot photo cropped into a circle, the real logo pixels, every
+// line of text, and the Subscribe badge — gets drawn afterward by
+// renderYouTubeBannerDeterministic (voice.tsx) at hard pixel coordinates
+// computed from YouTube's own safe-area spec. That can't drift out of the
+// box the way an AI model's guess can, because it's arithmetic, not a
+// request.
+//
+// Scope, per Mike's explicit correction the same round: "those edits were
+// only to the YouTube banner... Facebook is Facebook... Reset everything
+// back to the original Facebook covers." buildBrandGraphicPrompt,
+// buildBrandGraphicRefinementPrompt, generateBrandGraphicAI above, and
+// cropMasterGraphic's "facebook" path in voice.tsx are completely untouched
+// by this addition — Facebook keeps generating one full AI-designed master
+// image with the headshot/logo/text baked in, exactly as it always has. The
+// two formats no longer share one master image at all going forward: this
+// is a second, independent generation call specifically for YouTube's
+// background, which costs one extra image-generation call per "Generate
+// graphics"/"Apply this change" click — a real, worthwhile tradeoff given
+// four rounds of the shared-prompt approach never once landing inside the
+// box on a real client's banner.
+const YOUTUBE_BACKGROUND_TEMPLATE_BRIEFS: Record<BrandGraphicTemplate, string> = {
+  "bold-split":
+    "STYLE: Bold modern editorial. Deep, rich dark background in the brand color — a moody gradient, a subtle diagonal light streak, soft geometric shapes for depth. Never flat or empty. Do NOT depict any person, any circular frame, any badge, any text, or any logo anywhere in the image — this is pure background art. Keep the vertical-center third of the frame relatively calm and uncluttered (soft gradient or gentle shapes only, nothing with hard edges or fine detail) since a real photo and real text get placed there afterward by a separate, precise process — a busy or detailed background right through the middle will fight with that content once it's added.",
+  "photo-backdrop":
+    "STYLE: Lifestyle photo backdrop. Use the provided website photo as a full-bleed background, subtly darkened/color-graded toward the brand color with a soft gradient overlay. Never leave it bright/uncolored. Do NOT depict any person's headshot, any circular frame, any badge, any text, or any logo anywhere in the image. Keep the vertical-center third of the frame reasonably calm within the photo's own natural look (favor a part of the photo with simpler/softer detail through that band if the photo allows it) since real text gets placed there afterward.",
+  "centered-minimal":
+    "STYLE: Clean minimal. Soft, airy, light background in a gentle tint of the brand color (warm cream, soft sage, or pale sand depending on the brand color given — never stark white, never a hard gradient). Tasteful, generous whitespace. Do NOT depict any person, any circular frame, any badge, any text, or any logo anywhere in the image — pure background art, calm and uncluttered all the way through, especially through the vertical-center band, since a real photo and real text get placed there afterward by a separate, precise process.",
+  "cutout-spotlight":
+    "STYLE: Bold photographic cutout spotlight. The agent (half-body or full-body, standing, confident, true to the header photo provided) IS the one thing you should depict — bled to the edge of frame on the RIGHT side only, with NO visible background behind them (as if cleanly cut out and placed on a solid or gradient-color backdrop in the agent's brand color). Keep them roughly within the middle third of the frame's height — not spilling to the very top or bottom edge — but exact pixel placement isn't critical here; a real precise text layout gets placed over the LEFT side of the frame afterward by a separate process, so keep that left side and the strip directly behind the person simple and uncluttered (no competing shapes or detail there). Do NOT render any text, any logo, or any circular badge anywhere in the image — the person themselves is the only subject.",
+};
+
+function buildYouTubeBannerBackgroundPrompt(opts: {
+  brandColorHex: string | null;
+  template: BrandGraphicTemplate;
+  hasBackgroundPhoto: boolean;
+  profession?: string | undefined;
+}): string {
+  const isRE = isRealEstateProfession(opts.profession);
+  const personLabel = isRE ? "real estate agent" : (opts.profession ?? "").trim() || "real estate agent";
+  return `You are a senior graphic designer creating ONLY the background art for a YouTube channel banner for a ${personLabel} — a separate, precise process will add their real photo, logo, and every line of text afterward, so your entire job here is the backdrop, nothing else.
+
+${YOUTUBE_BACKGROUND_TEMPLATE_BRIEFS[opts.template]}
+
+${opts.brandColorHex ? `BRAND COLOR: Build the entire palette around ${opts.brandColorHex} — this is this agent's real brand color, pulled from their own website. Use it with confidence, not as a token accent.` : `BRAND COLOR: No brand color was given — choose a sophisticated, trustworthy palette (deep navy, warm charcoal, or an editorial green/teal all work well for ${isRE ? "real estate" : "most professional brands"}) and commit to it fully.`}
+
+${
+  opts.hasBackgroundPhoto && opts.template === "photo-backdrop"
+    ? "IMAGE PROVIDED: a real photo from this agent's own website — use it exactly as instructed above, as the full background."
+    : opts.template === "cutout-spotlight"
+      ? "IMAGE PROVIDED: this agent's real headshot/header photo — use their actual likeness for the cutout figure described above, do not alter their face or replace it with a generic person."
+      : ""
+}
+
+Landscape orientation, wide banner proportions (roughly 16:9 or wider). No text of any kind, anywhere — no name, no placeholder text, no watermark, no stock-photo text. No logos. No circular frames or badges. This is backdrop art only.`;
+}
+
+function buildYouTubeBannerBackgroundRefinementPrompt(opts: {
+  brandColorHex: string | null;
+  template: BrandGraphicTemplate;
+  hasBackgroundPhoto: boolean;
+  refinementNote: string;
+  profession?: string | undefined;
+}): string {
+  const isRE = isRealEstateProfession(opts.profession);
+  const personLabel = isRE ? "real estate agent" : (opts.profession ?? "").trim() || "real estate agent";
+  return `You are a senior graphic designer. The first image attached is YouTube banner BACKGROUND art you designed previously for this same ${personLabel} — do not start over, keep everything about it except what the requested change below asks for. This is background art only — there is no text, logo, or badge in it to edit, because a separate, precise process draws all of that afterward; ignore any instruction that sounds like it's about moving/resizing text, a logo, or a badge, since none of that exists in this image at all.
+
+REQUESTED CHANGE: "${opts.refinementNote.trim()}"
+
+${YOUTUBE_BACKGROUND_TEMPLATE_BRIEFS[opts.template]}
+
+${opts.brandColorHex ? `BRAND COLOR: ${opts.brandColorHex} — keep using this unless the requested change says otherwise.` : ""}
+
+${
+  opts.hasBackgroundPhoto && opts.template === "photo-backdrop"
+    ? "IMAGE PROVIDED: a real photo from this agent's own website — use it only if the requested change calls for a new or different background, otherwise ignore it."
+    : opts.template === "cutout-spotlight"
+      ? "IMAGE PROVIDED: this agent's real headshot/header photo — use their actual likeness for the cutout figure if the requested change touches it, otherwise keep the existing figure as it already is."
+      : ""
+}
+
+No text of any kind, anywhere. No logos. No circular frames or badges. This is backdrop art only.`;
+}
+
+export const generateYouTubeBannerBackground = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .validator(
+    (data: {
+      agentId: string;
+      template: BrandGraphicTemplate;
+      backgroundImageUrl: string | null;
+      headshotOverrideUrl?: string | null;
+      refinementNote?: string;
+      baseImageUrl?: string | null;
+    }) => data,
+  )
+  .handler(async ({ data, context }): Promise<{ imageUrl: string }> => {
+    const email = (context.claims as { email?: string } | undefined)?.email;
+    await requireAgentAccess(context.userId, email, data.agentId);
+    const apiKey = process.env["OPENAI_API_KEY"];
+    if (!apiKey) {
+      throw new Error(
+        "Branding Graphics needs an OPENAI_API_KEY secret — add it in Lovable Cloud → Secrets, then try again.",
+      );
+    }
+
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+    const { data: row, error } = await supabaseAdmin
+      .from("agents")
+      .select("headshot_url, voice_answers")
+      .eq("id", data.agentId)
+      .maybeSingle();
+    if (error) throw error;
+    if (!row) throw new Error("Couldn't find this agent.");
+
+    const voiceAnswers = (row.voice_answers as VoiceDnaAnswers | null) ?? null;
+    const profession = getAgentProfession(voiceAnswers);
+    const effectiveHeadshotUrl = data.headshotOverrideUrl?.trim() || row.headshot_url || null;
+
+    const isRefinement = Boolean(data.refinementNote?.trim() && data.baseImageUrl);
+    const needsHeadshotRef = data.template === "cutout-spotlight";
+    const needsBackgroundRef = data.template === "photo-backdrop" && Boolean(data.backgroundImageUrl);
+
+    const prompt = isRefinement
+      ? buildYouTubeBannerBackgroundRefinementPrompt({
+          brandColorHex: voiceAnswers?.websiteScan?.brandColor ?? null,
+          template: data.template,
+          hasBackgroundPhoto: needsBackgroundRef,
+          refinementNote: data.refinementNote ?? "",
+          profession,
+        })
+      : buildYouTubeBannerBackgroundPrompt({
+          brandColorHex: voiceAnswers?.websiteScan?.brandColor ?? null,
+          template: data.template,
+          hasBackgroundPhoto: needsBackgroundRef,
+          profession,
+        });
+
+    const imageModel = process.env["OPENAI_IMAGE_MODEL"] || "gpt-image-2.5-sunburst";
+    // Reference images are only ever needed for refinement (editing a
+    // previous background), cutout-spotlight (needs the agent's real
+    // likeness), or photo-backdrop (needs the real site photo as the
+    // backdrop). bold-split/centered-minimal with no refinement need no
+    // reference image at all — pure text-to-image via the generations
+    // endpoint, so nothing nudges the model toward drawing a face it was
+    // just told not to draw.
+    const needsAnyImage = isRefinement || needsHeadshotRef || needsBackgroundRef;
+
+    let res: Response;
+    if (needsAnyImage) {
+      const formData = new FormData();
+      formData.append("model", imageModel);
+      formData.append("prompt", prompt);
+      formData.append("size", "1536x1024");
+      formData.append("quality", "high");
+      if (isRefinement && data.baseImageUrl) {
+        formData.append(
+          "image[]",
+          await fetchAsBlob(data.baseImageUrl, "previous YouTube background"),
+          "previous-bg.png",
+        );
+      }
+      if (needsHeadshotRef && effectiveHeadshotUrl) {
+        formData.append("image[]", await fetchAsBlob(effectiveHeadshotUrl, "header photo"), "headshot.png");
+      }
+      if (needsBackgroundRef && data.backgroundImageUrl) {
+        formData.append("image[]", await fetchAsBlob(data.backgroundImageUrl, "background photo"), "background.png");
+      }
+      res = await fetch("https://api.openai.com/v1/images/edits", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${apiKey}` },
+        body: formData,
+      });
+    } else {
+      res = await fetch("https://api.openai.com/v1/images/generations", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ model: imageModel, prompt, size: "1536x1024", quality: "high" }),
+      });
+    }
+    const json = (await res.json()) as { data?: { b64_json?: string }[]; error?: { message?: string } };
+    if (!res.ok) {
+      throw new Error(json.error?.message ?? `YouTube background generation failed (${res.status}).`);
+    }
+    const b64 = json.data?.[0]?.b64_json;
+    if (!b64) throw new Error("Background generation returned nothing usable — try again.");
+    const buf = Buffer.from(b64, "base64");
+
+    const path = `${data.agentId}/brand/ai-graphics/yt-bg-${crypto.randomUUID()}.png`;
+    const { error: uploadErr } = await supabaseAdmin.storage
+      .from("media")
+      .upload(path, buf, { contentType: "image/png", upsert: true });
+    if (uploadErr) throw uploadErr;
+    const { data: pub } = supabaseAdmin.storage.from("media").getPublicUrl(path);
+    return { imageUrl: pub.publicUrl };
+  });
+
 // Brand assets — headshot + logo (2026-09-28). Mike: "they should also be
 // able to upload their headshots and logos to this section... their
 // headshot and logos would give us like their brand colors and everything

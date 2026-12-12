@@ -1,567 +1,569 @@
-import { useEffect, useRef, useState } from "react";
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { AppShell, useOnboardingProgressContext } from "@/components/AppShell";
+import { useEffect, useRef, useState } from "react";
+// Loaded lazily inside handleContentStrategyFile (.docx/.pdf extraction is
+// rare enough, and pdfjs-dist in particular is large enough, that neither
+// belongs in the main bundle) — this top-level import is just a resolved
+// asset URL string for pdf.js's worker file, not the worker code itself, so
+// it's cheap to keep static. Its version MUST match pdfjs-dist's own
+// version exactly (pdfjs-dist enforces this at runtime), which importing it
+// from the same package guarantees.
+import pdfWorkerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
+import { AppShell } from "@/components/AppShell";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { useAuth } from "@/hooks/useAuth";
 import { supabase } from "@/integrations/supabase/client";
+import {
+  VOICE_DNA_QUESTIONS,
+  generateVoiceDnaProfile,
+  getAgentVoiceProfile,
+  saveAgentVoiceProfile,
+  createBrandAssetUploadUrl,
+  finalizeBrandAssetUpload,
+  saveAgentBusinessInfo,
+  saveContentBrandingStrategy,
+  saveAgentWritingSamples,
+  saveAgentProfession,
+  saveAgentSocialHandles,
+  saveAgentContentTone,
+  generateBrandBios,
+  listBioFeedbackThread,
+  sendBioFeedbackMessage,
+  clearBioFeedbackThread,
+  scanAgentWebsite,
+  generateBrandGraphicAI,
+  generateYouTubeBannerBackground,
+  getAgentSocialConnectStatus,
+  generateAgentSocialConnectLink,
+  type VoiceDnaAnswer,
+  type VoiceDnaAnswers,
+  type AgentBusinessInfo,
+  type AgentSocialHandles,
+  type BrandBioResult,
+  type BrandBioTone,
+  type BrandBioVariant,
+  type WebsiteScan,
+  type BrandGraphicTemplate,
+  type AgentSocialConnectStatus,
+} from "@/lib/voice-dna";
+// Reused from Monthly Marketing (2026-09-28) — same admin_allowlist +
+// agents identity model, so "who am I working on behalf of" is resolved the
+// exact same way here as it already is there, instead of a second copy of
+// that logic. See the "Build My Brand — admin act as agent" comment block
+// in voice-dna.ts for the full story on why this page needed it.
 import {
   getMarketingAccess,
   listMarketingAgents,
-  deleteAgent,
-  listMarketingPosts,
-  listMarketingMonths,
-  updateMarketingPost,
-  setPostMedia,
-  setPostDrivePhoto,
-  searchUnsplashPhotos,
-  addEmailPhotoFromLibrary,
-  addEmailPhotoFromDrive,
-  addEmailPhotoFromUnsplash,
-  updateEmailPhotoInstructions,
-  removeEmailPhoto,
-  addReelPhotoFromLibrary,
-  addReelPhotoFromDrive,
-  updateReelPhotoInstructions,
-  removeReelPhoto,
-  listPostFeedbackThread,
-  sendPostFeedbackMessage,
-  clearPostFeedbackThread,
-  listMarketingMedia,
-  createMediaUploadUrl,
-  finalizeMediaUpload,
-  replaceMediaFile,
-  setMediaNotes,
-  markMediaUsed,
-  restoreMediaToAvailable,
-  deleteMarketingMedia,
-  getMediaUploadLink,
-  regenerateMediaUploadLink,
-  listAgentDriveMedia,
-  getDriveThumbnails,
-  markDriveFileUsed,
-  restoreDriveFileToActive,
-  setAgentDriveFolder,
-  listCalendarMonths,
-  listAllCalendarMonthsForAdmin,
-  addCalendarMonth,
-  removeCalendarMonth,
-  setCalendarMonthArchived,
-  listCalendarItems,
-  addCalendarItem,
-  updateCalendarItem,
-  removeCalendarItem,
-  auditCalendarParsingFailures,
-  readContentCalendar,
-  generateMonthlyBatch,
-  deleteMonthContent,
-  deleteGeneratedPost,
-  archiveMonthContent,
-  listArchivedBatchesForMonth,
-  restoreArchivedBatch,
-  scanAgentDrivePhotos,
-  scanAgentLibraryPhotos,
-  scanMediaLibraryForMonth,
-  addPhotoPostsToBatch,
-  regeneratePhotoScanCaption,
-  approveAllPending,
-  sendContentToAgent,
-  listAgentChatMessages,
-  sendAgentChatMessage,
-  generateTemplateEmail,
-  clearAgentChatThread,
-  saveChatMessageAsPost,
-  logPhotoScanToChat,
-  listAgentScannableVideos,
-  captionVideoFrames,
-  captionReelSequence,
-  applyRegeneratedVideoCaption,
-  getReviewLink,
-  regenerateReviewLink,
-  submitReelRender,
-  generateMusicPreview,
-  checkVideoTextRenderStatus,
-  finalizeVideoTextRender,
-  scheduleAgentPostToSocial,
-  cancelAgentPostSchedule,
-  refreshAgentPostScheduleStatus,
-  getCarouselQuota,
-  generateCarouselSlides,
-  regenerateCarouselConcept,
-  replaceCarouselConcept,
-  saveCarouselPost,
-  updateCarouselSlide,
-  pickMonthlyCarouselCandidates,
-  type UploadPostPlatform,
-  type MarketingAccess,
-  type MediaRow,
-  type DriveFile,
-  type CalendarMonth,
-  type CalendarItem,
-  type CalendarDoc,
-  type PostMetadata,
-  type UnsplashResult,
-  type EmailPhoto,
-  type ReelPhoto,
-  type CarouselSlide,
-  type ArchivedBatchSummary,
-  type ChatMode,
-  type ChatMessageRow,
-  type CalendarParsingAuditRow,
-  getOnboardingProgress,
-  MIN_ONBOARDING_PHOTOS,
-  type OnboardingProgress,
   sortAgentsByLastName,
   getAgentApprovalDots,
-  cleanOverlayLine,
+  isRealEstateProfession,
+  type MarketingAccess,
+  type ChatMessageRow,
 } from "@/lib/marketing";
 import { getStoredAdminAgent, setStoredAdminAgent } from "@/lib/admin-agent-selection";
-// Connect status lives in voice-dna.ts (the "Connect Facebook & Instagram"
-// card on My Brand writes it) — read-only here, just to know whether the
-// schedule box below should show platform options or a "connect first"
-// prompt. No cycle: voice-dna.ts imports FROM marketing.ts, not the other
-// way, and this file is a third module importing from both.
-import { getAgentSocialConnectStatus, type AgentSocialConnectStatus } from "@/lib/voice-dna";
-// Type-only import (erased at build) — the runtime docx library is loaded
-// lazily inside buildContentDocxBlob() below instead of imported at the top
-// of the file, so its ~170KB gzipped bundle only ever downloads for someone
-// who actually clicks "Approve All & Download," not on every visit to this
-// page.
-import type { Paragraph, TextRun, ExternalHyperlink } from "docx";
+// MicButton is a UI component (not a server function), so it comes from the
+// routes file where it's defined, same path posts.tsx/media.tsx already use
+// to reuse AgentScopedPage from this same file — added 2026-11-15 so Content
+// Branding Strategy and the Bio Writer's free-text fields get the same
+// voice-dictation input every other long-text box in the app already has.
+import { MicButton, ApprovalDot } from "@/routes/marketing";
 
-export const Route = createFileRoute("/marketing")({
+export const Route = createFileRoute("/voice")({
   head: () => ({
     meta: [
-      { title: "Create My Monthly Content — Your Marketing Dude" },
+      { title: "My Voice DNA — Your Marketing Dude" },
       {
         name: "description",
-        content: "Generate your monthly content calendar and pull photos/video in from Google Drive.",
+        content: "Build the Voice DNA profile that powers every post written in your voice.",
       },
-      { property: "og:title", content: "Create My Monthly Content — Your Marketing Dude" },
+      { property: "og:title", content: "My Voice DNA — Your Marketing Dude" },
       {
         property: "og:description",
-        content: "Generate your monthly content calendar and pull photos/video in from Google Drive.",
+        content: "Answer 16 questions once; every post sounds like you from then on.",
       },
       { property: "og:type", content: "website" },
       { name: "twitter:card", content: "summary_large_image" },
     ],
   }),
-  component: MarketingPage,
+  component: VoicePage,
 });
 
-// hasVoiceDna added 2026-09-30 (per Mike's "duplicate accounts"
-// investigation) — optional because the "agent" branch below (a
-// non-admin's own login) constructs one of these without it; only the
-// admin "Choose an agent" picker actually needs it, to show which of a
-// pair of duplicate-looking rows has actually completed the Voice DNA
-// interview and which is the empty leftover.
-type AgentOption = { id: string; name: string; email: string | null; hasVoiceDna?: boolean };
+type Stage = "loading" | "intro" | "basics" | "interview" | "areas" | "generating" | "done";
 
-// Added 2026-11-26 per Mike's "Choose an agent" screen request — a small
-// colored dot per agent card showing whether their most recent month's
-// content still needs approval (red) or is fully approved (green); no dot
-// at all means they have no content yet. See getAgentApprovalDots in
-// marketing.ts for exactly what "most recent month" and "approved" mean.
-// Exported so voice.tsx's own separate "Choose an agent" picker can render
-// the exact same dot instead of a second copy that could drift.
-export function ApprovalDot({ status }: { status: "red" | "green" | undefined }) {
-  if (!status) return null;
-  return (
-    <span
-      title={status === "red" ? "Has content waiting on approval" : "This month's content is fully approved"}
-      className={`inline-block size-2 shrink-0 rounded-full ${status === "red" ? "bg-destructive" : "bg-emerald-500"}`}
-    />
-  );
-}
-
-type Post = {
-  id: string;
-  content: string;
-  content_type: string;
-  title: string | null;
-  platform: string | null;
-  status: string;
-  month: string | null;
-  scheduled_for: string | null;
-  created_at: string;
-  metadata: PostMetadata | null;
+type Basics = { fullName: string; marketArea: string; phone: string };
+const EMPTY_BASICS: Basics = { fullName: "", marketArea: "", phone: "" };
+const EMPTY_BUSINESS_INFO: AgentBusinessInfo = {
+  website: "",
+  licenseNumber: "",
+  email: "",
+  officeAddress: "",
+  contactCta: "",
+};
+const EMPTY_SOCIAL_HANDLES: AgentSocialHandles = {
+  instagram: "",
+  facebook: "",
+  linkedin: "",
+  youtube: "",
+  tiktok: "",
+  zillow: "",
+  trulia: "",
 };
 
-// Content is grouped and ordered by kind everywhere it's shown in a batch
-// (the Posts tab and the calendar review screen) so the four different
-// pieces of content Mike's team produces each month never get mixed
-// together in one visually identical pile — added per Mike's request
-// (2026-09-18) for a clearer, more obviously-categorized layout with icons.
-// Order is fixed: posts, then Canva templates, then emails, then video
-// scripts.
-type ContentCategory = "post" | "canva" | "email" | "video" | "carousel";
+function emptyAnswers(): string[] {
+  return new Array(VOICE_DNA_QUESTIONS.length).fill("");
+}
 
-const CATEGORY_ORDER: ContentCategory[] = ["post", "canva", "email", "video", "carousel"];
+// Branding Graphics v2 — real AI image generation (2026-11-13). The first
+// version of this drew shapes on a <canvas> by hand (a circle, a gradient,
+// some text). Off Mike's reaction to that — "worst cover photo ever I
+// literally gave you examples... use all your resources... pretend you
+// are [a graphic designer]" — this now calls an actual text-to-image model
+// (OpenAI's gpt-image-1, the same model behind image generation in
+// ChatGPT) server-side, with a real art-directed prompt and the agent's
+// headshot/logo/scanned website photo as reference images — see
+// generateBrandGraphicAI and buildBrandGraphicPrompt in voice-dna.ts for
+// the actual design work. All that's left client-side is the 2 tiny
+// helpers below: loading an image, and cropping it (never stretching) to
+// fill a target box — reused to turn the single AI-generated "master"
+// image into the exact YouTube banner and Facebook cover pixel dimensions
+// without a second (paid) API call per format.
+type BrandGraphicFormat = "youtube" | "facebook";
 
-// The three metadata.source values that mean "this post belongs to a
-// month's calendar batch" — already fully reviewable on the "Generate My
-// Monthly Content Calendar" tab (MonthWorkspace's own batchPosts filter).
-// Shared by that filter and by "Create Individual Posts" (PostsTab), which
-// excludes exactly this set so the two tabs show disjoint content instead
-// of the same posts twice — see the comment on PostsTab (2026-09-18, per
-// Mike: "this post section is repetitive to the generate my monthly
-// content... we do need to remove everything that displays in it").
-const BATCH_SOURCES = new Set([
-  "content_calendar",
-  "drive_photo_scan",
-  "library_photo_scan",
-  // Added 2026-11-14 for the new "Scan my videos" (Reels tab) — same
-  // categorization as library_photo_scan, since it's the same kind of
-  // scanned-content batch, just video instead of a still photo.
-  "library_video_scan",
-  // Added 2026-12-06 — see saveCarouselPost's own metadata.source comment.
-  // Without this, every carousel (auto-picked by the monthly scan AND ones
-  // built by hand in the Carousel tab) had no `source` at all, so it never
-  // matched this set and fell through to "Create Individual Posts" instead
-  // of showing on the Content Calendar where it belongs — exactly Mike's
-  // report (2026-12-06): "the two carousels... appeared as drafts under
-  // the individual agent profile."
-  "library_carousel_scan",
-  // Added 2026-12-07 — see autoBuildMonthlyPhotoReelFallback's own comment:
-  // a photo standing in for a missing video Reel slot needs the same
-  // Content-Calendar placement as every other scanned batch item, same
-  // reasoning as library_carousel_scan just above.
-  "library_photo_reel_scan",
-  // Added 2026-12-10 — see BATCH_CONTENT_SOURCES's matching comment in
-  // marketing.ts: the auto-generated monthly emails (The Local Letter,
-  // Holiday Greetings, Market Update) need the same Content-Calendar
-  // placement as every other batch source above, or they'd fall through to
-  // "Create Individual Posts" instead.
-  "auto_local_letter",
-  "auto_holiday_greeting",
-  "auto_market_update",
-  // FIXED 2026-12-11 — the fourth auto email (News Reaction, see
-  // buildNewsReactionPrompt's own comment in marketing.ts) was wired into
-  // generateMonthlyBatch and into marketing.ts's BATCH_CONTENT_SOURCES, but
-  // this client-side mirror was never updated to match — exactly the
-  // "values must always match" split this set's own comment warns about.
-  // Without this, a generated News Reaction email would save fine but never
-  // show up on the Content Calendar tab where the other three auto emails
-  // live — it would silently fall through to "Create Individual Posts"
-  // instead, looking like a stray one-off post rather than this month's
-  // 4th email.
-  "auto_news_reaction",
-]);
-
-const CATEGORY_META: Record<ContentCategory, { label: string; icon: string; accent: string }> = {
-  post: {
-    label: "Posts",
-    icon: "📝",
-    accent: "border-sky-500/30 bg-sky-500/10 text-sky-700 dark:text-sky-300",
-  },
-  // Relabeled "Canva Templates" -> "Reels" 2026-09-30 per Mike: "Lets list
-  // canva posts 'Reels' too since we are creating videos with them." The
-  // internal category key ("canva") is unchanged — only the label shown to
-  // people changes, so this doesn't touch any stored data.
-  canva: {
-    label: "Reels",
-    icon: "🎨",
-    accent: "border-violet-500/30 bg-violet-500/10 text-violet-700 dark:text-violet-300",
-  },
-  email: {
-    label: "Emails",
-    icon: "✉️",
-    accent: "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300",
-  },
-  video: {
-    label: "Video Scripts",
-    icon: "🎬",
-    accent: "border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300",
-  },
-  // Added 2026-12-06 — see CarouselCreatorPanel/saveCarouselPost.
-  carousel: {
-    label: "Carousels",
-    icon: "🖼️",
-    accent: "border-rose-500/30 bg-rose-500/10 text-rose-700 dark:text-rose-300",
-  },
+// Dimensions researched 2026-11-16 directly against each platform's own
+// specs, not third-party guesses:
+// - YouTube: recommended upload is 2560x1440 (min 2048x1152); Google's own
+//   docs put the "safe area" that survives every device's cropping at
+//   1546x423 centered in that canvas (support.google.com/youtube/answer/
+//   10456525 and /12950272) — a much tighter band than this app previously
+//   assumed.
+// - Facebook: Meta's own Help Center (facebook.com/help/125379114252045)
+//   states the recommended cover photo size as 851x315 (not the 820x312
+//   this constant used to carry, which was a third-party number, not
+//   Meta's). Meta's own page states no safe-zone/profile-overlap figure —
+//   third-party sources disagree with each other on that by a wide margin
+//   (anywhere from "center 640x312" to "center 820x312"), so there's no
+//   single authoritative number to encode here; the combined safe-zone
+//   constraint below (in buildBrandGraphicPrompt) is deliberately
+//   conservative enough to cover that whole range.
+const BRAND_GRAPHIC_SIZES: Record<BrandGraphicFormat, { width: number; height: number; fileSuffix: string }> = {
+  youtube: { width: 2560, height: 1440, fileSuffix: "YouTube-Banner" },
+  facebook: { width: 851, height: 315, fileSuffix: "Facebook-Cover" },
 };
 
-function categorizePost(post: Post): ContentCategory {
-  if (post.content_type === "carousel") return "carousel";
-  if (post.content_type === "email") return "email";
-  if (post.content_type === "video") return "video";
-  // Widened 2026-11-15 per Mike, re: the new "Scan Videos" button: "The
-  // videos will just scan as reels. They won't be posts. They'll be called
-  // reels." Any post whose actual attached media is a video — a Canva
-  // template Reel (canva_link, no real media) and a scanned-from-footage
-  // Reel (metadata.media_type === "video", a real playable clip) alike —
-  // shows under "Reels," never "Posts." This also reclassifies the
-  // existing "Scan my videos" (Reels chat tab) posts the same way, since
-  // they were always conceptually Reels too, just never bucketed as one.
-  // Widened again 2026-12-07 — a photo standing in for a missing video Reel
-  // slot (autoBuildMonthlyPhotoReelFallback, metadata.source ===
-  // "library_photo_reel_scan") is conceptually a Reel too, same as the two
-  // cases above, even though its media_type is "image" like any other photo.
-  return post.metadata?.canva_link ||
-    post.metadata?.media_type === "video" ||
-    post.metadata?.source === "library_photo_reel_scan"
-    ? "canva"
-    : "post";
+function loadImage(url: string): Promise<HTMLImageElement> {
+  const img = new Image();
+  img.crossOrigin = "anonymous";
+  return new Promise((resolve, reject) => {
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error("Couldn't load one of your brand images."));
+    img.src = url;
+  });
 }
 
-// Lightweight markdown handling for AI-written content (2026-11-17) — per
-// Mike, off a screenshot of a video script pasted into Word with literal
-// "**WHAT THE EXEMPTION DOES**" and "---" showing up as raw characters
-// instead of real bold text and a real section break: "we need the
-// scripts to be formatted so we can copy and paste them into a word
-// document." The content itself (and the chat reply it came from) was
-// always rendered as one plain-text blob — CSS white-space:pre-wrap only
-// draws the \n's and the literal `**`/`---` on screen exactly as written —
-// so selecting and copying it carries those same literal characters
-// straight into Word, which has no idea they were ever meant to mean
-// anything. These two helpers are the single source of truth for turning
-// that raw text into something real, shared by FormattedContent and
-// contentToClipboardFormats below (on-screen + the "Copy" button) and by
-// buildContentDocxBlob further down (the existing Export-to-Word flow).
-function parseMarkdownLine(line: string): { text: string; bold: boolean }[] {
-  const runs: { text: string; bold: boolean }[] = [];
-  const re = /\*\*(.+?)\*\*/g;
-  let lastIndex = 0;
-  let match: RegExpExecArray | null;
-  while ((match = re.exec(line))) {
-    if (match.index > lastIndex) runs.push({ text: line.slice(lastIndex, match.index), bold: false });
-    runs.push({ text: match[1] ?? "", bold: true });
-    lastIndex = match.index + match[0].length;
+// Draws `img` into the x/y/w/h box, cropping (never stretching) to fill it —
+// the canvas equivalent of CSS `object-fit: cover`.
+function drawImageCover(
+  ctx: CanvasRenderingContext2D,
+  img: HTMLImageElement,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+) {
+  const imgRatio = img.naturalWidth / img.naturalHeight;
+  const boxRatio = w / h;
+  let sx = 0;
+  let sy = 0;
+  let sw = img.naturalWidth;
+  let sh = img.naturalHeight;
+  if (imgRatio > boxRatio) {
+    sw = img.naturalHeight * boxRatio;
+    sx = (img.naturalWidth - sw) / 2;
+  } else {
+    sh = img.naturalWidth / boxRatio;
+    sy = (img.naturalHeight - sh) / 2;
   }
-  if (lastIndex < line.length) runs.push({ text: line.slice(lastIndex), bold: false });
-  return runs.length ? runs : [{ text: line, bold: false }];
+  ctx.drawImage(img, sx, sy, sw, sh, x, y, w, h);
 }
 
-function isDividerLine(line: string): boolean {
-  return /^-{3,}$/.test(line.trim());
+// Crops the AI-generated master image (a fixed 1536x1024 landscape — see
+// generateBrandGraphicAI) into one platform's exact final dimensions. As of
+// 2026-12-11 this is used for Facebook ONLY — see the YouTube-specific
+// deterministic compositor below for why YouTube no longer shares this
+// master-image/crop path at all.
+async function cropMasterGraphic(masterUrl: string, format: BrandGraphicFormat): Promise<Blob> {
+  const { width, height } = BRAND_GRAPHIC_SIZES[format];
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) throw new Error("Couldn't prepare this graphic.");
+  const master = await loadImage(masterUrl);
+  drawImageCover(ctx, master, 0, 0, width, height);
+  const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/png"));
+  if (!blob) throw new Error("Couldn't render this graphic.");
+  return blob;
 }
 
-// Renders AI-written content (chat replies, saved post/video-script/email
-// bodies) as real paragraphs with real bold text and a real divider rule,
-// instead of one plain-text blob carrying literal "**"/"---" characters.
-// Used by ChatMessageBubble and PostCard so what's ON SCREEN never shows
-// raw markdown syntax either, not just what gets copied.
-function FormattedContent({ content, className }: { content: string; className?: string }) {
-  const lines = content.split("\n");
-  return (
-    <div className={className}>
-      {lines.map((line, i) => {
-        if (isDividerLine(line)) return <hr key={i} className="my-3 border-border" />;
-        if (!line.trim()) return <div key={i} className="h-2" aria-hidden="true" />;
-        return (
-          <p key={i} className="mb-1.5 last:mb-0">
-            {parseMarkdownLine(line).map((run, j) =>
-              run.bold ? <strong key={j}>{run.text}</strong> : <span key={j}>{run.text}</span>,
-            )}
-          </p>
-        );
-      })}
-    </div>
-  );
+// ---- YouTube banner deterministic compositor (2026-12-11) ----
+// See the matching comment above generateYouTubeBannerBackground in
+// voice-dna.ts for the why. This is the "precise process" that comment
+// refers to: real pixel geometry, not a prompt. Facebook is completely
+// unaffected — cropMasterGraphic above, and everything that feeds it, is
+// untouched by any of this.
+//
+// Geometry researched directly, not assumed, 2026-12-11: full canvas
+// 2560x1440 (YouTube's own recommended upload size); the text/logo safe
+// area visible on every device is 1546x423, centered — cross-checked against
+// havecamerawilltravel.com's 2026 guide and against Mike's own YouTube
+// Studio screenshot of a real published banner, which draws this exact box.
+// A wider "visible on desktop" band spans nearly the full canvas width at
+// that same vertical position — Mike confirmed the Subscribe callout
+// belongs out there, clear of the all-devices box, never crossing back in.
+const YT_CANVAS_W = 2560;
+const YT_CANVAS_H = 1440;
+const YT_SAFE_W = 1546;
+const YT_SAFE_H = 423;
+const YT_SAFE_X = Math.round((YT_CANVAS_W - YT_SAFE_W) / 2); // 507
+const YT_SAFE_Y = Math.round((YT_CANVAS_H - YT_SAFE_H) / 2); // 508
+const YT_SAFE_RIGHT = YT_SAFE_X + YT_SAFE_W; // 2053
+
+function drawCircleClipped(
+  ctx: CanvasRenderingContext2D,
+  img: HTMLImageElement,
+  cx: number,
+  cy: number,
+  radius: number,
+) {
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+  ctx.closePath();
+  ctx.clip();
+  drawImageCover(ctx, img, cx - radius, cy - radius, radius * 2, radius * 2);
+  ctx.restore();
 }
 
-// Builds the same content as FormattedContent above, but as a standalone
-// HTML string plus a clean plain-text fallback (markdown markers actually
-// removed, not just hidden), for the "Copy" button both ChatMessageBubble
-// and PostCard add below. Writing BOTH formats to the clipboard — not just
-// plain text — is what actually makes a direct paste into Word carry real
-// bold text and real paragraph breaks, rather than hoping the browser's
-// own serialization of a manual on-screen selection happens to survive
-// the trip.
-function contentToClipboardFormats(content: string): { html: string; plain: string } {
-  const lines = content.split("\n");
-  const htmlParts: string[] = [];
-  const plainParts: string[] = [];
-  for (const line of lines) {
-    if (isDividerLine(line)) {
-      htmlParts.push("<hr>");
-      plainParts.push("");
-      continue;
-    }
-    if (!line.trim()) {
-      plainParts.push("");
-      continue;
-    }
-    const runs = parseMarkdownLine(line);
-    htmlParts.push(
-      "<p>" +
-        runs
-          .map((r) => {
-            const escaped = r.text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-            return r.bold ? `<strong>${escaped}</strong>` : escaped;
-          })
-          .join("") +
-        "</p>",
-    );
-    plainParts.push(runs.map((r) => r.text).join(""));
-  }
-  return { html: htmlParts.join(""), plain: plainParts.join("\n") };
+// A logo file that's already been through stripFlatBackground is a canvas,
+// not an HTMLImageElement — both are valid drawImage sources, this just
+// reads their dimensions uniformly.
+type DrawableImage = HTMLImageElement | HTMLCanvasElement;
+function drawableWidth(img: DrawableImage): number {
+  return "naturalWidth" in img ? img.naturalWidth : img.width;
+}
+function drawableHeight(img: DrawableImage): number {
+  return "naturalHeight" in img ? img.naturalHeight : img.height;
 }
 
-async function copyFormattedContent(content: string): Promise<void> {
-  const { html, plain } = contentToClipboardFormats(content);
+// object-fit: contain — scales `img` down (never up, never cropped) to fit
+// inside the x/y/w/h box, centered. Used for the logo, whose own proportions
+// (never square) must never be stretched or cropped the way drawImageCover
+// would.
+function drawImageContain(
+  ctx: CanvasRenderingContext2D,
+  img: DrawableImage,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+) {
+  const iw = drawableWidth(img);
+  const ih = drawableHeight(img);
+  const scale = Math.min(w / iw, h / ih, 1);
+  const dw = iw * scale;
+  const dh = ih * scale;
+  ctx.drawImage(img, x + (w - dw) / 2, y + (h - dh) / 2, dw, dh);
+}
+
+// FIXED (2026-12-11) — per Mike, live-reproduced on Puja Yagnik's real
+// account: "you have the white background, you didn't strip off the logo
+// on the PNG, so you have a big white box to the left." Confirmed by
+// fetching her actual uploaded file (named "Desktop_Transparent__Logo.png")
+// and sampling it directly: every pixel in the entire 1000x1000 image has
+// alpha=255 — it is NOT transparent anywhere, despite the filename. That's
+// a mislabeled export (flattened onto white in whatever tool made it), not
+// something a prompt or a "please re-upload a transparent PNG" ask can fix
+// reliably — agents will keep uploading files like this. So the
+// deterministic compositor now defends itself: before drawing a logo,
+// sample its four corners; if they're opaque and agree with each other
+// (a real flat background, not just a photo with light corners), key that
+// color out to transparent with a soft feather at the edge so anti-aliased
+// logo edges don't get a hard halo. A logo that's already properly
+// transparent (any corner alpha < 250) or that has a non-flat/photo-like
+// background is returned untouched.
+function stripFlatBackground(img: HTMLImageElement): DrawableImage {
+  const w = img.naturalWidth;
+  const h = img.naturalHeight;
+  if (!w || !h) return img;
+  const probe = document.createElement("canvas");
+  probe.width = w;
+  probe.height = h;
+  const pctx = probe.getContext("2d");
+  if (!pctx) return img;
+  pctx.drawImage(img, 0, 0);
+  let full: ImageData;
   try {
-    if (navigator.clipboard && "write" in navigator.clipboard && typeof ClipboardItem !== "undefined") {
-      await navigator.clipboard.write([
-        new ClipboardItem({
-          "text/html": new Blob([html], { type: "text/html" }),
-          "text/plain": new Blob([plain], { type: "text/plain" }),
-        }),
-      ]);
-      return;
-    }
+    full = pctx.getImageData(0, 0, w, h);
   } catch {
-    // Fall through to the plain-text-only path below — some browsers
-    // (notably older Safari, or outside a secure/user-gesture context)
-    // don't support a multi-format clipboard write.
+    // A CORS-tainted canvas can't be read back — fall back to drawing the
+    // logo as-is rather than losing it entirely.
+    return img;
   }
-  await navigator.clipboard.writeText(plain);
-}
-
-function Card({ children, className = "" }: { children: React.ReactNode; className?: string }) {
-  return (
-    <div className={`rounded-3xl border border-border bg-glass p-6 backdrop-blur-2xl ${className}`}>{children}</div>
+  const data = full.data;
+  const cornerAt = (x: number, y: number) => {
+    const i = (y * w + x) * 4;
+    return [data[i] ?? 0, data[i + 1] ?? 0, data[i + 2] ?? 0, data[i + 3] ?? 0] as const;
+  };
+  const corners = [cornerAt(0, 0), cornerAt(w - 1, 0), cornerAt(0, h - 1), cornerAt(w - 1, h - 1)];
+  if (corners.some((c) => c[3] < 250)) return img; // already has real transparency
+  const [r0, g0, b0] = corners[0] ?? [0, 0, 0, 0];
+  const cornersAgree = corners.every(
+    (c) => Math.abs(c[0] - r0) < 12 && Math.abs(c[1] - g0) < 12 && Math.abs(c[2] - b0) < 12,
   );
-}
+  if (!cornersAgree) return img; // not a flat background — don't touch a real photo
 
-function Button({
-  children,
-  onClick,
-  variant = "primary",
-  disabled,
-  title,
-}: {
-  children: React.ReactNode;
-  onClick?: () => void;
-  variant?: "primary" | "secondary" | "danger";
-  disabled?: boolean;
-  title?: string | undefined;
-}) {
-  const styles =
-    variant === "primary"
-      ? "bg-primary text-primary-foreground shadow-lg shadow-primary/30 hover:-translate-y-0.5"
-      : variant === "danger"
-        ? "border border-destructive/40 text-destructive hover:bg-destructive/10"
-        : "border border-border bg-glass hover:bg-secondary";
-  return (
-    <button
-      onClick={onClick}
-      disabled={disabled}
-      title={title}
-      className={`rounded-full px-5 py-2 text-sm font-semibold transition-all disabled:cursor-not-allowed disabled:opacity-50 ${styles}`}
-    >
-      {children}
-    </button>
-  );
-}
-
-// A textarea that grows to fit its content instead of staying pinned to a
-// small fixed height — added 2026-09-21 per Mike's bug report: "when you
-// click edit an email the whole edit screen shrinks." Root cause: the plain
-// <textarea> used everywhere content gets edited had only a min-height, so
-// a genuinely long piece of content (an email body is often 200+ words)
-// rendered as a small scrollable box the moment you clicked Edit, instead of
-// showing the same amount of text at once that the read-only view (an
-// uncapped <p>) already did — it wasn't actually losing anything, it just
-// LOOKED like the card had shrunk. This measures the textarea's own
-// scrollHeight on mount and on every keystroke and sets its CSS height to
-// match, so the edit view is always at least as tall as its content, same
-// as the read view. Used everywhere a piece of already-generated content
-// gets edited (a post/email/video card, a photo-scan suggestion) — not the
-// small "Publishing instructions" boxes on an email photo, which are meant
-// to hold a short note and are fine staying a fixed, manually resizable size.
-function AutoResizeTextarea({
-  value,
-  onChange,
-  className,
-  placeholder,
-  minHeightPx = 140,
-}: {
-  value: string;
-  onChange: (value: string) => void;
-  className?: string;
-  placeholder?: string;
-  minHeightPx?: number;
-}) {
-  const ref = useRef<HTMLTextAreaElement>(null);
-
-  useEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    el.style.height = "auto";
-    el.style.height = `${Math.max(minHeightPx, el.scrollHeight)}px`;
-  }, [value, minHeightPx]);
-
-  return (
-    <textarea
-      ref={ref}
-      value={value}
-      onChange={(e) => onChange(e.target.value)}
-      placeholder={placeholder}
-      className={className}
-      style={{ overflow: "hidden", resize: "vertical" }}
-    />
-  );
-}
-
-// Renders a calendar brief's image/Canva instructions as an actual bulleted
-// list instead of one run-on paragraph — added 2026-09-20 per Mike's
-// screenshot feedback ("too long," "very confusing," asked for bullet
-// points). New content comes from marketing.ts's parsePostDoc/toBullets
-// already newline-joined and cleaned; older, already-generated posts made
-// before this fix still have their text semicolon-joined, so this falls
-// back to splitting on "; " too, so existing pending content reads better
-// immediately rather than only after a fresh Generate. Long briefs (more
-// than 4 lines — the common case for a multi-slide carousel/video brief)
-// show only the first 3 up front with the rest tucked behind a native
-// <details> disclosure, so the card itself stays short without losing any
-// detail — this is what actually answers "this is too long."
-function SuggestionBullets({ text }: { text: string }) {
-  const lines = (text.includes("\n") ? text.split("\n") : text.split("; ")).map((l) => l.trim()).filter(Boolean);
-  if (lines.length === 0) return null;
-  if (lines.length <= 4) {
-    return (
-      <ul className="list-disc space-y-0.5 pl-4">
-        {lines.map((l, i) => (
-          <li key={i}>{l}</li>
-        ))}
-      </ul>
-    );
+  const tolerance = 24;
+  const feather = 16;
+  for (let i = 0; i < data.length; i += 4) {
+    const dr = (data[i] ?? 0) - r0;
+    const dg = (data[i + 1] ?? 0) - g0;
+    const db = (data[i + 2] ?? 0) - b0;
+    const dist = Math.sqrt(dr * dr + dg * dg + db * db);
+    if (dist <= tolerance) {
+      data[i + 3] = 0;
+    } else if (dist <= tolerance + feather) {
+      data[i + 3] = Math.round((data[i + 3] ?? 0) * ((dist - tolerance) / feather));
+    }
   }
-  const shown = lines.slice(0, 3);
-  const rest = lines.slice(3);
-  return (
-    <>
-      <ul className="list-disc space-y-0.5 pl-4">
-        {shown.map((l, i) => (
-          <li key={i}>{l}</li>
-        ))}
-      </ul>
-      <details className="mt-1">
-        <summary className="cursor-pointer text-[11px] font-semibold text-primary">+{rest.length} more</summary>
-        <ul className="mt-1 list-disc space-y-0.5 pl-4">
-          {rest.map((l, i) => (
-            <li key={i}>{l}</li>
-          ))}
-        </ul>
-      </details>
-    </>
-  );
+  pctx.putImageData(full, 0, 0);
+  return probe;
 }
 
-function StatusBadge({ status }: { status: string }) {
-  const styles =
-    status === "approved"
-      ? "bg-[color-mix(in_oklab,var(--color-primary)_14%,transparent)] text-primary"
-      : status === "flagged"
-        ? "bg-destructive/10 text-destructive"
-        : "bg-muted text-muted-foreground";
-  const label = status === "approved" ? "Approved" : status === "flagged" ? "Flagged" : "Pending review";
-  return <span className={`rounded-full px-3 py-1 text-xs font-semibold ${styles}`}>{label}</span>;
+async function renderYouTubeBannerDeterministic(opts: {
+  backgroundUrl: string;
+  template: BrandGraphicTemplate;
+  name: string;
+  tagline: string;
+  phone: string;
+  email: string;
+  website: string;
+  licenseNumber: string;
+  logoUrl: string | null;
+  headshotUrl: string | null;
+}): Promise<Blob> {
+  const canvas = document.createElement("canvas");
+  canvas.width = YT_CANVAS_W;
+  canvas.height = YT_CANVAS_H;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) throw new Error("Couldn't prepare this graphic.");
+
+  const background = await loadImage(opts.backgroundUrl);
+  drawImageCover(ctx, background, 0, 0, YT_CANVAS_W, YT_CANVAS_H);
+
+  // cutout-spotlight already has the agent's own stylized figure baked into
+  // the background (that's the template's whole identity) — no separate
+  // circular headshot badge on top of it for that one template.
+  const wantsHeadshotBadge = opts.template !== "cutout-spotlight" && Boolean(opts.headshotUrl);
+  const [logo, headshot] = await Promise.all([
+    opts.logoUrl ? loadImage(opts.logoUrl).catch(() => null) : Promise.resolve(null),
+    wantsHeadshotBadge ? loadImage(opts.headshotUrl as string).catch(() => null) : Promise.resolve(null),
+  ]);
+
+  // Logo — left of the safe box entirely, in the desktop-only band, never
+  // inside the all-devices box. Per Mike's own screenshot: "the left-hand
+  // side of the logo looks fine" — it's fine specifically because it sits
+  // out there, not crowded in with everything else.
+  if (logo) {
+    const pad = 24;
+    const cleanLogo = stripFlatBackground(logo);
+    drawImageContain(ctx, cleanLogo, pad, YT_SAFE_Y, Math.max(0, YT_SAFE_X - pad * 2), YT_SAFE_H);
+  }
+
+  // Headshot + text cluster — CENTERED AS ONE GROUP (2026-12-11) within the
+  // safe box, replacing the flush-left anchor from earlier today. Per Mike,
+  // against the real live banner: "this is not centered... all we needed to
+  // do was shrink the size." The earlier fixed-left-margin version shrunk
+  // the content correctly (nothing cuts off) but anchored it hard against
+  // the safe box's own left edge, which left a large, lopsided dead gap
+  // between the end of the text and the Subscribe badge — exactly what
+  // reads as "not centered," and nothing like the balanced, filled
+  // composition of the reference banner Mike sent (MR DFW's Dallas
+  // Relocation Guide channel). This keeps the same hard-pixel-safe-area
+  // math the deterministic compositor exists for in the first place (see
+  // this function's own header comment — Mike explicitly killed the
+  // AI-drawn version because it kept guessing wrong against YouTube's real
+  // safe box), it just centers the GROUP instead of left-anchoring it: pass
+  // 1 measures the real rendered width of the headshot+text cluster at its
+  // final (shrink-to-fit) font sizes, pass 2 positions that measured-width
+  // cluster centered in the safe box, then draws it. Nothing here is a
+  // guess — every position is computed from a real ctx.measureText call
+  // against the actual text that will render.
+  //
+  // Sizes also bumped up (headshot 132->160, name 52->64, tagline/phone
+  // 22->26, email/website 20->24, license 16->18) now that measuring the
+  // real total block height against the real 423px-tall safe box shows
+  // roughly 165px of vertical headroom was sitting unused at the smaller
+  // sizes — the earlier shrink pass (same day, per Mike's "make it smaller"
+  // round) wasn't wrong, it just undershot how much room was actually
+  // available once centered as a tighter group instead of a sparse
+  // left-anchored one. The per-line shrink-to-fit safety net below is
+  // untouched, so a longer name/tagline on a different agent still
+  // guarantees no cutoff, same as before.
+  const headshotDiameter = 160;
+  const headshotGap = 44;
+  const hasHeadshot = Boolean(headshot);
+
+  const rawLines: { text: string; size: number; weight: string; color: string; gapBefore: number }[] = [];
+  rawLines.push({ text: opts.name.trim() || "Your Name", size: 64, weight: "800", color: "#ffffff", gapBefore: 0 });
+  if (opts.tagline.trim())
+    rawLines.push({ text: opts.tagline.trim(), size: 26, weight: "500", color: "#e8e8e8", gapBefore: 18 });
+  if (opts.phone.trim())
+    rawLines.push({ text: `CALL/TEXT ${opts.phone.trim()}`, size: 26, weight: "600", color: "#ffffff", gapBefore: 8 });
+  if (opts.email.trim())
+    rawLines.push({ text: opts.email.trim(), size: 24, weight: "500", color: "#e8e8e8", gapBefore: 6 });
+  if (opts.website.trim())
+    rawLines.push({ text: opts.website.trim(), size: 24, weight: "500", color: "#e8e8e8", gapBefore: 6 });
+  if (opts.licenseNumber.trim())
+    rawLines.push({
+      text: `License #${opts.licenseNumber.trim()}`,
+      size: 18,
+      weight: "400",
+      color: "#c7c7c7",
+      gapBefore: 6,
+    });
+
+  const lineHeight = (size: number) => Math.round(size * 1.15);
+  // cutout-spotlight has no headshot circle eating into the box's width, but
+  // it does have the agent's own figure baked into the background on the
+  // right side of the frame — the text cluster is centered within its own
+  // left-hand zone only (never the whole safe box) so it can never run into
+  // them, same boundary as before.
+  const isCutout = opts.template === "cutout-spotlight";
+  const textZoneLeft = YT_SAFE_X;
+  const textZoneRight = isCutout ? YT_SAFE_X + YT_SAFE_W * 0.56 : YT_SAFE_RIGHT - 24;
+  // FIXED 2026-12-12 — measured against Puja's actual real contact info
+  // (her real tagline alone measures ~1117px at 26px), the OLD cap here
+  // (just "whatever physically fits before the right edge") let the text
+  // block eat up to ~1318 of the safe box's 1546px width on its own, before
+  // the headshot is even added — leaving only ~80-230px of slack for the
+  // centering math in pass 2 to actually move the group into. Centering a
+  // group that already fills 85-95% of the box can only ever shift it a
+  // little, which is exactly why yesterday's "center the group" fix still
+  // read as flush-left once real (longer) agent content replaced the
+  // shorter placeholder text this was tested against: correct math, but
+  // nothing in the result to actually SEE as "centered." This adds a second,
+  // tighter cap — the text block is never allowed to claim more than ~58%
+  // of the safe box's own width (minus the headshot's own footprint) — so
+  // there's always real, visible margin on both sides for the group to
+  // center into, on every agent's content, not just a short test string.
+  // Reuses the exact same per-line shrink-to-fit loop just below, so this
+  // is still a measured, computed cap, never a guess at an absolute font
+  // size — a short name/tagline is untouched, only genuinely long text
+  // actually shrinks further to make room.
+  const TEXT_FILL_FRACTION = 0.58;
+  const zoneWidthForFraction = isCutout ? textZoneRight - textZoneLeft : YT_SAFE_W;
+  const availableTextWidth = textZoneRight - textZoneLeft - (hasHeadshot ? headshotDiameter + headshotGap : 0);
+  const maxTextWidth = Math.max(100, Math.min(availableTextWidth, zoneWidthForFraction * TEXT_FILL_FRACTION));
+
+  // PASS 1 — measure. Shrink each line to fit maxTextWidth exactly like
+  // before, but now purely to find real widths/sizes; nothing is drawn yet.
+  let textBlockWidth = 0;
+  const lines = rawLines.map((line) => {
+    let size = line.size;
+    ctx.font = `${line.weight} ${size}px "Helvetica Neue", Arial, sans-serif`;
+    while (size > 12 && ctx.measureText(line.text).width > maxTextWidth) {
+      size -= 2;
+      ctx.font = `${line.weight} ${size}px "Helvetica Neue", Arial, sans-serif`;
+    }
+    const width = ctx.measureText(line.text).width;
+    textBlockWidth = Math.max(textBlockWidth, width);
+    return { ...line, size, width };
+  });
+
+  // PASS 2 — position the measured cluster. Centered within the whole safe
+  // box for the headshot templates; centered within just the left-hand text
+  // zone for cutout-spotlight (there's no headshot circle to include there).
+  const groupWidth = (hasHeadshot ? headshotDiameter + headshotGap : 0) + textBlockWidth;
+  const zoneForCentering = isCutout
+    ? { left: textZoneLeft, width: textZoneRight - textZoneLeft }
+    : { left: YT_SAFE_X, width: YT_SAFE_W };
+  const groupLeftX = Math.max(
+    zoneForCentering.left,
+    Math.min(zoneForCentering.left + (zoneForCentering.width - groupWidth) / 2, textZoneRight - groupWidth),
+  );
+
+  let textLeftX = groupLeftX;
+  if (headshot) {
+    const cx = groupLeftX + headshotDiameter / 2;
+    const cy = YT_SAFE_Y + YT_SAFE_H / 2;
+    drawCircleClipped(ctx, headshot, cx, cy, headshotDiameter / 2);
+    textLeftX = cx + headshotDiameter / 2 + headshotGap;
+  }
+
+  const totalHeight = lines.reduce((sum, l) => sum + l.gapBefore + lineHeight(l.size), 0);
+  let y = YT_SAFE_Y + Math.max(0, (YT_SAFE_H - totalHeight) / 2);
+
+  for (const line of lines) {
+    y += line.gapBefore;
+    y += lineHeight(line.size);
+    ctx.font = `${line.weight} ${line.size}px "Helvetica Neue", Arial, sans-serif`;
+    ctx.fillStyle = line.color;
+    ctx.textBaseline = "alphabetic";
+    ctx.fillText(line.text, textLeftX, y - lineHeight(line.size) + line.size);
+  }
+
+  // Subscribe callout — entirely inside the wider "visible on desktop" band,
+  // clear of the all-devices safe box, same vertical band. Per Mike: this is
+  // the one thing allowed out there, but it has to actually stay inside
+  // that outer band and never cross back into the all-devices box. SHRUNK +
+  // MOVED RIGHT (2026-12-11) — per Mike's real screenshot, this was reading
+  // as crossing back into the safe box: a bigger minimum clearance off
+  // YT_SAFE_RIGHT (56px, up from 24px) plus a smaller badge so there's
+  // real, visible daylight between the two boxes, not just a few px.
+  const subW = 260;
+  const subH = 120;
+  const subX = YT_SAFE_RIGHT + Math.max(56, (YT_CANVAS_W - YT_SAFE_RIGHT - subW) / 2);
+  const subY = YT_SAFE_Y + (YT_SAFE_H - subH) / 2;
+  if (subX + subW <= YT_CANVAS_W) {
+    const r = 14;
+    ctx.fillStyle = "#e0245e";
+    ctx.beginPath();
+    ctx.moveTo(subX + r, subY);
+    ctx.arcTo(subX + subW, subY, subX + subW, subY + subH, r);
+    ctx.arcTo(subX + subW, subY + subH, subX, subY + subH, r);
+    ctx.arcTo(subX, subY + subH, subX, subY, r);
+    ctx.arcTo(subX, subY, subX + subW, subY, r);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = "#ffffff";
+    const triX = subX + 22;
+    const triY = subY + subH / 2 - 20;
+    ctx.beginPath();
+    ctx.moveTo(triX, triY);
+    ctx.lineTo(triX, triY + 40);
+    ctx.lineTo(triX + 34, triY + 20);
+    ctx.closePath();
+    ctx.fill();
+    ctx.font = `800 29px "Helvetica Neue", Arial, sans-serif`;
+    ctx.fillStyle = "#ffffff";
+    ctx.textBaseline = "alphabetic";
+    ctx.fillText("SUBSCRIBE", triX + 48, subY + subH / 2 - 5);
+    ctx.font = `500 16px "Helvetica Neue", Arial, sans-serif`;
+    ctx.fillText("🔔 AND TURN ON NOTIFICATIONS", triX, subY + subH / 2 + 27);
+  }
+
+  const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/png"));
+  if (!blob) throw new Error("Couldn't render the YouTube banner.");
+  return blob;
 }
+
+const GENERATING_MESSAGES = [
+  "Reading your personality...",
+  "Finding your real voice...",
+  "Pulling what makes you different...",
+  "Writing your Voice DNA...",
+];
 
 // Minimal ambient typing for the Web Speech API — it isn't in lib.dom.d.ts.
-// Same approach voice.tsx's mic already uses; duplicated here (not imported)
-// since it's a small, self-contained bit and the two routes don't currently
-// share a components module.
 type SpeechRecognitionLike = {
   continuous: boolean;
   interimResults: boolean;
@@ -583,13 +585,13 @@ function getSpeechRecognitionCtor(): (new () => SpeechRecognitionLike) | undefin
   return w.SpeechRecognition ?? w.webkitSpeechRecognition;
 }
 
-// WIDENED (2026-11-16) — per Mike: the mic "isn't working... not even
-// catching anything" on mobile. `continuous` recognition (what this flag
-// turns off) is a well-documented source of exactly that failure mode on
-// mobile Chrome/Android, not just iOS — this was only ever checking for
-// iOS, so Android got the less reliable continuous mode this was
-// specifically meant to avoid. Same rename+widen applied to the identical
-// helper in voice.tsx's Voice DNA interview mic.
+// WIDENED (2026-11-16) — per Mike: the interview's mic "isn't working...
+// not even catching anything" on mobile. `continuous` recognition (what
+// this flag turns off) is a well-documented source of exactly that failure
+// mode on mobile Chrome/Android, not just iOS — this was only ever
+// checking for iOS, so Android got the less reliable continuous mode this
+// was specifically meant to avoid. Same rename+widen applied to the
+// identical helper in marketing.tsx's MicButton.
 function isMobileDevice(): boolean {
   if (typeof navigator === "undefined") return false;
   return (
@@ -598,78 +600,1257 @@ function isMobileDevice(): boolean {
   );
 }
 
-// A small dictation button for any textarea/input in this page — added per
-// Mike's request (2026-09-17, "there is no microphone options here at all").
-// Same underlying browser Speech Recognition mechanism Voice DNA's own mic
-// already uses (no server cost, no new secret), generalized here to work
-// against any value/onChange pair instead of one indexed answers array. Tap
-// to start, tap again to stop; speech is appended to whatever was already
-// typed, so it can be mixed with typing.
-export function MicButton({ value, onChange }: { value: string; onChange: (v: string) => void }) {
-  const [supported] = useState<boolean>(() => Boolean(getSpeechRecognitionCtor()));
-  const [listening, setListening] = useState(false);
-  const [label, setLabel] = useState<string | null>(null);
-  const recogRef = useRef<SpeechRecognitionLike | null>(null);
-  const userStoppedRef = useRef(false);
-  const deniedRef = useRef(false);
-  const valueRef = useRef(value);
-  valueRef.current = value;
-  // Watchdog for a `.start()` that returns without the engine ever
-  // actually engaging (2026-11-16 fix) — kept in a ref so the unmount
-  // cleanup and the manual-stop branch of toggle() can both cancel a
-  // stale one instead of it firing late.
-  const startTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  // Stall watchdog (2026-11-16, second pass) — same fix as voice.tsx's
-  // identical one: a session can go fully silent mid-dictation with no
-  // error and no end, so the UI truthfully keeps showing "Listening…"
-  // while nothing is actually being transcribed.
-  const stallIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+type AgentOption = { id: string; name: string; email: string | null };
+
+// FIXED (2026-09-28) — per Mike: he was working on client "John Miller" in
+// Build My Database, clicked Build My Brand, and it showed HIS OWN
+// (mike@yourmarketingdude.com's) Voice DNA profile instead — "whoever the
+// admin is logged in at, that's what should appear under the build my
+// brand section, unless they're logged in as themselves." Root cause: this
+// page always read/wrote the signed-in user's own `agents` row directly
+// (RLS-scoped to auth.uid()), with no concept of "acting as" anyone else.
+// Fixed the same way Monthly Marketing already solved this exact problem —
+// an admin picks which agent to work on behalf of, then everything below
+// operates on THAT agent's id, via server functions that check access
+// explicitly rather than relying on browser-side RLS (which can only ever
+// see the signed-in user's own row). See voice-dna.ts for the new
+// agent-scoped server functions this now calls.
+function VoicePage() {
+  const { user, loading: authLoading } = useAuth();
+  const [access, setAccess] = useState<MarketingAccess | null>(null);
+  const [accessError, setAccessError] = useState<string | null>(null);
+  const [agents, setAgents] = useState<AgentOption[]>([]);
+  // Initialized from sessionStorage (2026-11-26, per Mike: "you should
+  // remain in that profile until you click change agent") — shared with
+  // marketing.tsx's 2 admin pickers via admin-agent-selection.ts, so picking
+  // an agent on Monthly Marketing/Media/Posts/Start Here and then clicking
+  // into My Brand lands on that same agent instead of asking again.
+  const [selected, setSelected] = useState<AgentOption | null>(() => getStoredAdminAgent());
+  const [approvalDots, setApprovalDots] = useState<Record<string, "red" | "green">>({});
+
+  function selectAgent(agent: AgentOption | null) {
+    setSelected(agent);
+    setStoredAdminAgent(agent ? { id: agent.id, name: agent.name, email: agent.email } : null);
+  }
 
   useEffect(() => {
-    return () => {
-      if (startTimeoutRef.current) {
-        clearTimeout(startTimeoutRef.current);
-        startTimeoutRef.current = null;
-      }
-      if (stallIntervalRef.current) {
-        clearInterval(stallIntervalRef.current);
-        stallIntervalRef.current = null;
-      }
-      const r = recogRef.current;
-      if (r) {
-        r.onstart = null;
-        r.onresult = null;
-        r.onend = null;
-        r.onerror = null;
-        try {
-          r.abort();
-        } catch {
-          // ignore
+    if (!user) return;
+    getMarketingAccess()
+      .then(async (a) => {
+        setAccess(a);
+        if (a.role === "admin") {
+          const [list, dots] = await Promise.all([listMarketingAgents(), getAgentApprovalDots()]);
+          const mapped = sortAgentsByLastName(
+            list.map((ag) => ({
+              id: ag.id,
+              name: ag.full_name ?? ag.email ?? "Unnamed agent",
+              email: ag.email ?? null,
+            })),
+          );
+          setAgents(mapped);
+          setApprovalDots(dots);
+          setSelected((prev) => {
+            if (!prev) return prev;
+            const fresh = mapped.find((ag) => ag.id === prev.id);
+            if (!fresh) {
+              setStoredAdminAgent(null);
+              return null;
+            }
+            return fresh;
+          });
+        } else if (a.role === "agent") {
+          setSelected({ id: a.agentId, name: a.agentName, email: null });
         }
-        recogRef.current = null;
-      }
-    };
-  }, []);
+      })
+      .catch((e) => setAccessError(e instanceof Error ? e.message : String(e)));
+  }, [user]);
 
-  function resetUI(msg?: string) {
-    setListening(false);
-    setLabel(msg ?? null);
+  if (!authLoading && !user) {
+    return (
+      <AppShell>
+        <div className="mt-16 rounded-3xl border border-border bg-glass p-8 text-center backdrop-blur-2xl">
+          <h1 className="font-display text-2xl font-bold">Sign in to build your Voice DNA</h1>
+          <p className="mt-2 text-sm text-muted-foreground">
+            Your Voice DNA profile powers every post written in your voice.
+          </p>
+          <Link
+            to="/login"
+            className="mt-6 inline-block rounded-2xl bg-primary px-6 py-3 text-sm font-semibold text-primary-foreground shadow-lg shadow-primary/30"
+          >
+            Go to sign in
+          </Link>
+        </div>
+      </AppShell>
+    );
+  }
+
+  if (accessError) {
+    return (
+      <AppShell>
+        <div className="mt-16 text-center text-sm text-destructive">{accessError}</div>
+      </AppShell>
+    );
+  }
+
+  if (!access) {
+    return (
+      <AppShell>
+        <div className="mt-16 text-center text-sm text-muted-foreground">Loading…</div>
+      </AppShell>
+    );
+  }
+
+  if (access.role === "none") {
+    return (
+      <AppShell>
+        <div className="mt-16 rounded-3xl border border-border bg-glass p-8 text-center backdrop-blur-2xl">
+          <h1 className="font-display text-xl font-bold">Not set up yet</h1>
+          <p className="mt-2 text-sm text-muted-foreground">
+            Your account isn't set up in Build My Brand yet. Ask your team to add you as an agent.
+          </p>
+        </div>
+      </AppShell>
+    );
+  }
+
+  if (access.role === "admin" && !selected) {
+    return (
+      <AppShell>
+        <div className="mx-auto max-w-2xl pt-2">
+          <div className="rounded-3xl border border-border bg-glass p-6 backdrop-blur-2xl">
+            <h2 className="font-display text-lg font-semibold">Choose an agent</h2>
+            <p className="mt-1 text-sm text-muted-foreground">
+              Pick who you're working on behalf of. Their interview answers, Voice DNA profile, and brand assets are all
+              scoped to this choice — not your own account.
+            </p>
+            <div className="mt-4 grid gap-2 sm:grid-cols-2">
+              {agents.map((a) => (
+                <button
+                  key={a.id}
+                  onClick={() => selectAgent(a)}
+                  className="rounded-2xl border border-border bg-glass px-4 py-3 text-left text-sm font-medium transition-colors hover:bg-secondary"
+                >
+                  <span className="flex items-center gap-1.5">
+                    <ApprovalDot status={approvalDots[a.id]} />
+                    {a.name}
+                  </span>
+                  {a.email && <span className="mt-0.5 block text-xs font-normal text-muted-foreground">{a.email}</span>}
+                </button>
+              ))}
+              {agents.length === 0 && <p className="text-sm text-muted-foreground">No agents yet.</p>}
+            </div>
+          </div>
+        </div>
+      </AppShell>
+    );
+  }
+
+  if (!selected) return null;
+
+  return (
+    <VoiceWorkspace
+      agentId={selected.id}
+      agentName={selected.name}
+      isAdmin={access.role === "admin"}
+      onChangeAgent={access.role === "admin" ? () => selectAgent(null) : undefined}
+    />
+  );
+}
+
+function VoiceWorkspace({
+  agentId,
+  agentName,
+  isAdmin,
+  onChangeAgent,
+}: {
+  agentId: string;
+  agentName: string;
+  isAdmin: boolean;
+  onChangeAgent?: (() => void) | undefined;
+}) {
+  const [stage, setStage] = useState<Stage>("loading");
+  const [basics, setBasics] = useState<Basics>(EMPTY_BASICS);
+  const [serviceAreas, setServiceAreas] = useState("");
+  const [answers, setAnswers] = useState<string[]>(emptyAnswers());
+  const [currentQuestion, setCurrentQuestion] = useState(0);
+  const [requireAnswer, setRequireAnswer] = useState(false);
+
+  const [profile, setProfile] = useState("");
+  const [generating, setGenerating] = useState(false);
+  const [genError, setGenError] = useState<string | null>(null);
+  const [genMessage, setGenMessage] = useState(GENERATING_MESSAGES[0]);
+  const [saveStatus, setSaveStatus] = useState<string | null>(null);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+
+  const [micSupported] = useState<boolean>(() => Boolean(getSpeechRecognitionCtor()));
+  const [micListening, setMicListening] = useState(false);
+  const [micLabel, setMicLabel] = useState("Tap mic and speak your answer");
+  const recogRef = useRef<SpeechRecognitionLike | null>(null);
+  const userStoppedMicRef = useRef(false);
+  const micDeniedRef = useRef(false);
+  // Watchdog for a `.start()` that returns without the engine ever actually
+  // engaging (2026-11-16 fix) — tracked in a ref so killMic() can cancel a
+  // stale one instead of it firing late against a session the user already
+  // left.
+  const micStartTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // Stall watchdog (2026-11-16, second pass) — per Mike: "It says it was
+  // recording but nothing was transcribing." A session can go fully silent
+  // mid-answer — no more onresult, but also no onerror and no onend — so
+  // the mic truthfully keeps showing "Listening..." while nothing is
+  // actually being transcribed, with no browser event ever signaling
+  // anything is wrong. Tracked in a ref, same reason as the start watchdog
+  // above.
+  const micStallIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+
+  // Brand assets (2026-09-28) — headshot + logo, live independent of
+  // interview stage so they can be uploaded/replaced any time.
+  const [headshotUrl, setHeadshotUrl] = useState<string | null>(null);
+  const [logoUrl, setLogoUrl] = useState<string | null>(null);
+  const [uploadingKind, setUploadingKind] = useState<"headshot" | "logo" | null>(null);
+  const [brandAssetError, setBrandAssetError] = useState<string | null>(null);
+
+  // Business Info — phone/website/license/email/office address (2026-10-22),
+  // per Mike: "beneath the headshot logo section, we should put in the rest
+  // of their information." Live independent of interview stage, same as
+  // the brand assets above — saved with their own button, not gated behind
+  // finishing the 16-question interview. Phone reuses `basics.phone` above
+  // rather than a second copy of it (see handleSaveBusinessInfo below).
+  const [businessInfo, setBusinessInfo] = useState<AgentBusinessInfo>(EMPTY_BUSINESS_INFO);
+  const [businessInfoSaving, setBusinessInfoSaving] = useState(false);
+  const [businessInfoStatus, setBusinessInfoStatus] = useState<string | null>(null);
+
+  // Content Branding Strategy (2026-10-22) — per Mike: "a document that I
+  // can upload inside of here that'll also play into their voice DNA
+  // profile." Also live independent of interview stage. See
+  // handleContentStrategyFile below for why this only auto-reads plain
+  // text files, not Word/PDF.
+  const [contentStrategy, setContentStrategy] = useState("");
+  const [contentStrategySaving, setContentStrategySaving] = useState(false);
+  const [contentStrategyStatus, setContentStrategyStatus] = useState<string | null>(null);
+  const [writingSamples, setWritingSamples] = useState("");
+  const [writingSamplesSaving, setWritingSamplesSaving] = useState(false);
+  const [writingSamplesStatus, setWritingSamplesStatus] = useState<string | null>(null);
+  const [profession, setProfession] = useState("");
+  const [professionSaving, setProfessionSaving] = useState(false);
+  const [professionStatus, setProfessionStatus] = useState<string | null>(null);
+
+  // Social Media Handles (2026-11-13) — per Mike: "we should also plug in
+  // their social media handles." Same live-independent-of-interview-stage
+  // pattern as Business Info above; the only thing that actually reads
+  // these is the Brand Bio Writer below.
+  const [socialHandles, setSocialHandles] = useState<AgentSocialHandles>(EMPTY_SOCIAL_HANDLES);
+  const [socialHandlesSaving, setSocialHandlesSaving] = useState(false);
+  const [socialHandlesStatus, setSocialHandlesStatus] = useState<string | null>(null);
+
+  // Connect Facebook & Instagram (2026-11-15) — Phase 1 of scheduling to
+  // Meta via Upload-Post, per Mike: "All we want to do is be able to
+  // schedule our content with the photos directly into Meta, Instagram,
+  // and Facebook." This is a separate, independent connection from Social
+  // Media Handles above — those are just reference text for bios, this is
+  // a real OAuth link to the agent's actual Facebook Page / Instagram
+  // Business account, held by Upload-Post, not by this app. See
+  // claude/upload-post-scheduling-scoping.md for the full plan.
+  const [connectStatus, setConnectStatus] = useState<AgentSocialConnectStatus | null>(null);
+  const [connectStatusError, setConnectStatusError] = useState<string | null>(null);
+  const [connecting, setConnecting] = useState(false);
+
+  // Scan My Website (2026-11-13) — per Mike, right after the above shipped:
+  // "you should be able to scan their website and create content too, to
+  // grab other images etc if need be, but the only thing you should need
+  // is headshot and logo." Purely additive: nothing below requires this —
+  // bios still generate and graphics still render from just headshot+logo
+  // if this is never run. See scanAgentWebsite in voice-dna.ts.
+  const [websiteScan, setWebsiteScan] = useState<WebsiteScan | null>(null);
+  const [scanningWebsite, setScanningWebsite] = useState(false);
+  const [scanError, setScanError] = useState<string | null>(null);
+
+  // Content Tone (2026-11-24) — per Mike: "refer to the MY Brand page where
+  // we have Brand Writer give 4 options of the tone of posts... follow the
+  // same pattern here to choose their tone... so that's determined for
+  // their content." Unlike bioTone below (re-picked fresh before every
+  // "Write my bios" click, never saved), this ONE persists — it's what
+  // scanned-photo captions use instead of a hardcoded default (see
+  // getAgentContentTone in marketing.ts). Saves immediately on click rather
+  // than needing a separate Save button, since picking a pill IS the save
+  // here — nothing else on this card to batch it with. Defaults to "funny"
+  // for anyone who hasn't opened this yet, matching the old hardcoded
+  // caption behavior exactly until they actively choose otherwise.
+  const [contentTone, setContentTone] = useState<BrandBioTone>("funny");
+  const [contentToneSaving, setContentToneSaving] = useState(false);
+
+  // Brand Bio Writer (2026-11-13) — per Mike: "we need to create a
+  // done-for-you bio section... rate it by professional, personable,
+  // funny, relatable." See generateBrandBios in voice-dna.ts for what
+  // actually gets sent and why this doesn't try to scrape the agent's
+  // actual social profiles.
+  const [bioTone, setBioTone] = useState<BrandBioTone>("personable");
+  const [bioExtraNotes, setBioExtraNotes] = useState("");
+  const [bioGenerating, setBioGenerating] = useState(false);
+  const [bioError, setBioError] = useState<string | null>(null);
+  const [bioResult, setBioResult] = useState<BrandBioResult | null>(null);
+  const [bioCopiedKey, setBioCopiedKey] = useState<string | null>(null);
+  // Per-bio feedback (2026-11-16, REWORKED 2026-11-24 into a real chat
+  // thread) — per Mike originally: "when it says to regenerate bios, you
+  // need the ability to add feedback, maybe rewrite per bio or add feedback
+  // per bio," then later: "The user experience for the feedback tool should
+  // be no different than it is in Claude." Keyed by variant so each of the 5
+  // cards has its own open/closed panel, its own visible thread, draft text,
+  // and in-flight state, independent of the other 4 — see
+  // sendBioFeedbackMessage in voice-dna.ts, which replies about (and when
+  // warranted, rewrites) only the one variant being discussed.
+  const [bioFeedbackOpen, setBioFeedbackOpen] = useState<Partial<Record<BrandBioVariant, boolean>>>({});
+  const [bioFeedbackMessages, setBioFeedbackMessages] = useState<Partial<Record<BrandBioVariant, ChatMessageRow[]>>>(
+    {},
+  );
+  const [bioFeedbackLoaded, setBioFeedbackLoaded] = useState<Partial<Record<BrandBioVariant, boolean>>>({});
+  const [bioFeedbackText, setBioFeedbackText] = useState<Partial<Record<BrandBioVariant, string>>>({});
+  const [bioRewriting, setBioRewriting] = useState<BrandBioVariant | null>(null);
+  const [bioRewriteError, setBioRewriteError] = useState<Partial<Record<BrandBioVariant, string>>>({});
+  const [bioClearArmed, setBioClearArmed] = useState<BrandBioVariant | null>(null);
+
+  // Branding Graphics (2026-11-13) — per Mike: "take the headshot they
+  // uploaded and the logo and be able to create really nice-looking
+  // YouTube headers, Facebook covers... a couple different versions."
+  // Entirely client-side (see renderBrandGraphic below) — no server
+  // function, no new storage, same canvas-compositing idea marketing.tsx's
+  // photo text-overlay tool already uses, just drawing a banner layout
+  // instead of overlaid text.
+  const [graphicTemplate, setGraphicTemplate] = useState<BrandGraphicTemplate>("bold-split");
+  const [graphicTagline, setGraphicTagline] = useState<string | null>(null);
+  const [graphicGenerating, setGraphicGenerating] = useState(false);
+  const [graphicError, setGraphicError] = useState<string | null>(null);
+  const [graphicPreviews, setGraphicPreviews] = useState<Partial<Record<BrandGraphicFormat, string>>>({});
+  // Added 2026-12-04 per Mike: "Need a preview button for image once
+  // created" — the thumbnails below were small and had no way to see the
+  // design at full size before downloading. Holds which format's full-size
+  // view is open (or null when closed); the lightbox itself is rendered
+  // once, near the bottom of this component, reused for whichever format
+  // was clicked.
+  const [graphicPreviewOpen, setGraphicPreviewOpen] = useState<BrandGraphicFormat | null>(null);
+  // Refine/re-prompt (2026-11-16) — graphicMasterUrl remembers the
+  // AI-generated master image behind the current previews, so "Apply this
+  // change" below can edit THAT specific image instead of starting over.
+  // See handleRefineGraphics and buildBrandGraphicRefinementPrompt.
+  const [graphicMasterUrl, setGraphicMasterUrl] = useState<string | null>(null);
+  // Remembers which background photo (or null, for the plain gradient) is
+  // actually baked into graphicMasterUrl right now — per Mike: "I chose
+  // one of the images it scanned from website but nothing happened."
+  // Picking a new thumbnail just updates selectedBackgroundImage; it only
+  // takes effect on the NEXT generate/refine call, and the refine prompt
+  // normally only swaps the background in when the typed note asks for
+  // it. Comparing this against selectedBackgroundImage in
+  // handleRefineGraphics is what lets a background-only pick (no note
+  // text) still count as a real, intentional change instead of silently
+  // doing nothing. See handleRefineGraphics below.
+  const [graphicMasterBackground, setGraphicMasterBackground] = useState<string | null>(null);
+  // YouTube's own background-only master (2026-12-11) — deliberately
+  // separate from graphicMasterUrl above, which is Facebook's full-design
+  // master. See generateYouTubeBannerBackground (voice-dna.ts) and
+  // renderYouTubeBannerDeterministic above for why these two formats no
+  // longer share one master image at all.
+  const [ytBackgroundUrl, setYtBackgroundUrl] = useState<string | null>(null);
+  const [graphicRefineNote, setGraphicRefineNote] = useState("");
+  const [graphicRefining, setGraphicRefining] = useState(false);
+  // Custom background upload (2026-11-16) — per Mike: "add files for the
+  // user... I might want to switch out the photo." Lets an agent use their
+  // own photo as the Branding Graphics background instead of only the
+  // ones Scan My Website found. Uses the same signed-upload-URL pattern as
+  // uploadBrandAsset below, with kind "customBackground" (see
+  // createBrandAssetUploadUrl/finalizeBrandAssetUpload in voice-dna.ts).
+  const [customBackgrounds, setCustomBackgrounds] = useState<string[]>([]);
+  const [uploadingCustomBackground, setUploadingCustomBackground] = useState(false);
+  // "None" (pure gradient, headshot + logo only — Mike's "only thing you
+  // should need") is the default; a scanned website photo is opt-in.
+  const [selectedBackgroundImage, setSelectedBackgroundImage] = useState<string | null>(null);
+
+  // Header photo picker (2026-12-04) — per Mike: "the picture of the person
+  // on the header. right now we can only change background photo." Mirrors
+  // the Background photo picker above exactly, but for WHICH photo of the
+  // agent is used as the main subject (the circular headshot, or — for the
+  // cutout-spotlight template — the half/full-body cutout figure), instead
+  // of touching the agent's one main profile headshot. null = use the
+  // agent's main headshot, same as this always worked before. Uploads use
+  // the same signed-upload-URL pattern as uploadBrandAsset/
+  // handleUploadCustomBackground, with kind "headerPhoto" (see
+  // createBrandAssetUploadUrl/finalizeBrandAssetUpload in voice-dna.ts).
+  const [headerPhotos, setHeaderPhotos] = useState<string[]>([]);
+  const [uploadingHeaderPhoto, setUploadingHeaderPhoto] = useState(false);
+  const [selectedHeaderPhoto, setSelectedHeaderPhoto] = useState<string | null>(null);
+  // Same idea as graphicMasterBackground above — remembers which header
+  // photo is actually baked into graphicMasterUrl right now, so picking a
+  // new one (even with no typed refine note) counts as a real change. See
+  // handleRefineGraphics below.
+  const [graphicMasterHeaderPhoto, setGraphicMasterHeaderPhoto] = useState<string | null>(null);
+
+  // Generate My Branding Kit (2026-11-13) — one-click orchestrator over the
+  // 3 pieces above; see handleGenerateBrandKit.
+  const [kitGenerating, setKitGenerating] = useState(false);
+  const [kitStatus, setKitStatus] = useState<string | null>(null);
+
+  // Load whatever profile already exists for the agent we're working on —
+  // via the access-checked server function (see voice-dna.ts), not a direct
+  // browser Supabase read, since that read used to be RLS-scoped to
+  // auth.uid() and could only ever see the SIGNED-IN user's own row. That's
+  // exactly the bug Mike reported: an admin acting on behalf of another
+  // agent still only ever saw their own profile.
+  useEffect(() => {
+    if (!agentId) return;
+    let cancelled = false;
+    setStage("loading");
+    getAgentVoiceProfile({ data: { agentId } })
+      .then((data) => {
+        if (cancelled) return;
+        if (data) {
+          setBasics({
+            fullName: data.full_name ?? "",
+            marketArea: data.market_area ?? "",
+            phone: data.phone ?? "",
+          });
+          setHeadshotUrl(data.headshot_url);
+          setLogoUrl(data.logo_url);
+          const stored = data.voice_answers;
+          // Spread over EMPTY_BUSINESS_INFO rather than using a stored
+          // record as-is — contactCta was added 2026-11-16, so any agent
+          // who saved Business Info before that has a stored object
+          // missing that key, which would otherwise hand the contactCta
+          // input `undefined` instead of "".
+          setBusinessInfo(
+            stored?.businessInfo ? { ...EMPTY_BUSINESS_INFO, ...stored.businessInfo } : EMPTY_BUSINESS_INFO,
+          );
+          setContentStrategy(stored?.contentBrandingStrategy ?? "");
+          setWritingSamples(stored?.writingSamples ?? "");
+          setProfession(stored?.profession ?? "");
+          setContentTone(stored?.contentTone ?? "funny");
+          setSocialHandles(stored?.socialHandles ?? EMPTY_SOCIAL_HANDLES);
+          setWebsiteScan(stored?.websiteScan ?? null);
+          setGraphicTagline(data.market_area ? `Real Estate Agent — ${data.market_area}` : "Real Estate Agent");
+          if (stored?.answers?.length) {
+            const restored = emptyAnswers();
+            // Matched by the saved QUESTION TEXT, not array position
+            // (2026-11-24) — positional restore broke the moment
+            // VOICE_DNA_QUESTIONS stopped being a fixed, never-reordered
+            // list (four questions retired, one reworded for brevity — see
+            // the big comment above that array), per Mike: "as long as this
+            // doesn't affect anyone who already took the questionnaire."
+            // Without this, an agent's old answer to a since-removed
+            // question (e.g. the old "morning routine" one) would silently
+            // land under whatever NEW question happened to occupy that same
+            // index if they ever reopened the interview. Each stored answer
+            // already carries its own question text (see VoiceDnaAnswer
+            // below), so look each CURRENT question up by that text instead:
+            // a still-current question keeps its old answer, a retired one
+            // has nothing to match and is simply dropped, and a reworded or
+            // brand-new question starts blank like it should. This only
+            // touches the live interview form's pre-fill — an agent's
+            // already-generated profile (voice_summary) is separate, static
+            // stored text and is never touched by this at all.
+            const byQuestionText = new Map(
+              stored.answers.map((a: VoiceDnaAnswer) => [a.question, a.answer ?? ""] as const),
+            );
+            VOICE_DNA_QUESTIONS.forEach((q, i) => {
+              const prior = byQuestionText.get(q.question);
+              if (prior !== undefined) restored[i] = prior;
+            });
+            setAnswers(restored);
+          }
+          if (stored?.serviceAreas) setServiceAreas(stored.serviceAreas);
+          if (data.voice_summary) {
+            setProfile(data.voice_summary);
+            setStage("done");
+            return;
+          }
+        }
+        setStage("intro");
+      })
+      .catch(() => {
+        if (!cancelled) setStage("intro");
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [agentId]);
+
+  // Loaded independently of the big voice-profile fetch above — a stale or
+  // not-yet-configured UPLOAD_POST_API_KEY shouldn't block anything else on
+  // this page from loading, it should just leave this one card showing its
+  // own error.
+  function loadConnectStatus() {
+    if (!agentId) return;
+    getAgentSocialConnectStatus({ data: { agentId } })
+      .then((s) => {
+        setConnectStatus(s);
+        setConnectStatusError(null);
+      })
+      .catch((e) => setConnectStatusError(e instanceof Error ? e.message : String(e)));
+  }
+  useEffect(loadConnectStatus, [agentId]);
+
+  async function handleConnectSocial() {
+    setConnecting(true);
+    setConnectStatusError(null);
+    try {
+      const { accessUrl } = await generateAgentSocialConnectLink({ data: { agentId } });
+      window.open(accessUrl, "_blank", "noopener,noreferrer");
+    } catch (e) {
+      setConnectStatusError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setConnecting(false);
+    }
+  }
+
+  // Added 2026-12-04 per Mike (Puja Yagnik's account): "Generate graphics"
+  // failed with "Invalid file 'image[1]': unsupported mimetype
+  // ('image/svg+xml')" — her logo was uploaded as a plain SVG file, and
+  // generateBrandGraphicAI in voice-dna.ts just forwards whatever bytes are
+  // stored straight to OpenAI's image API, which only accepts JPEG/PNG/
+  // WEBP. Rasterizing SVG needs real image libraries (sharp/canvas) with no
+  // native-code equivalent available in this app's serverless Cloudflare
+  // Workers runtime, so this converts it the one place a real browser
+  // canvas IS available — right here, client-side, the moment someone
+  // picks the file — instead of ever storing a raw SVG in the first place.
+  // Any ordinary logo/headshot/background SVG round-trips through this with
+  // zero visible change to the person uploading it; see the server-side
+  // half of this fix (the SVG sniff in fetchAsBlob, voice-dna.ts) for what
+  // happens to logos that were already stored as SVG before this existed.
+  async function convertSvgToPngIfNeeded(file: File): Promise<File> {
+    const isSvg = file.type === "image/svg+xml" || /\.svg$/i.test(file.name);
+    if (!isSvg) return file;
+    const svgText = await file.text();
+    const url = URL.createObjectURL(new Blob([svgText], { type: "image/svg+xml" }));
+    try {
+      const img = new Image();
+      await new Promise<void>((resolve, reject) => {
+        img.onload = () => resolve();
+        img.onerror = () => reject(new Error("Couldn't read that SVG file — try exporting it as a PNG instead."));
+        img.src = url;
+      });
+      // Most logo SVGs declare a viewBox but no fixed pixel size, so
+      // naturalWidth/Height can come back small (or 0) — rendering at a
+      // sensible minimum keeps the logo crisp for the AI image generator
+      // rather than handing it a postage-stamp image.
+      const MIN_SIZE = 512;
+      let w = img.naturalWidth || MIN_SIZE;
+      let h = img.naturalHeight || MIN_SIZE;
+      if (Math.max(w, h) < MIN_SIZE) {
+        const scale = MIN_SIZE / Math.max(w, h);
+        w = Math.round(w * scale);
+        h = Math.round(h * scale);
+      }
+      const canvas = document.createElement("canvas");
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) throw new Error("Couldn't convert that SVG file — try exporting it as a PNG instead.");
+      ctx.drawImage(img, 0, 0, w, h);
+      const pngBlob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/png"));
+      if (!pngBlob) throw new Error("Couldn't convert that SVG file — try exporting it as a PNG instead.");
+      return new File([pngBlob], file.name.replace(/\.svg$/i, "") + ".png", { type: "image/png" });
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+  }
+
+  async function uploadBrandAsset(file: File, kind: "headshot" | "logo") {
+    setBrandAssetError(null);
+    setUploadingKind(kind);
+    try {
+      const uploadFile = await convertSvgToPngIfNeeded(file);
+      const { path, token } = await createBrandAssetUploadUrl({
+        data: { agentId, fileName: uploadFile.name, kind },
+      });
+      const { error: uploadErr } = await supabase.storage.from("media").uploadToSignedUrl(path, token, uploadFile);
+      if (uploadErr) throw uploadErr;
+      const result = await finalizeBrandAssetUpload({ data: { agentId, storagePath: path, kind } });
+      if (kind === "headshot") setHeadshotUrl(result.url);
+      else setLogoUrl(result.url);
+    } catch (e) {
+      setBrandAssetError(e instanceof Error ? e.message : "Couldn't upload that file.");
+    } finally {
+      setUploadingKind(null);
+    }
+  }
+
+  // Custom background upload (2026-11-16) — same signed-upload-URL
+  // pattern as uploadBrandAsset above, kind "customBackground" (see
+  // createBrandAssetUploadUrl/finalizeBrandAssetUpload in voice-dna.ts).
+  // Appends to the picker instead of replacing anything, and selects it
+  // right away so the next "Generate graphics" uses it without an extra
+  // click.
+  async function handleUploadCustomBackground(file: File) {
+    setGraphicError(null);
+    setUploadingCustomBackground(true);
+    try {
+      const uploadFile = await convertSvgToPngIfNeeded(file);
+      const { path, token } = await createBrandAssetUploadUrl({
+        data: { agentId, fileName: uploadFile.name, kind: "customBackground" },
+      });
+      const { error: uploadErr } = await supabase.storage.from("media").uploadToSignedUrl(path, token, uploadFile);
+      if (uploadErr) throw uploadErr;
+      const result = await finalizeBrandAssetUpload({ data: { agentId, storagePath: path, kind: "customBackground" } });
+      setCustomBackgrounds((prev) => [...prev, result.url]);
+      setSelectedBackgroundImage(result.url);
+    } catch (e) {
+      setGraphicError(e instanceof Error ? e.message : "Couldn't upload that photo.");
+    } finally {
+      setUploadingCustomBackground(false);
+    }
+  }
+
+  // Header photo upload (2026-12-04) — same pattern as
+  // handleUploadCustomBackground above, kind "headerPhoto". Separate from
+  // the agent's one main headshot (kind "headshot") so switching this never
+  // touches the headshot used everywhere else in the app.
+  async function handleUploadHeaderPhoto(file: File) {
+    setGraphicError(null);
+    setUploadingHeaderPhoto(true);
+    try {
+      const uploadFile = await convertSvgToPngIfNeeded(file);
+      const { path, token } = await createBrandAssetUploadUrl({
+        data: { agentId, fileName: uploadFile.name, kind: "headerPhoto" },
+      });
+      const { error: uploadErr } = await supabase.storage.from("media").uploadToSignedUrl(path, token, uploadFile);
+      if (uploadErr) throw uploadErr;
+      const result = await finalizeBrandAssetUpload({ data: { agentId, storagePath: path, kind: "headerPhoto" } });
+      setHeaderPhotos((prev) => [...prev, result.url]);
+      setSelectedHeaderPhoto(result.url);
+    } catch (e) {
+      setGraphicError(e instanceof Error ? e.message : "Couldn't upload that photo.");
+    } finally {
+      setUploadingHeaderPhoto(false);
+    }
+  }
+
+  async function handleSaveBusinessInfo() {
+    setBusinessInfoSaving(true);
+    setBusinessInfoStatus(null);
+    try {
+      const result = await saveAgentBusinessInfo({
+        data: {
+          agentId,
+          phone: basics.phone,
+          website: businessInfo.website,
+          licenseNumber: businessInfo.licenseNumber,
+          email: businessInfo.email,
+          officeAddress: businessInfo.officeAddress,
+          contactCta: businessInfo.contactCta,
+        },
+      });
+      setBusinessInfoStatus(result.ok ? "Saved." : `Could not save: ${result.error}`);
+    } catch (e) {
+      setBusinessInfoStatus(e instanceof Error ? e.message : "Could not save.");
+    } finally {
+      setBusinessInfoSaving(false);
+    }
+  }
+
+  async function handleSaveContentStrategy() {
+    setContentStrategySaving(true);
+    setContentStrategyStatus(null);
+    try {
+      const result = await saveContentBrandingStrategy({ data: { agentId, text: contentStrategy } });
+      setContentStrategyStatus(result.ok ? "Saved." : `Could not save: ${result.error}`);
+    } catch (e) {
+      setContentStrategyStatus(e instanceof Error ? e.message : "Could not save.");
+    } finally {
+      setContentStrategySaving(false);
+    }
+  }
+
+  // Shared by the quick-pick buttons (Realtor/Attorney/Lender & Mortgage
+  // Broker — call this directly with their label, same optimistic-update-
+  // then-revert-on-failure pattern as handleSetContentTone above) and the
+  // free-text "Other" box's own Save button (calls this with whatever's
+  // currently typed in `profession`). One shared save path either way —
+  // see the profession field comment on VoiceDnaAnswers in voice-dna.ts for
+  // why this exists.
+  async function handleSetProfession(value: string) {
+    const previous = profession;
+    setProfession(value);
+    setProfessionSaving(true);
+    setProfessionStatus(null);
+    try {
+      const result = await saveAgentProfession({ data: { agentId, profession: value } });
+      if (!result.ok) {
+        setProfession(previous);
+        setProfessionStatus(`Could not save: ${result.error}`);
+      }
+    } catch (e) {
+      setProfession(previous);
+      setProfessionStatus(e instanceof Error ? e.message : "Could not save.");
+    } finally {
+      setProfessionSaving(false);
+    }
+  }
+
+  async function handleSaveWritingSamples() {
+    setWritingSamplesSaving(true);
+    setWritingSamplesStatus(null);
+    try {
+      const result = await saveAgentWritingSamples({ data: { agentId, text: writingSamples } });
+      setWritingSamplesStatus(result.ok ? "Saved." : `Could not save: ${result.error}`);
+    } catch (e) {
+      setWritingSamplesStatus(e instanceof Error ? e.message : "Could not save.");
+    } finally {
+      setWritingSamplesSaving(false);
+    }
+  }
+
+  async function handleSaveSocialHandles() {
+    setSocialHandlesSaving(true);
+    setSocialHandlesStatus(null);
+    try {
+      const result = await saveAgentSocialHandles({ data: { agentId, ...socialHandles } });
+      setSocialHandlesStatus(result.ok ? "Saved." : `Could not save: ${result.error}`);
+    } catch (e) {
+      setSocialHandlesStatus(e instanceof Error ? e.message : "Could not save.");
+    } finally {
+      setSocialHandlesSaving(false);
+    }
+  }
+
+  // Fires on every pill click (see the contentTone state comment above for
+  // why this has no separate Save button) — optimistic UI update first,
+  // then persist; reverts the pill if the save actually fails so the
+  // picker never silently claims a tone that didn't stick.
+  async function handleSetContentTone(tone: BrandBioTone) {
+    const previous = contentTone;
+    setContentTone(tone);
+    setContentToneSaving(true);
+    try {
+      const result = await saveAgentContentTone({ data: { agentId, tone } });
+      if (!result.ok) setContentTone(previous);
+    } catch {
+      setContentTone(previous);
+    } finally {
+      setContentToneSaving(false);
+    }
+  }
+
+  // Returns the fresh scan (or null on failure) rather than just updating
+  // state — handleGenerateBrandKit below chains this straight into
+  // handleGenerateGraphics within the same function call, and React state
+  // set here wouldn't actually be visible yet to code running later in
+  // that same synchronous call (a setState doesn't re-render mid-function).
+  async function handleScanWebsite(): Promise<WebsiteScan | null> {
+    if (!businessInfo.website.trim()) {
+      setScanError("Add a website in Business Info above and save it first.");
+      return null;
+    }
+    setScanningWebsite(true);
+    setScanError(null);
+    try {
+      const result = await scanAgentWebsite({ data: { agentId } });
+      if (!result.ok) {
+        setScanError(result.error);
+        return null;
+      }
+      const { ok: _ok, ...scan } = result;
+      setWebsiteScan(scan);
+      // Default to the first found photo as the graphics background —
+      // agent can still pick "None" below to go back to headshot+logo only.
+      if (scan.images[0]) setSelectedBackgroundImage(scan.images[0]);
+      return scan;
+    } catch (e) {
+      setScanError(e instanceof Error ? e.message : "Something went wrong scanning that site.");
+      return null;
+    } finally {
+      setScanningWebsite(false);
+    }
+  }
+
+  async function handleGenerateBios() {
+    setBioGenerating(true);
+    setBioError(null);
+    try {
+      const result = await generateBrandBios({ data: { agentId, tone: bioTone, extraNotes: bioExtraNotes } });
+      setBioResult(result);
+    } catch (e) {
+      setBioError(e instanceof Error ? e.message : "Something went wrong generating these bios.");
+    } finally {
+      setBioGenerating(false);
+    }
+  }
+
+  // Opens a bio's feedback panel and lazily loads its thread the first time
+  // (not refetched on every open/close toggle within the same page visit).
+  function openBioFeedback(variant: BrandBioVariant) {
+    setBioFeedbackOpen((prev) => ({ ...prev, [variant]: true }));
+    if (bioFeedbackLoaded[variant]) return;
+    listBioFeedbackThread({ data: { agentId, variant } })
+      .then((msgs) => {
+        setBioFeedbackMessages((prev) => ({ ...prev, [variant]: msgs }));
+        setBioFeedbackLoaded((prev) => ({ ...prev, [variant]: true }));
+      })
+      .catch(() => setBioFeedbackLoaded((prev) => ({ ...prev, [variant]: true })));
+  }
+
+  async function sendBioFeedback(variant: BrandBioVariant) {
+    if (!bioResult) return;
+    const message = (bioFeedbackText[variant] ?? "").trim();
+    if (!message) {
+      setBioRewriteError((prev) => ({ ...prev, [variant]: "Add a note on what to change first." }));
+      return;
+    }
+    setBioRewriting(variant);
+    setBioRewriteError((prev) => ({ ...prev, [variant]: undefined }));
+    const optimistic: ChatMessageRow = {
+      id: `optimistic-${Date.now()}`,
+      role: "user",
+      content: message,
+      mode: "bio_feedback",
+      metadata: null,
+      created_at: new Date().toISOString(),
+    };
+    setBioFeedbackMessages((prev) => ({ ...prev, [variant]: [...(prev[variant] ?? []), optimistic] }));
+    setBioFeedbackText((prev) => ({ ...prev, [variant]: "" }));
+    try {
+      const res = await sendBioFeedbackMessage({
+        data: { agentId, tone: bioTone, variant, currentText: bioResult[variant], message },
+      });
+      setBioFeedbackMessages((prev) => ({ ...prev, [variant]: [...(prev[variant] ?? []), res.reply] }));
+      if (res.revisedText) {
+        setBioResult((prev) => (prev ? { ...prev, [variant]: res.revisedText! } : prev));
+      }
+    } catch (e) {
+      setBioRewriteError((prev) => ({
+        ...prev,
+        [variant]: e instanceof Error ? e.message : "Something went wrong rewriting this one.",
+      }));
+    } finally {
+      setBioRewriting(null);
+    }
+  }
+
+  async function clearBioFeedback(variant: BrandBioVariant) {
+    if (bioClearArmed !== variant) {
+      setBioClearArmed(variant);
+      return;
+    }
+    setBioClearArmed(null);
+    try {
+      await clearBioFeedbackThread({ data: { agentId, variant } });
+      setBioFeedbackMessages((prev) => ({ ...prev, [variant]: [] }));
+    } catch (e) {
+      setBioRewriteError((prev) => ({
+        ...prev,
+        [variant]: e instanceof Error ? e.message : "Couldn't clear this thread.",
+      }));
+    }
+  }
+
+  function copyBioText(key: string, text: string) {
+    if (!text) return;
+    const done = () => {
+      setBioCopiedKey(key);
+      setTimeout(() => setBioCopiedKey((cur) => (cur === key ? null : cur)), 2500);
+    };
+    if (navigator.clipboard?.writeText) {
+      navigator.clipboard
+        .writeText(text)
+        .then(done)
+        .catch(() => {});
+    }
+  }
+
+  // overrideBackground lets handleGenerateBrandKit below pass a
+  // just-scanned background photo straight through, bypassing the same
+  // stale-closure gap described above handleScanWebsite — normal clicks of
+  // the "Generate graphics" button pass nothing and just use current
+  // state. Brand color doesn't need the same treatment: generateBrandGraphicAI
+  // reads it itself, fresh, straight from the agent's row server-side, and
+  // by the time this runs (after handleScanWebsite's own write) that row
+  // already has whatever this same click just scanned.
+  // Facebook — crops the one AI-generated master image into its preview and
+  // remembers its URL so a later refine call has something to edit. Exactly
+  // as this always worked; YouTube no longer goes through this at all — see
+  // applyYoutubeBanner below.
+  async function applyFacebookMaster(imageUrl: string) {
+    const blob = await cropMasterGraphic(imageUrl, "facebook");
+    const url = URL.createObjectURL(blob);
+    setGraphicPreviews((prev) => {
+      if (prev.facebook) URL.revokeObjectURL(prev.facebook);
+      return { ...prev, facebook: url };
+    });
+    setGraphicMasterUrl(imageUrl);
+  }
+
+  // YouTube (2026-12-11) — composites the real headshot/logo/text/Subscribe
+  // badge onto the AI-generated background at fixed pixel coordinates. See
+  // renderYouTubeBannerDeterministic above.
+  async function applyYoutubeBanner(backgroundUrl: string) {
+    const tagline = (graphicTagline ?? "Real Estate Agent").trim() || "Real Estate Agent";
+    const blob = await renderYouTubeBannerDeterministic({
+      backgroundUrl,
+      template: graphicTemplate,
+      name: basics.fullName,
+      tagline,
+      phone: basics.phone,
+      email: businessInfo.email,
+      website: businessInfo.website,
+      licenseNumber: businessInfo.licenseNumber,
+      logoUrl,
+      headshotUrl: selectedHeaderPhoto || headshotUrl,
+    });
+    const url = URL.createObjectURL(blob);
+    setGraphicPreviews((prev) => {
+      if (prev.youtube) URL.revokeObjectURL(prev.youtube);
+      return { ...prev, youtube: url };
+    });
+    setYtBackgroundUrl(backgroundUrl);
+  }
+
+  async function handleGenerateGraphics(overrideBackground?: string | null) {
+    if (!headshotUrl) {
+      setGraphicError("Upload a headshot above first — these are built from it.");
+      return;
+    }
+    setGraphicGenerating(true);
+    setGraphicError(null);
+    try {
+      const tagline = (graphicTagline ?? "Real Estate Agent").trim() || "Real Estate Agent";
+      const backgroundImageUrl = overrideBackground !== undefined ? overrideBackground : selectedBackgroundImage;
+      // Facebook and YouTube are two independent generation calls as of
+      // 2026-12-11 — see the comment above generateYouTubeBannerBackground
+      // in voice-dna.ts for why they no longer share one master image.
+      // allSettled, not all: a failure on one platform shouldn't throw away
+      // a real, paid-for success on the other.
+      const [fbResult, ytResult] = await Promise.allSettled([
+        generateBrandGraphicAI({
+          data: {
+            agentId,
+            template: graphicTemplate,
+            tagline,
+            backgroundImageUrl,
+            headshotOverrideUrl: selectedHeaderPhoto,
+          },
+        }),
+        generateYouTubeBannerBackground({
+          data: { agentId, template: graphicTemplate, backgroundImageUrl, headshotOverrideUrl: selectedHeaderPhoto },
+        }),
+      ]);
+      const errors: string[] = [];
+      if (fbResult.status === "fulfilled") {
+        await applyFacebookMaster(fbResult.value.imageUrl);
+      } else {
+        errors.push(
+          `Facebook cover: ${fbResult.reason instanceof Error ? fbResult.reason.message : "something went wrong."}`,
+        );
+      }
+      if (ytResult.status === "fulfilled") {
+        await applyYoutubeBanner(ytResult.value.imageUrl);
+      } else {
+        errors.push(
+          `YouTube banner: ${ytResult.reason instanceof Error ? ytResult.reason.message : "something went wrong."}`,
+        );
+      }
+      setGraphicMasterBackground(backgroundImageUrl);
+      setGraphicMasterHeaderPhoto(selectedHeaderPhoto);
+      setGraphicError(errors.length ? errors.join(" ") : null);
+      // A fresh from-scratch generation starts a new editing lineage — any
+      // refine note typed against the PREVIOUS master(s) no longer applies.
+      setGraphicRefineNote("");
+    } catch (e) {
+      setGraphicError(e instanceof Error ? e.message : "Something went wrong generating these graphics.");
+    } finally {
+      setGraphicGenerating(false);
+    }
+  }
+
+  // Refine/re-prompt (2026-11-16) — per Mike: "the ability to reprompt it
+  // and also add files for the user... I might want to switch out the
+  // photo or something in the background... It's not giving me any
+  // options." Edits the EXISTING master image(s) instead of generating a
+  // brand new design from scratch. As of 2026-12-11 this refines Facebook's
+  // full design (unchanged — see buildBrandGraphicRefinementPrompt) and
+  // YouTube's background (see buildYouTubeBannerBackgroundRefinementPrompt)
+  // independently, same allSettled pattern as handleGenerateGraphics above —
+  // the note mainly affects mood/color/background for YouTube now, since
+  // its text/photo/logo/Subscribe placement no longer comes from a prompt
+  // at all.
+  async function handleRefineGraphics() {
+    if (!graphicMasterUrl && !ytBackgroundUrl) return;
+    const note = graphicRefineNote.trim();
+    // Picking a different background thumbnail (or switching back to
+    // "None") is itself a real, intentional change even with no note
+    // typed — don't make the agent also describe it in words, and don't
+    // silently do nothing when they just click the photo and hit Apply.
+    const backgroundChanged = selectedBackgroundImage !== graphicMasterBackground;
+    // Same idea as backgroundChanged above, but for the header/subject photo
+    // (2026-12-04) — picking a different header photo thumbnail is itself a
+    // real, intentional change even with no note typed.
+    const headerPhotoChanged = selectedHeaderPhoto !== graphicMasterHeaderPhoto;
+    if (!note && !backgroundChanged && !headerPhotoChanged) {
+      setGraphicError("Describe what you'd like to change first.");
+      return;
+    }
+    const noteParts: string[] = [];
+    if (note) noteParts.push(note);
+    if (backgroundChanged) {
+      noteParts.push(
+        `Use the newly provided background reference photo as the new background${selectedBackgroundImage ? "" : " — actually, go back to the plain gradient background (no photo)"}.`,
+      );
+    }
+    if (headerPhotoChanged) {
+      noteParts.push(
+        selectedHeaderPhoto
+          ? "Use the newly provided header photo reference image for the agent's likeness instead of the previous one."
+          : "Go back to using the agent's main headshot for their likeness instead of the previously chosen header photo.",
+      );
+    }
+    const effectiveNote = noteParts.join(" ");
+    setGraphicRefining(true);
+    setGraphicError(null);
+    try {
+      const tagline = (graphicTagline ?? "Real Estate Agent").trim() || "Real Estate Agent";
+      const tasks: Promise<void>[] = [];
+      const errors: string[] = [];
+      if (graphicMasterUrl) {
+        tasks.push(
+          generateBrandGraphicAI({
+            data: {
+              agentId,
+              template: graphicTemplate,
+              tagline,
+              backgroundImageUrl: selectedBackgroundImage,
+              headshotOverrideUrl: selectedHeaderPhoto,
+              refinementNote: effectiveNote,
+              baseImageUrl: graphicMasterUrl,
+            },
+          })
+            .then((r) => applyFacebookMaster(r.imageUrl))
+            .catch((e) => {
+              errors.push(`Facebook cover: ${e instanceof Error ? e.message : "something went wrong."}`);
+            }),
+        );
+      }
+      if (ytBackgroundUrl) {
+        tasks.push(
+          generateYouTubeBannerBackground({
+            data: {
+              agentId,
+              template: graphicTemplate,
+              backgroundImageUrl: selectedBackgroundImage,
+              headshotOverrideUrl: selectedHeaderPhoto,
+              refinementNote: effectiveNote,
+              baseImageUrl: ytBackgroundUrl,
+            },
+          })
+            .then((r) => applyYoutubeBanner(r.imageUrl))
+            .catch((e) => {
+              errors.push(`YouTube banner: ${e instanceof Error ? e.message : "something went wrong."}`);
+            }),
+        );
+      }
+      await Promise.all(tasks);
+      setGraphicMasterBackground(selectedBackgroundImage);
+      setGraphicMasterHeaderPhoto(selectedHeaderPhoto);
+      setGraphicError(errors.length ? errors.join(" ") : null);
+      if (!errors.length) setGraphicRefineNote("");
+    } catch (e) {
+      setGraphicError(e instanceof Error ? e.message : "Something went wrong applying that change.");
+    } finally {
+      setGraphicRefining(false);
+    }
+  }
+
+  // Generate My Branding Kit (2026-11-13) — per Mike: "we want to turn this
+  // app into here's who I am and what I look like, now give me a whole
+  // branding kit with the click of a button." One button that chains the 3
+  // pieces already built above: scan the website (only if one's on file —
+  // this step is skipped, not failed, when there isn't one), write the 5
+  // bios, then build both graphics — using the freshly scanned background
+  // photo right away rather than waiting on a second click, since relying
+  // on React state here would mean using last session's scan (or none)
+  // instead of the one this same click just produced.
+  async function handleGenerateBrandKit() {
+    if (!headshotUrl) {
+      setKitStatus(null);
+      setGraphicError("Upload a headshot above first — your whole kit is built from it.");
+      return;
+    }
+    setKitGenerating(true);
+    try {
+      let freshScan: WebsiteScan | null = null;
+      if (businessInfo.website.trim()) {
+        setKitStatus("Scanning your website…");
+        freshScan = await handleScanWebsite();
+      }
+      setKitStatus("Writing your bios…");
+      await handleGenerateBios();
+      setKitStatus("Building your graphics — this can take up to a minute…");
+      await handleGenerateGraphics(freshScan ? (freshScan.images[0] ?? null) : undefined);
+    } finally {
+      setKitGenerating(false);
+      setKitStatus(null);
+    }
+  }
+
+  function downloadGraphic(format: BrandGraphicFormat) {
+    const url = graphicPreviews[format];
+    if (!url) return;
+    const name = (basics.fullName.trim() || "Agent").replace(/\s+/g, "-");
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${name}-${BRAND_GRAPHIC_SIZES[format].fileSuffix}.png`;
+    a.style.display = "none";
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+  }
+
+  // Reads a plain-text file straight into the textarea, client side —
+  // covers .txt/.md with zero dependencies.
+  function readPlainTextFile(file: File): Promise<string> {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result ?? ""));
+      reader.onerror = () => reject(new Error("Couldn't read that file."));
+      reader.readAsText(file);
+    });
+  }
+
+  // Extracts the plain text out of a .docx file, entirely client side, via
+  // mammoth (only loaded when a .docx is actually picked — see the comment
+  // on the pdfWorkerUrl import above for why these stay out of the main
+  // bundle). mammoth's own "browser" field swaps in its browser-safe
+  // internals automatically when bundled by Vite, same as heic2any — no
+  // server round trip needed.
+  async function extractDocxText(file: File): Promise<string> {
+    const mammoth = await import("mammoth");
+    const arrayBuffer = await file.arrayBuffer();
+    const { value } = await mammoth.extractRawText({ arrayBuffer });
+    return value;
+  }
+
+  // Extracts the plain text out of a .pdf file, entirely client side, via
+  // pdf.js (Mozilla's own PDF library) — one page at a time, joining each
+  // page's text items with a blank line between pages so a multi-page brand
+  // doc still reads as distinct sections rather than one unbroken run-on.
+  async function extractPdfText(file: File): Promise<string> {
+    const pdfjsLib = await import("pdfjs-dist");
+    pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
+    const arrayBuffer = await file.arrayBuffer();
+    const pdf = await pdfjsLib.getDocument({ data: arrayBuffer }).promise;
+    const pageTexts: string[] = [];
+    for (let i = 1; i <= pdf.numPages; i++) {
+      const page = await pdf.getPage(i);
+      const content = await page.getTextContent();
+      const pageText = content.items.map((item) => ("str" in item ? item.str : "")).join(" ");
+      pageTexts.push(pageText.trim());
+    }
+    return pageTexts.join("\n\n").trim();
+  }
+
+  // Added 2026-11-05 per Mike: once he's built a brand kit / content
+  // strategy for an agent himself (or an agent brings one they already made
+  // with their own custom GPT or Claude project), it almost always exists
+  // as a real Word doc or PDF, not hand-typed plain text — the old
+  // .txt/.md-only version of this made every one of those a manual
+  // copy-paste job first. Now auto-extracts .docx (via mammoth) and .pdf
+  // (via pdf.js) client side, same as .txt/.md always has, so uploading the
+  // actual file is enough. Legacy binary .doc (pre-2007 Word format, a
+  // completely different file format from .docx under the hood) isn't
+  // supported by either library — told explicitly rather than silently
+  // failing, since "Word document" covers both formats from a user's
+  // perspective but they're nothing alike to a parser.
+  async function handleContentStrategyFile(file: File) {
+    const lowerName = file.name.toLowerCase();
+    setContentStrategyStatus("Reading file…");
+    try {
+      let text: string;
+      if (lowerName.endsWith(".txt") || lowerName.endsWith(".md")) {
+        text = await readPlainTextFile(file);
+      } else if (lowerName.endsWith(".docx")) {
+        text = await extractDocxText(file);
+      } else if (lowerName.endsWith(".pdf")) {
+        text = await extractPdfText(file);
+      } else if (lowerName.endsWith(".doc")) {
+        setContentStrategyStatus(
+          "That's the old .doc Word format — re-save it as .docx (File → Save As in Word) and upload that instead, or paste the text into the box below.",
+        );
+        return;
+      } else {
+        setContentStrategyStatus(
+          "Couldn't read that file type — upload a .txt, .md, .docx, or .pdf file, or paste the text into the box below.",
+        );
+        return;
+      }
+      if (!text.trim()) {
+        setContentStrategyStatus("That file came back empty — try pasting the text into the box below instead.");
+        return;
+      }
+      setContentStrategy(text.trim());
+      setContentStrategyStatus("Loaded from file — click Save to keep it.");
+    } catch (e) {
+      setContentStrategyStatus(
+        e instanceof Error ? `Couldn't read that file: ${e.message}` : "Couldn't read that file.",
+      );
+    }
+  }
+
+  // Rotate the "reading your personality..." messages while generating.
+  useEffect(() => {
+    if (stage !== "generating") return;
+    let i = 0;
+    const iv = setInterval(() => {
+      i = (i + 1) % GENERATING_MESSAGES.length;
+      setGenMessage(GENERATING_MESSAGES[i] ?? GENERATING_MESSAGES[0]);
+    }, 2200);
+    return () => clearInterval(iv);
+  }, [stage]);
+
+  // Tear down the mic whenever we leave the current question.
+  useEffect(() => {
+    return () => {
+      killMic();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentQuestion]);
+
+  function killMic() {
+    if (micStartTimeoutRef.current) {
+      clearTimeout(micStartTimeoutRef.current);
+      micStartTimeoutRef.current = null;
+    }
+    if (micStallIntervalRef.current) {
+      clearInterval(micStallIntervalRef.current);
+      micStallIntervalRef.current = null;
+    }
+    const r = recogRef.current;
+    if (r) {
+      r.onstart = null;
+      r.onresult = null;
+      r.onend = null;
+      r.onerror = null;
+      try {
+        r.abort();
+      } catch {
+        // ignore
+      }
+      recogRef.current = null;
+    }
+    setMicListening(false);
+  }
+
+  function resetMicUI(msg?: string) {
+    setMicListening(false);
+    setMicLabel(msg ?? "Tap mic and speak your answer");
   }
 
   function attemptRestart(baseText: string, attemptNum: number) {
-    if (userStoppedRef.current || deniedRef.current) return;
+    if (userStoppedMicRef.current || micDeniedRef.current) return;
     try {
-      startInstance(baseText);
+      startRecognitionInstance(baseText);
     } catch {
       if (attemptNum < 5) {
         setTimeout(() => attemptRestart(baseText, attemptNum + 1), 150 * (attemptNum + 1));
       } else {
-        resetUI("Mic paused — tap to resume, what you said so far is kept.");
+        resetMicUI("Mic paused — tap to resume, your answer so far is saved.");
       }
     }
   }
 
-  function startInstance(baseTextIn: string) {
+  function startRecognitionInstance(baseTextIn: string) {
     let baseText = baseTextIn;
     const Ctor = getSpeechRecognitionCtor();
     if (!Ctor) return;
@@ -681,64 +1862,78 @@ export function MicButton({ value, onChange }: { value: string; onChange: (v: st
     let started = false;
     let sessionEnded = false;
     let lastActivityAt = Date.now();
+    const qIndex = currentQuestion;
 
     function clearStartWatchdog() {
-      if (startTimeoutRef.current) {
-        clearTimeout(startTimeoutRef.current);
-        startTimeoutRef.current = null;
+      if (micStartTimeoutRef.current) {
+        clearTimeout(micStartTimeoutRef.current);
+        micStartTimeoutRef.current = null;
       }
     }
 
     function clearStallWatchdog() {
-      if (stallIntervalRef.current) {
-        clearInterval(stallIntervalRef.current);
-        stallIntervalRef.current = null;
+      if (micStallIntervalRef.current) {
+        clearInterval(micStallIntervalRef.current);
+        micStallIntervalRef.current = null;
       }
     }
 
-    // Same fix as voice.tsx's startRecognitionInstance (2026-11-16): a
-    // watchdog for a `.start()` that returns without ever actually
-    // engaging (no events at all, mic stuck showing "Listening…" forever
-    // with nothing captured), and a single finishSession() so `onend` and
-    // the `no-speech`/`aborted` error cases can't both try to restart.
-    startTimeoutRef.current = setTimeout(() => {
+    // FIXED (2026-11-16) — per Mike, the mic sometimes wasn't catching
+    // anything at all. `.start()` can return without throwing on some
+    // mobile browsers while the recognition engine never actually engages
+    // — no onstart, no onresult, no onerror, nothing — which used to leave
+    // the UI stuck showing "Listening... tap to stop" forever with nothing
+    // ever recorded and no visible sign anything was wrong. If `onstart`
+    // hasn't fired within 4s of calling start(), treat it as a failed
+    // start instead of hanging silently.
+    micStartTimeoutRef.current = setTimeout(() => {
       if (started) return;
       sessionEnded = true;
       clearStallWatchdog();
-      startTimeoutRef.current = null;
+      micStartTimeoutRef.current = null;
       try {
         recog.abort();
       } catch {
         // ignore
       }
       if (recogRef.current === recog) recogRef.current = null;
-      if (!userStoppedRef.current && !deniedRef.current) {
-        resetUI("Mic didn't start — tap to try again, or just type.");
+      if (!userStoppedMicRef.current && !micDeniedRef.current) {
+        resetMicUI("Mic didn't start — tap to try again, or just type your answer.");
       }
     }, 4000);
 
+    // Centralizes the "this recognition session is over" decision so
+    // `onend` and the `no-speech`/`aborted` error cases below — which don't
+    // reliably both fire together across every mobile browser — can't both
+    // try to restart (or stop) at once. Whichever gets there first wins;
+    // `sessionEnded` makes the other a no-op.
     function finishSession(shouldRestart: boolean) {
       if (sessionEnded) return;
       sessionEnded = true;
       clearStartWatchdog();
       clearStallWatchdog();
-      setListening(false);
+      setMicListening(false);
       baseText = baseText + finalTranscript;
       finalTranscript = "";
-      if (shouldRestart && !userStoppedRef.current && !deniedRef.current) {
+      if (shouldRestart && !userStoppedMicRef.current && !micDeniedRef.current) {
         attemptRestart(baseText, 0);
-      } else if (!userStoppedRef.current && !deniedRef.current) {
-        resetUI();
+      } else if (!userStoppedMicRef.current && !micDeniedRef.current) {
+        resetMicUI();
       }
     }
 
-    // Same fix as voice.tsx's identical stall watchdog (2026-11-16, second
-    // pass), per Mike: "It says it was recording but nothing was
-    // transcribing." If 7s pass with no new result while supposedly
-    // listening, don't wait on an event that may never come — tear this
-    // instance down and start a fresh one, keeping whatever was captured.
+    // FIXED (2026-11-16, second pass) — per Mike: "It says it was recording
+    // but nothing was transcribing." This is the real, deeper bug behind
+    // that: a session can go fully silent mid-answer — the engine just
+    // stops processing audio, with no error and no end, so the mic
+    // honestly reports "still listening" forever while zero further text
+    // ever arrives. Nothing in the Web Speech API tells us this happened,
+    // so this checks for it directly: if 7 full seconds pass with no new
+    // interim or final result while a session is supposedly live, don't
+    // keep waiting on an event that may never come — tear this instance
+    // down and start a fresh one, keeping whatever was already captured.
     const STALL_MS = 7000;
-    stallIntervalRef.current = setInterval(() => {
+    micStallIntervalRef.current = setInterval(() => {
       if (sessionEnded || !started) return;
       if (Date.now() - lastActivityAt > STALL_MS) {
         finishSession(true);
@@ -754,10989 +1949,1738 @@ export function MicButton({ value, onChange }: { value: string; onChange: (v: st
       started = true;
       lastActivityAt = Date.now();
       clearStartWatchdog();
-      setListening(true);
-      deniedRef.current = false;
+      setMicListening(true);
+      micDeniedRef.current = false;
       finalTranscript = "";
-      setLabel("Listening… tap to stop");
+      setMicLabel("Listening... tap to stop");
     };
+
     recog.onresult = (e: any) => {
       lastActivityAt = Date.now();
       let interim = "";
       for (let i = e.resultIndex; i < e.results.length; i++) {
-        if (e.results[i].isFinal) finalTranscript += e.results[i][0].transcript + " ";
-        else interim += e.results[i][0].transcript;
+        if (e.results[i].isFinal) {
+          finalTranscript += e.results[i][0].transcript + " ";
+        } else {
+          interim += e.results[i][0].transcript;
+        }
       }
-      onChange(baseText + finalTranscript + interim);
+      const combined = baseText + finalTranscript + interim;
+      setAnswers((prev) => {
+        const next = [...prev];
+        next[qIndex] = combined;
+        return next;
+      });
     };
+
     recog.onend = () => {
       finishSession(true);
     };
+
     recog.onerror = (e: any) => {
       if (e.error === "not-allowed" || e.error === "service-not-allowed") {
-        deniedRef.current = true;
-        userStoppedRef.current = true;
+        micDeniedRef.current = true;
+        userStoppedMicRef.current = true;
         sessionEnded = true;
         clearStartWatchdog();
         clearStallWatchdog();
-        setListening(false);
-        resetUI("Mic access blocked — allow microphone access, or just type.");
+        setMicListening(false);
+        resetMicUI(
+          "Mic access blocked — check your browser/site settings and allow microphone access, or just type below.",
+        );
         return;
       }
-      // FIXED (2026-11-16) — see voice.tsx's identical fix: don't rely on
-      // `onend` also firing after a "no-speech"/"aborted" error on every
-      // mobile browser. Restart (or stop) explicitly right here instead.
+      // FIXED (2026-11-16) — these two used to just `return`, relying on
+      // `onend` to also fire right after and handle the restart. Not every
+      // mobile browser's Web Speech implementation is that consistent
+      // about always firing `end` after an error, so a mid-answer pause (a
+      // completely normal "no-speech" moment while someone's thinking)
+      // could silently kill the session with the UI never changing — the
+      // user keeps talking into what looks like a live mic that's actually
+      // already dead. Now explicitly restarts (or stops) right here
+      // instead of hoping `onend` follows.
       if (e.error === "no-speech" || e.error === "aborted") {
         finishSession(true);
         return;
       }
       if (e.error === "network") {
-        userStoppedRef.current = true;
+        userStoppedMicRef.current = true;
         sessionEnded = true;
         clearStartWatchdog();
         clearStallWatchdog();
-        setListening(false);
-        resetUI("Network hiccup — tap to try again.");
+        setMicListening(false);
+        resetMicUI("Network hiccup — tap the mic to try again, or type below.");
         return;
       }
-      userStoppedRef.current = true;
+      userStoppedMicRef.current = true;
       sessionEnded = true;
       clearStartWatchdog();
       clearStallWatchdog();
-      setListening(false);
-      resetUI("Error — please type instead.");
+      setMicListening(false);
+      resetMicUI("Error — please type your answer below.");
     };
 
     recogRef.current = recog;
     recog.start();
   }
 
-  async function toggle() {
-    if (!supported) return;
-    if (listening) {
-      userStoppedRef.current = true;
-      if (startTimeoutRef.current) {
-        clearTimeout(startTimeoutRef.current);
-        startTimeoutRef.current = null;
-      }
-      if (stallIntervalRef.current) {
-        clearInterval(stallIntervalRef.current);
-        stallIntervalRef.current = null;
-      }
-      const r = recogRef.current;
-      if (r) {
-        try {
-          r.abort();
-        } catch {
-          // ignore
-        }
-      }
-      resetUI();
+  async function toggleMic() {
+    if (!micSupported) return;
+    if (micListening) {
+      userStoppedMicRef.current = true;
+      killMic();
+      resetMicUI();
       return;
     }
-    userStoppedRef.current = false;
-    deniedRef.current = false;
+    userStoppedMicRef.current = false;
+    micDeniedRef.current = false;
+    killMic();
 
-    // Same fix as voice.tsx's Voice DNA interview mic (2026-11-16): ask for
-    // the real OS mic permission directly before ever touching
-    // SpeechRecognition, since its own permission prompt is unreliable on
-    // several mobile browsers and can silently do nothing instead.
+    // FIXED (2026-11-16) — per Mike, mic wasn't catching anything at all on
+    // mobile. Going straight to SpeechRecognition's own permission prompt
+    // is unreliable on several mobile browsers (notably iOS Safari) — it
+    // can silently do nothing instead of prompting or erroring, which
+    // looks exactly like "the mic isn't catching anything" from the
+    // outside. Asking for the real OS mic permission via getUserMedia
+    // first forces an actual prompt (or an actual, catchable denial)
+    // before SpeechRecognition is ever touched.
     if (navigator.mediaDevices?.getUserMedia) {
       try {
         const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
         stream.getTracks().forEach((t) => t.stop());
       } catch {
-        deniedRef.current = true;
-        userStoppedRef.current = true;
-        resetUI("Mic access blocked — allow microphone access, or just type.");
+        micDeniedRef.current = true;
+        userStoppedMicRef.current = true;
+        resetMicUI(
+          "Mic access blocked — check your browser/site settings and allow microphone access, or just type below.",
+        );
         return;
       }
     }
 
-    startInstance(valueRef.current);
+    let base = answers[currentQuestion] ?? "";
+    if (base && !base.endsWith(" ")) base += " ";
+    attemptRestart(base, 0);
   }
 
-  if (!supported) return null;
-
-  // Made deliberately loud (2026-11-14), per Mike: "need to make the mic
-  // icon much more obvious it's hard to see... Talking into it should be
-  // our preferred method so we get the users voice and personality dialed
-  // in." A quiet 28px outline icon undersold the one input this whole app
-  // is built around, so this is now a full labeled pill with a filled
-  // primary background and a glow while listening, not a bare icon.
-  return (
-    <span className="inline-flex items-center gap-2">
-      <button
-        type="button"
-        onClick={toggle}
-        title={
-          listening ? "Tap to stop dictating" : "Tap to talk — this is the fastest way to feed your Marketing Dude"
-        }
-        className={`inline-flex h-11 items-center gap-2 rounded-full border-2 px-4 text-sm font-bold shadow-sm transition-all ${
-          listening
-            ? "scale-105 animate-pulse border-primary bg-primary text-primary-foreground shadow-lg shadow-primary/40"
-            : "border-primary bg-primary text-primary-foreground hover:scale-105 hover:shadow-md hover:shadow-primary/30"
-        }`}
-      >
-        <span className="text-lg leading-none">🎤</span>
-        <span>{listening ? "Listening…" : "Tap to talk"}</span>
-      </button>
-      {label && <span className="text-[11px] text-muted-foreground">{label}</span>}
-    </span>
-  );
-}
-
-function MarketingPage() {
-  const [access, setAccess] = useState<MarketingAccess | null>(null);
-  const [accessError, setAccessError] = useState<string | null>(null);
-  const [agents, setAgents] = useState<AgentOption[]>([]);
-  // Initialized from sessionStorage (2026-11-26, per Mike: "you should
-  // remain in that profile until you click change agent") so this page
-  // opens straight into whichever agent was last picked on ANY of these
-  // admin picker screens, instead of always starting back at "Choose an
-  // agent" — see admin-agent-selection.ts.
-  const [selected, setSelected] = useState<AgentOption | null>(() => getStoredAdminAgent());
-  const [approvalDots, setApprovalDots] = useState<Record<string, "red" | "green">>({});
-  const [showCalendarAdmin, setShowCalendarAdmin] = useState(false);
-  // Delete-agent state (2026-09-30, per Mike's "duplicate accounts"
-  // investigation) — confirmDeleteId gates a real click behind an inline
-  // "are you sure" step rather than a native confirm() dialog (this app
-  // avoids those elsewhere), deletingId disables the button mid-request,
-  // deleteError surfaces a failed delete right on the card grid.
-  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
-  const [deletingId, setDeletingId] = useState<string | null>(null);
-  const [deleteError, setDeleteError] = useState<string | null>(null);
-
-  // Wraps setSelected so every pick/clear on this picker also updates the
-  // shared sessionStorage slot every other admin picker in the app reads —
-  // see admin-agent-selection.ts.
-  function selectAgent(agent: AgentOption | null) {
-    setSelected(agent);
-    setStoredAdminAgent(agent ? { id: agent.id, name: agent.name, email: agent.email } : null);
+  function grabCurrentAnswer(): string {
+    userStoppedMicRef.current = true;
+    killMic();
+    resetMicUI();
+    return (answers[currentQuestion] ?? "").trim();
   }
 
-  useEffect(() => {
-    getMarketingAccess()
-      .then(async (a) => {
-        setAccess(a);
-        if (a.role === "admin") {
-          const [list, dots] = await Promise.all([listMarketingAgents(), getAgentApprovalDots()]);
-          const mapped = sortAgentsByLastName(
-            list.map((ag) => ({
-              id: ag.id,
-              name: ag.full_name ?? ag.email ?? "Unnamed agent",
-              email: ag.email ?? null,
-              hasVoiceDna: !!ag.voice_summary,
-            })),
-          );
-          setAgents(mapped);
-          setApprovalDots(dots);
-          // Reconcile a stored selection (from sessionStorage) against this
-          // fresh list — picks up the real hasVoiceDna flag, and clears the
-          // stored pick if that agent no longer exists (e.g. deleted since)
-          // so the picker shows instead of silently failing downstream.
-          setSelected((prev) => {
-            if (!prev) return prev;
-            const fresh = mapped.find((ag) => ag.id === prev.id);
-            if (!fresh) {
-              setStoredAdminAgent(null);
-              return null;
-            }
-            return fresh;
-          });
-        } else if (a.role === "agent") {
-          setSelected({ id: a.agentId, name: a.agentName, email: null });
-        }
-      })
-      .catch((e) => setAccessError(e instanceof Error ? e.message : String(e)));
-  }, []);
-
-  // 2026-09-30, per Mike's "duplicate accounts" investigation — hard,
-  // permanent delete (his explicit choice) of an agent and everything
-  // scoped to them. See deleteAgent in marketing.ts for exactly what this
-  // removes.
-  async function handleDeleteAgent(id: string) {
-    setDeletingId(id);
-    setDeleteError(null);
-    try {
-      await deleteAgent({ data: { agentId: id } });
-      setAgents((prev) => prev.filter((a) => a.id !== id));
-      setConfirmDeleteId(null);
-    } catch (e) {
-      setDeleteError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setDeletingId(null);
-    }
+  function goToQuestion(index: number) {
+    setCurrentQuestion(index);
+    setRequireAnswer(false);
   }
 
-  if (accessError) {
-    return (
-      <AppShell>
-        <PageHeader />
-        <Card className="mt-5">
-          <p className="text-sm rounded bg-destructive px-1.5 py-0.5 text-white">{accessError}</p>
-        </Card>
-      </AppShell>
-    );
-  }
-
-  if (!access) {
-    return (
-      <AppShell>
-        <PageHeader />
-        <Card className="mt-5">
-          <p className="text-sm text-muted-foreground">Loading…</p>
-        </Card>
-      </AppShell>
-    );
-  }
-
-  if (access.role === "none") {
-    return (
-      <AppShell>
-        <PageHeader />
-        <Card className="mt-5">
-          <p className="text-sm text-muted-foreground">
-            Your account isn't set up yet. Ask your team to add you as an agent.
-          </p>
-        </Card>
-      </AppShell>
-    );
-  }
-
-  if (access.role === "admin" && showCalendarAdmin) {
-    return (
-      <AppShell>
-        <PageHeader />
-        <ManageCalendarScreen onBack={() => setShowCalendarAdmin(false)} />
-      </AppShell>
-    );
-  }
-
-  if (access.role === "admin" && !selected) {
-    return (
-      <AppShell>
-        <PageHeader />
-        <Card className="mt-5">
-          <div className="flex flex-wrap items-start justify-between gap-3">
-            <div>
-              <h2 className="font-display text-lg font-semibold">Content Calendar</h2>
-              <p className="mt-1 text-sm text-muted-foreground">
-                One calendar, shared by every agent — build out each month's posts, emails, and video briefs once here,
-                and every agent generates their own personalized version of it from their own login.
-              </p>
-            </div>
-            <Button onClick={() => setShowCalendarAdmin(true)}>Manage Content Calendar</Button>
-          </div>
-        </Card>
-        <Card className="mt-5">
-          <h2 className="font-display text-lg font-semibold">Choose an agent</h2>
-          <p className="mt-1 text-sm text-muted-foreground">
-            Pick who you're working on behalf of. Every action you take here is logged against their account, not yours.
-          </p>
-          {deleteError && <p className="mt-2 text-xs rounded bg-destructive px-1.5 py-0.5 text-white">{deleteError}</p>}
-          <div className="mt-4 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
-            {agents.map((a) => {
-              // Flags a duplicate display name — added 2026-09-18 while
-              // investigating Mike's report that Meghan Simons' Drive folder
-              // "still" doesn't appear client-side even after being set here.
-              // The code path that reads/writes drive_folder_id is confirmed
-              // correct (see DriveTab) — every save/read targets the exact
-              // agentId this button carries, so the leading theory left is
-              // that two separate agent rows share the same display name and
-              // admin is unknowingly saving the folder onto the wrong one.
-              // Two identical-looking buttons here would make that mistake
-              // invisible, so each one now also shows its email — and any
-              // name shared by more than one row gets a visible flag.
-              const isDuplicateName = agents.filter((o) => o.name === a.name).length > 1;
-              const isDeleting = deletingId === a.id;
-              return (
-                <div
-                  key={a.id}
-                  className="relative rounded-2xl border border-border bg-glass px-4 py-3 text-sm font-medium transition-colors hover:bg-secondary"
-                >
-                  <button type="button" onClick={() => selectAgent(a)} className="block w-full pr-14 text-left">
-                    <span className="flex items-center gap-1.5">
-                      <ApprovalDot status={approvalDots[a.id]} />
-                      {a.name}
-                      {isDuplicateName && (
-                        <span
-                          title="Another agent also has this exact name — double check the email below before connecting anything to this one."
-                          className="rounded-full bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-amber-600 dark:text-amber-400"
-                        >
-                          ⚠ duplicate name
-                        </span>
-                      )}
-                    </span>
-                    {a.email && (
-                      <span className="mt-0.5 block text-xs font-normal text-muted-foreground">{a.email}</span>
-                    )}
-                    {/* Voice DNA completion signal — added 2026-09-30 so Mike
-                        can tell which of a pair of duplicate-looking rows is
-                        the one actually in use (has taken the interview)
-                        versus an empty leftover, before deleting either. */}
-                    <span className="mt-1 block text-[10px] font-normal text-muted-foreground">
-                      {a.hasVoiceDna ? "✓ Voice DNA complete" : "— Voice DNA not started"}
-                    </span>
-                  </button>
-                  <button
-                    type="button"
-                    title="Delete this agent"
-                    onClick={() => setConfirmDeleteId(a.id)}
-                    className="absolute right-2 top-2 rounded-full px-2 py-1 text-xs text-muted-foreground hover:text-destructive"
-                  >
-                    Delete
-                  </button>
-                </div>
-              );
-            })}
-            {agents.length === 0 && <p className="text-sm text-muted-foreground">No agents yet.</p>}
-          </div>
-        </Card>
-        {/* Delete confirmation — added 2026-11-26 per Mike: "the delete button is
-            broken. It took me to Chuck Weibergs media libraby when I tried to
-            delete." This used to render as a small box anchored to that one
-            card's own top-right corner (position: absolute, right-2/top-2).
-            Once expanded with the confirm text + 2 buttons, that box is taller
-            than the small corner slot it's squeezed into, so for any agent NOT
-            in the last row it visually overflowed DOWN into the card directly
-            below it — a real misclick risk, not just a visual glitch, since
-            Mike was aiming for "Yes, delete"/"Cancel" and landed on that other
-            agent's own full-card button underneath instead, which is exactly
-            what happened. A single shared Dialog (this app's existing modal
-            component, already imported above) renders centered on screen with
-            its own backdrop instead, so there is nothing for it to ever overlap
-            no matter which agent or which grid position is being deleted. */}
-        <Dialog open={!!confirmDeleteId} onOpenChange={(open) => !open && setConfirmDeleteId(null)}>
-          <DialogContent>
-            <DialogHeader>
-              <DialogTitle>Permanently delete this agent?</DialogTitle>
-            </DialogHeader>
-            <p className="text-sm text-muted-foreground">
-              Permanently delete {agents.find((ag) => ag.id === confirmDeleteId)?.name ?? "this agent"}? Their posts,
-              photos, and Voice DNA go too — this can't be undone.
-            </p>
-            {deleteError && <p className="text-xs rounded bg-destructive px-1.5 py-0.5 text-white">{deleteError}</p>}
-            <div className="flex justify-end gap-2">
-              <button
-                type="button"
-                disabled={!!deletingId}
-                onClick={() => setConfirmDeleteId(null)}
-                className="rounded-full border border-border px-4 py-2 text-sm disabled:opacity-50"
-              >
-                Cancel
-              </button>
-              <Button
-                variant="danger"
-                disabled={!!deletingId}
-                onClick={() => confirmDeleteId && handleDeleteAgent(confirmDeleteId)}
-              >
-                {deletingId ? "Deleting…" : "Yes, delete"}
-              </Button>
-            </div>
-          </DialogContent>
-        </Dialog>
-      </AppShell>
-    );
-  }
-
-  if (!selected) return null;
-
-  return (
-    <AppShell>
-      <PageHeader
-        agentName={selected.name}
-        onChangeAgent={access.role === "admin" ? () => selectAgent(null) : undefined}
-      />
-      <OnboardingGate agentId={selected.id} isAdmin={access.role === "admin"}>
-        <Workspace agentId={selected.id} agentEmail={selected.email} isAdmin={access.role === "admin"} />
-      </OnboardingGate>
-    </AppShell>
-  );
-}
-
-// Added 2026-11-13 per Mike: "Create Individual Posts" and "Media" needed
-// to be their own top-level sections (their own tile on both desktop and
-// mobile), not buried one tab deep inside Monthly Marketing's "What Do You
-// Want To Do?" row — see the new /posts and /media routes, which render
-// this with PostsTab/MediaTab as their content. This deliberately does NOT
-// reuse MarketingPage above directly: MarketingPage also carries the
-// "Manage Content Calendar" admin screen (ManageCalendarScreen), which is
-// specific to the content-calendar feature and has no business showing up
-// on the agent-picker step for the Posts or Media pages. Rather than thread
-// a bunch of calendar-specific conditionals through one shared component,
-// this is its own copy of just the access-check + "choose an agent" flow
-// (identical logic to MarketingPage's own, minus the calendar-admin
-// branch) — a little duplication, but it keeps each page's access flow
-// simple and means nothing about how Monthly Marketing's admin tools work
-// had to be touched to add these two new pages.
-// Onboarding gate — added 2026-11-15 per Mike: "The DNA Questionnaire should
-// be the first thing they see on this page and step 1 for the entire app.
-// Everything else in the app should be locked out until the DNA
-// Questionnaire is answered and headshot and logo are uploaded." Wraps
-// every agent-scoped page's actual content (Create My Monthly Content,
-// Individual Content, Upload Photos/Videos — anywhere AgentScopedPage or
-// MarketingPage's own Workspace render is the entry point) so none of them
-// are usable until that agent's Voice DNA interview is done AND a headshot
-// AND a logo are on file — the same 3-field check voice.tsx itself now
-// gates its own page below Headshot & Logo with, kept in sync here rather
-// than guessed independently.
-//
-// Admin bypass, same reasoning as voice.tsx's own gate: an admin acting on
-// an agent's behalf is how onboarding usually gets finished in the first
-// place (uploading a headshot, running the interview with them on a call),
-// so locking admin out here would make it impossible to ever do that setup.
-// UPGRADED 2026-11-25 per Mike's challenge-onboarding walkthrough — this
-// used to only check "brand done" (voice DNA + headshot + logo). Create My
-// Monthly Content now reflects the real Step 4 unlock: it only opens once
-// Step 3 (Build Your Database) is done, which itself requires Step 2
-// (photos) and Step 1 (brand) first. Reads the same getOnboardingProgress
-// this page's nav (AppShell) and Start Here already use, so the three
-// never disagree about whether someone's unlocked. Exported so Individual
-// Content (posts.tsx) — which unlocks on the exact same Step 3 signal — can
-// reuse this instead of growing its own separate copy.
-export function OnboardingGate({
-  agentId,
-  isAdmin,
-  children,
-}: {
-  agentId: string;
-  isAdmin: boolean;
-  children: React.ReactNode;
-}) {
-  // Added 2026-11-25 (same-day hotfix) — reuse AppShell's own fetch of this
-  // agent's progress instead of firing a second, identical round trip
-  // (including a second hit on the separate SOI Builder project) whenever
-  // the agentId being viewed is the same one AppShell already fetched, which
-  // is always true for a non-admin agent viewing their own pages. See
-  // useOnboardingProgressContext in AppShell.tsx for why this is safe for
-  // admins too (it just won't match, so they fall through to the direct
-  // fetch below — moot anyway since admins bypass this gate entirely).
-  const shared = useOnboardingProgressContext();
-  const [progress, setProgress] = useState<OnboardingProgress | null>(
-    shared.agentId === agentId ? shared.progress : null,
-  );
-  const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (isAdmin) return;
-    if (shared.agentId === agentId) {
-      setProgress(shared.progress);
-      setError(null);
+  function handleNext() {
+    const val = grabCurrentAnswer();
+    if (!val) {
+      setRequireAnswer(true);
       return;
     }
-    setProgress(null);
-    setError(null);
-    getOnboardingProgress({ data: { agentId } })
-      .then((p) => setProgress(p))
-      .catch((e) => setError(e instanceof Error ? e.message : String(e)));
-  }, [agentId, isAdmin, shared.agentId, shared.progress]);
-
-  if (isAdmin) return <>{children}</>;
-
-  if (error)
-    return (
-      <Card className="mt-5">
-        <p className="text-sm rounded bg-destructive px-1.5 py-0.5 text-white">{error}</p>
-      </Card>
-    );
-  if (!progress)
-    return (
-      <Card className="mt-5">
-        <p className="text-sm text-muted-foreground">Loading…</p>
-      </Card>
-    );
-
-  {
-    /* Re-gated 2026-12-10 per Mike: Create My Monthly Content + Individual
-  Content now unlock once photos are done, not once the database is built
-  -- Build Your Database moved to Step 4, unlocking only AFTER this section
-  (see database.tsx's own new gate, and getOnboardingProgress's
-  contentCreated signal). */
-  }
-  if (!progress.step2Photos) {
-    const missing = [
-      !progress.step1Brand && "My Brand",
-      !progress.step2Photos && `uploading at least ${MIN_ONBOARDING_PHOTOS} photos`,
-    ].filter((x): x is string => Boolean(x));
-    return (
-      <Card className="mt-5">
-        <h2 className="font-display text-lg font-semibold">Finish onboarding first</h2>
-        <p className="mt-2 text-sm text-muted-foreground">
-          This section unlocks once you've completed {missing.join(", ")} — see Start Here for exactly where you stand.
-        </p>
-        <Link
-          to="/start-here"
-          className="mt-4 inline-block rounded-2xl bg-primary px-5 py-2.5 text-sm font-semibold text-primary-foreground shadow-lg shadow-primary/30 transition-transform hover:-translate-y-0.5"
-        >
-          Go to Start Here
-        </Link>
-      </Card>
-    );
-  }
-
-  return <>{children}</>;
-}
-
-export function AgentScopedPage({
-  title,
-  tagline,
-  skipOnboardingGate = false,
-  children,
-}: {
-  title: string;
-  tagline: string;
-  // Added 2026-11-25 — Start Here is the one AgentScopedPage caller whose
-  // entire job is showing onboarding progress, so it can never correctly sit
-  // behind OnboardingGate itself: that gate requires step2Photos now (was
-  // step3Database before 2026-12-10's real-order fix), which still means a
-  // brand-new agent opening Start Here saw it lock its OWN content
-  // behind a "Go to Start Here" link back to the page they were already on
-  // (caught live on Pamala Spivey's account — Mike's "it's not going to the
-  // next page, it's stuck" report). Every other caller (media.tsx, posts.tsx,
-  // the exported AgentScopedPage usage generally) leaves this unset and keeps
-  // the real gate.
-  skipOnboardingGate?: boolean;
-  children: (ctx: {
-    agentId: string;
-    agentEmail: string | null;
-    isAdmin: boolean;
-    agentName: string;
-  }) => React.ReactNode;
-}) {
-  const [access, setAccess] = useState<MarketingAccess | null>(null);
-  const [accessError, setAccessError] = useState<string | null>(null);
-  const [agents, setAgents] = useState<AgentOption[]>([]);
-  // Initialized from sessionStorage (2026-11-26, per Mike: "you should
-  // remain in that profile until you click change agent") — see
-  // admin-agent-selection.ts and the matching MarketingPage copy of this
-  // same pattern above.
-  const [selected, setSelected] = useState<AgentOption | null>(() => getStoredAdminAgent());
-  const [approvalDots, setApprovalDots] = useState<Record<string, "red" | "green">>({});
-  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
-  const [deletingId, setDeletingId] = useState<string | null>(null);
-  const [deleteError, setDeleteError] = useState<string | null>(null);
-
-  function selectAgent(agent: AgentOption | null) {
-    setSelected(agent);
-    setStoredAdminAgent(agent ? { id: agent.id, name: agent.name, email: agent.email } : null);
-  }
-
-  useEffect(() => {
-    getMarketingAccess()
-      .then(async (a) => {
-        setAccess(a);
-        if (a.role === "admin") {
-          const [list, dots] = await Promise.all([listMarketingAgents(), getAgentApprovalDots()]);
-          const mapped = sortAgentsByLastName(
-            list.map((ag) => ({
-              id: ag.id,
-              name: ag.full_name ?? ag.email ?? "Unnamed agent",
-              email: ag.email ?? null,
-              hasVoiceDna: !!ag.voice_summary,
-            })),
-          );
-          setAgents(mapped);
-          setApprovalDots(dots);
-          setSelected((prev) => {
-            if (!prev) return prev;
-            const fresh = mapped.find((ag) => ag.id === prev.id);
-            if (!fresh) {
-              setStoredAdminAgent(null);
-              return null;
-            }
-            return fresh;
-          });
-        } else if (a.role === "agent") {
-          setSelected({ id: a.agentId, name: a.agentName, email: null });
-        }
-      })
-      .catch((e) => setAccessError(e instanceof Error ? e.message : String(e)));
-  }, []);
-
-  async function handleDeleteAgent(id: string) {
-    setDeletingId(id);
-    setDeleteError(null);
-    try {
-      await deleteAgent({ data: { agentId: id } });
-      setAgents((prev) => prev.filter((a) => a.id !== id));
-      setConfirmDeleteId(null);
-    } catch (e) {
-      setDeleteError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setDeletingId(null);
-    }
-  }
-
-  if (accessError) {
-    return (
-      <AppShell>
-        <PageHeader title={title} tagline={tagline} />
-        <Card className="mt-5">
-          <p className="text-sm rounded bg-destructive px-1.5 py-0.5 text-white">{accessError}</p>
-        </Card>
-      </AppShell>
-    );
-  }
-
-  if (!access) {
-    return (
-      <AppShell>
-        <PageHeader title={title} tagline={tagline} />
-        <Card className="mt-5">
-          <p className="text-sm text-muted-foreground">Loading…</p>
-        </Card>
-      </AppShell>
-    );
-  }
-
-  if (access.role === "none") {
-    return (
-      <AppShell>
-        <PageHeader title={title} tagline={tagline} />
-        <Card className="mt-5">
-          <p className="text-sm text-muted-foreground">
-            Your account isn't set up yet. Ask your team to add you as an agent.
-          </p>
-        </Card>
-      </AppShell>
-    );
-  }
-
-  if (access.role === "admin" && !selected) {
-    return (
-      <AppShell>
-        <PageHeader title={title} tagline={tagline} />
-        <Card className="mt-5">
-          <h2 className="font-display text-lg font-semibold">Choose an agent</h2>
-          <p className="mt-1 text-sm text-muted-foreground">
-            Pick who you're working on behalf of. Every action you take here is logged against their account, not yours.
-          </p>
-          {deleteError && <p className="mt-2 text-xs rounded bg-destructive px-1.5 py-0.5 text-white">{deleteError}</p>}
-          <div className="mt-4 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
-            {agents.map((a) => {
-              const isDuplicateName = agents.filter((o) => o.name === a.name).length > 1;
-              const isDeleting = deletingId === a.id;
-              return (
-                <div
-                  key={a.id}
-                  className="relative rounded-2xl border border-border bg-glass px-4 py-3 text-sm font-medium transition-colors hover:bg-secondary"
-                >
-                  <button type="button" onClick={() => selectAgent(a)} className="block w-full pr-14 text-left">
-                    <span className="flex items-center gap-1.5">
-                      <ApprovalDot status={approvalDots[a.id]} />
-                      {a.name}
-                      {isDuplicateName && (
-                        <span
-                          title="Another agent also has this exact name — double check the email below before connecting anything to this one."
-                          className="rounded-full bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-amber-600 dark:text-amber-400"
-                        >
-                          ⚠ duplicate name
-                        </span>
-                      )}
-                    </span>
-                    {a.email && (
-                      <span className="mt-0.5 block text-xs font-normal text-muted-foreground">{a.email}</span>
-                    )}
-                    <span className="mt-1 block text-[10px] font-normal text-muted-foreground">
-                      {a.hasVoiceDna ? "✓ Voice DNA complete" : "— Voice DNA not started"}
-                    </span>
-                  </button>
-                  <button
-                    type="button"
-                    title="Delete this agent"
-                    onClick={() => setConfirmDeleteId(a.id)}
-                    className="absolute right-2 top-2 rounded-full px-2 py-1 text-xs text-muted-foreground hover:text-destructive"
-                  >
-                    Delete
-                  </button>
-                </div>
-              );
-            })}
-            {agents.length === 0 && <p className="text-sm text-muted-foreground">No agents yet.</p>}
-          </div>
-        </Card>
-        {/* Delete confirmation — added 2026-11-26 per Mike: "the delete button is
-            broken. It took me to Chuck Weibergs media libraby when I tried to
-            delete." This used to render as a small box anchored to that one
-            card's own top-right corner (position: absolute, right-2/top-2).
-            Once expanded with the confirm text + 2 buttons, that box is taller
-            than the small corner slot it's squeezed into, so for any agent NOT
-            in the last row it visually overflowed DOWN into the card directly
-            below it — a real misclick risk, not just a visual glitch, since
-            Mike was aiming for "Yes, delete"/"Cancel" and landed on that other
-            agent's own full-card button underneath instead, which is exactly
-            what happened. A single shared Dialog (this app's existing modal
-            component, already imported above) renders centered on screen with
-            its own backdrop instead, so there is nothing for it to ever overlap
-            no matter which agent or which grid position is being deleted. */}
-        <Dialog open={!!confirmDeleteId} onOpenChange={(open) => !open && setConfirmDeleteId(null)}>
-          <DialogContent>
-            <DialogHeader>
-              <DialogTitle>Permanently delete this agent?</DialogTitle>
-            </DialogHeader>
-            <p className="text-sm text-muted-foreground">
-              Permanently delete {agents.find((ag) => ag.id === confirmDeleteId)?.name ?? "this agent"}? Their posts,
-              photos, and Voice DNA go too — this can't be undone.
-            </p>
-            {deleteError && <p className="text-xs rounded bg-destructive px-1.5 py-0.5 text-white">{deleteError}</p>}
-            <div className="flex justify-end gap-2">
-              <button
-                type="button"
-                disabled={!!deletingId}
-                onClick={() => setConfirmDeleteId(null)}
-                className="rounded-full border border-border px-4 py-2 text-sm disabled:opacity-50"
-              >
-                Cancel
-              </button>
-              <Button
-                variant="danger"
-                disabled={!!deletingId}
-                onClick={() => confirmDeleteId && handleDeleteAgent(confirmDeleteId)}
-              >
-                {deletingId ? "Deleting…" : "Yes, delete"}
-              </Button>
-            </div>
-          </DialogContent>
-        </Dialog>
-      </AppShell>
-    );
-  }
-
-  if (!selected) return null;
-
-  return (
-    <AppShell>
-      <PageHeader
-        title={title}
-        tagline={tagline}
-        agentName={selected.name}
-        onChangeAgent={access.role === "admin" ? () => selectAgent(null) : undefined}
-      />
-      {skipOnboardingGate ? (
-        children({
-          agentId: selected.id,
-          agentEmail: selected.email,
-          isAdmin: access.role === "admin",
-          agentName: selected.name,
-        })
-      ) : (
-        <OnboardingGate agentId={selected.id} isAdmin={access.role === "admin"}>
-          {children({
-            agentId: selected.id,
-            agentEmail: selected.email,
-            isAdmin: access.role === "admin",
-            agentName: selected.name,
-          })}
-        </OnboardingGate>
-      )}
-    </AppShell>
-  );
-}
-
-// title/tagline added 2026-11-13 so this same header works for the new
-// standalone "My Marketing Dude" and "Media" pages too (see
-// AgentScopedPage below) — each page passes its own, this route's own
-// calls below just rely on the defaults so nothing here had to change at
-// each call site.
-function PageHeader({
-  title = "Create My Monthly Content",
-  tagline = "Posts, emails, and video scripts in your voice — every month.",
-  agentName,
-  onChangeAgent,
-}: {
-  title?: string;
-  tagline?: string;
-  agentName?: string | undefined;
-  onChangeAgent?: (() => void) | undefined;
-}) {
-  return (
-    <div className="flex flex-wrap items-end justify-between gap-3 pt-2">
-      <div>
-        <h1 className="font-display text-2xl font-bold tracking-tight">{title}</h1>
-        <p className="mt-1 text-sm text-muted-foreground">{agentName ? `Viewing as: ${agentName}` : tagline}</p>
-      </div>
-      {onChangeAgent && (
-        <Button variant="secondary" onClick={onChangeAgent}>
-          Change agent
-        </Button>
-      )}
-    </div>
-  );
-}
-
-function Workspace({ agentId, agentEmail, isAdmin }: { agentId: string; agentEmail: string | null; isAdmin: boolean }) {
-  // "posts" and "media" dropped from this tab set 2026-11-13 — per Mike,
-  // Create Individual Posts and Media each needed their own top-level
-  // section/tile (see the new /posts and /media routes, both built on
-  // PostsTab/MediaTab exported from this same file) rather than living one
-  // tab deep in here. Google Drive stays here, by Mike's own choice, since
-  // it's used alongside the content calendar generator (pulling Drive
-  // photos into posts) rather than as its own standalone destination.
-  const [tab, setTab] = useState<"calendar" | "drive">("calendar");
-  // Which month's workspace is open on the calendar tab — LIFTED UP here
-  // from ContentCalendarTab (2026-09-29) per Mike: "anytime you click off or
-  // you move to another screen and you come back to the generate my monthly
-  // content calendar screen, you have to click on the month... it should
-  // stay open to what was generated on that one screen and not reset ever."
-  // Root cause: this whole tab body was only rendered while `tab ===
-  // "calendar"` below, so switching to Media/Drive/Posts and back fully
-  // UNMOUNTED ContentCalendarTab, wiping its local `activeMonth` state along
-  // with it — that's the "have to click the month again" bug. Living here
-  // instead, in the parent that never unmounts on a tab switch, means the
-  // open month survives switching tabs and back. Reset to null (back to the
-  // month picker) only happens on an actual agent change (see the key on
-  // Workspace's caller) or when ContentCalendarTab itself calls onBack.
-  const [activeMonth, setActiveMonth] = useState<CalendarMonth | null>(null);
-  // Reset which month is open when the agent actually changes (admin
-  // switching "Change agent") — Workspace itself is never unmounted by a
-  // tab switch, only re-rendered, so this only fires on a genuine agentId
-  // change, not on every tab click. ContentCalendarTab's own effect no
-  // longer resets activeMonth itself (that's what re-broke this every time
-  // it remounted on a tab switch) — this is the one place that does now.
-  useEffect(() => {
-    setActiveMonth(null);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [agentId]);
-  return (
-    <div className="mt-5">
-      {/* The old "What Do You Want To Do?" heading + 4-way pill row is gone
-          (2026-11-13, per Mike — Create Individual Posts and Media are now
-          their own top-level sections, not tabs in here). Just Content
-          Calendar and Google Drive are left, so this is a small, unlabeled
-          toggle rather than the bigger "pick one of four things" selector
-          it used to be. */}
-      <div className="flex justify-center sm:justify-start">
-        <div className="flex flex-wrap justify-center gap-1 rounded-full border border-border bg-glass p-1 backdrop-blur-xl w-fit">
-          {(["calendar", "drive"] as const).map((t) => (
-            <button
-              key={t}
-              onClick={() => setTab(t)}
-              className={`rounded-full px-4 py-1.5 text-sm font-medium transition-colors ${
-                tab === t ? "bg-secondary text-foreground" : "text-muted-foreground hover:text-foreground"
-              }`}
-            >
-              {t === "calendar" ? "Content Calendar" : "Google Drive"}
-            </button>
-          ))}
-        </div>
-      </div>
-      <div className="mt-5">
-        {tab === "calendar" && (
-          <ContentCalendarTab
-            agentId={agentId}
-            isAdmin={isAdmin}
-            activeMonth={activeMonth}
-            setActiveMonth={setActiveMonth}
-          />
-        )}
-        {tab === "drive" && <DriveTab agentId={agentId} agentEmail={agentEmail} isAdmin={isAdmin} />}
-      </div>
-    </div>
-  );
-}
-
-// Renamed "Posts" → "Create Individual Posts" and cut down substantially
-// (2026-09-18) per Mike: "this post section is repetitive to the generate
-// my monthly content... we do need to remove everything that displays in it
-// because that already displays in create my monthly content... there's
-// nothing for you to even look at in there." He's right that it was mixed:
-// this tab's grid showed EVERY post for the agent regardless of source, so
-// a month's calendar-generated batch (already fully reviewable, with its
-// own Approve/Send/Download, on the "Generate My Monthly Content Calendar"
-// tab) was also showing up here a second time.
-//
-// Fix: this tab's grid is now filtered to exclude the three sources that
-// already have a home on the calendar tab (content_calendar,
-// drive_photo_scan, library_photo_scan — see BATCH_SOURCES below, shared
-// with MonthWorkspace's own filter so the two stay exact opposites of each
-// other) — what's left here is only content this tab itself creates
-// one-off, via "+ New content" (metadata.source "native_generate"). The
-// Drive/Media-Library photo-scan panel was removed from this tab entirely
-// for the same reason: MonthWorkspace already has its own copy, and a
-// suggestion added from either one is a content_calendar-adjacent source
-// that would only ever show on the calendar tab anyway — having two
-// separate scan buttons that both feed the same one destination was exactly
-// the kind of duplication Mike flagged, just one level deeper.
-// isAdmin kept in the prop type below (so callers are unaffected) even
-// though this component no longer reads it — it used to gate the public
-// review link card, removed 2026-11-13 per Mike: "the public review link
-// for the My Marketing Dude section for the individualized post, that can
-// be removed. That's only necessarily for the monthly content calendar
-// section that we use as the admin." MonthWorkspace's own
-// PublicReviewLinkCard (further down, gated the same way) is untouched —
-// this only removes the one that was duplicated here.
-export function PostsTab({ agentId }: { agentId: string; isAdmin: boolean }) {
-  const [months, setMonths] = useState<string[]>([]);
-  const [month, setMonth] = useState<string>("");
-  const [posts, setPosts] = useState<Post[] | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [approvingAll, setApprovingAll] = useState(false);
-  const [approveNote, setApproveNote] = useState<string | null>(null);
-  const [sending, setSending] = useState(false);
-  const [sendNote, setSendNote] = useState<string | null>(null);
-  const [actionError, setActionError] = useState<string | null>(null);
-  // Still needed here even without the photo-scan panel — PostCard's own
-  // "Change photo" picker has a Google Drive tab gated on this being set.
-  const [driveFolderId, setDriveFolderId] = useState<string | null>(null);
-
-  // `clear` only true for a genuine month/agent switch — an action-triggered
-  // reload (after Approve, Save, a photo change, etc.) keeps the current
-  // posts on screen while the fresh list loads in the background instead of
-  // wiping the whole grid to nothing first. Fixes Mike's report (2026-09-18)
-  // that editing and saving a post "does a weird timeout and then comes back
-  // like a reset" — that was this screen briefly unmounting every card
-  // (including whichever ones had feedback/photo panels open) every single
-  // time anything changed, not an actual save failure.
-  function reload(opts?: { clear?: boolean }) {
-    if (opts?.clear) setPosts(null);
-    const payload = month ? { agentId, month } : { agentId };
-    listMarketingPosts({ data: payload })
-      .then((p) => setPosts(p as Post[]))
-      .catch((e) => setError(e instanceof Error ? e.message : String(e)));
-  }
-
-  useEffect(() => {
-    setMonths([]);
-    setMonth("");
-    listMarketingMonths({ data: { agentId } })
-      .then((m) => setMonths(m))
-      .catch(() => {});
-    listAgentDriveMedia({ data: { agentId } })
-      .then((d) => setDriveFolderId(d.folderId))
-      .catch(() => setDriveFolderId(null));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [agentId]);
-
-  useEffect(() => {
-    reload({ clear: true });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [agentId, month]);
-
-  // Explicit confirmation text after this finishes — added per Mike's
-  // report (2026-09-18) that clicking Approve all didn't seem to do
-  // anything until he navigated away and back. The status badges on each
-  // card do update immediately once reload() resolves, but there was no
-  // unmistakable, un-missable confirmation that the click itself worked, so
-  // this adds one plainly on the screen without needing to go find it.
-  //
-  // Also downloads the txt+docx export now (2026-09-18, second pass), via
-  // the same downloadContentExport() the calendar tab's "Approve All &
-  // Download" already used — this tab's "Approve all" previously only
-  // flipped statuses with no download at all, which is exactly what Mike
-  // meant by "no download comes up when the client or user approves on
-  // their end": the client mostly lives on this tab (it's the default one),
-  // not the calendar tab, so it's the one that actually needed this. Only
-  // downloads when a specific month is picked — "All months" mixes batches
-  // together in a way that doesn't make sense as one publishing doc.
-  async function approveAll() {
-    setApprovingAll(true);
-    setActionError(null);
-    setApproveNote(null);
-    try {
-      const res = await approveAllPending({ data: month ? { agentId, month } : { agentId } });
-      let noteTail = "";
-      if (month) {
-        const files = await downloadContentExport(posts ?? [], month);
-        if (files) noteTail = ` Downloaded ${files.textFileName} and ${files.docxFileName}.`;
-      }
-      setApproveNote(
-        (res.updated > 0
-          ? `Approved ${res.updated} post${res.updated === 1 ? "" : "s"}.`
-          : "Nothing left to approve — everything here is already approved.") + noteTail,
-      );
-      reload();
-    } catch (e) {
-      setActionError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setApprovingAll(false);
-    }
-  }
-
-  async function sendToAgent() {
-    if (!month) return;
-    setSending(true);
-    setActionError(null);
-    setSendNote(null);
-    try {
-      const res = await sendContentToAgent({ data: { agentId, month } });
-      // Surfaced 2026-09-28 per Mike: "agents not being sent the email" —
-      // GoHighLevel accepting this call (no error) only means it logged the
-      // message, not that it actually delivered — this id is what to look up
-      // directly inside GoHighLevel (Contacts → this agent → Conversations)
-      // for the real, authoritative delivery status if it doesn't arrive.
-      setSendNote(
-        "Sent — they'll get an email with a link to review and approve." +
-          ((res as { ghlMessageId?: string }).ghlMessageId
-            ? ` (GoHighLevel message ID: ${(res as { ghlMessageId?: string }).ghlMessageId} — if it doesn't arrive, look this up in GHL's Conversations tab for this agent to see its real delivery status.)`
-            : ""),
-      );
-    } catch (e) {
-      setActionError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setSending(false);
-    }
-  }
-
-  if (error) {
-    return (
-      <Card>
-        <p className="text-sm rounded bg-destructive px-1.5 py-0.5 text-white">{error}</p>
-      </Card>
-    );
-  }
-
-  // Only this tab's own one-off content (see BATCH_SOURCES/comment above) —
-  // a calendar batch's posts, or ones added via the other tab's photo scan,
-  // never show here now, only on "Generate My Monthly Content Calendar".
-  const ownPosts = (posts ?? []).filter((p) => !BATCH_SOURCES.has(p.metadata?.source ?? ""));
-  const pendingCount = ownPosts.filter((p) => p.status !== "approved").length;
-
-  return (
-    <div className="space-y-4">
-      <ChatHub agentId={agentId} driveFolderId={driveFolderId} onSavedPost={reload} />
-
-      <div className="flex flex-wrap items-center gap-2">
-        {months.length > 0 && (
-          <>
-            <span className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Month</span>
-            <select
-              value={month}
-              onChange={(e) => setMonth(e.target.value)}
-              className="rounded-xl border border-border bg-glass px-3 py-1.5 text-sm outline-none"
-            >
-              <option value="">All months</option>
-              {months.map((m) => (
-                <option key={m} value={m}>
-                  {m}
-                </option>
-              ))}
-            </select>
-          </>
-        )}
-        {ownPosts.length > 0 && (
-          <Button onClick={approveAll} disabled={approvingAll || pendingCount === 0}>
-            {approvingAll ? "Approving…" : `Approve all${pendingCount ? ` (${pendingCount})` : ""}`}
-          </Button>
-        )}
-        {/* "Send to Agent" (GoHighLevel email) hidden 2026-09-29 per Mike:
-            "For the time being lets hide the send to agent button as we
-            will just use the share link and email it directly to them.
-            This way we avoid API errors etc for time being." sendToAgent()
-            itself is untouched below so this is a one-line flip back on,
-            not a rebuild, whenever GHL is trusted again. */}
-      </div>
-
-      {approveNote && <p className="text-xs text-muted-foreground">{approveNote}</p>}
-      {sendNote && <p className="text-xs text-muted-foreground">{sendNote}</p>}
-      {actionError && <p className="text-xs rounded bg-destructive px-1.5 py-0.5 text-white">{actionError}</p>}
-
-      {posts === null && (
-        <Card>
-          <p className="text-sm text-muted-foreground">Loading…</p>
-        </Card>
-      )}
-
-      {posts !== null && ownPosts.length === 0 && (
-        <Card>
-          <p className="text-sm text-muted-foreground">
-            Nothing created one-off yet — use "+ New content" above. Content from a month's calendar (or its photo scan)
-            lives on the "Generate My Monthly Content Calendar" tab instead, not here.
-          </p>
-        </Card>
-      )}
-
-      {ownPosts.length > 0 && (
-        <div className="space-y-6">
-          {CATEGORY_ORDER.map((cat) => {
-            const group = ownPosts.filter((p) => categorizePost(p) === cat);
-            if (!group.length) return null;
-            return (
-              <BatchSection
-                key={cat}
-                category={cat}
-                posts={group}
-                agentId={agentId}
-                driveFolderId={driveFolderId}
-                onChanged={reload}
-              />
-            );
-          })}
-        </div>
-      )}
-    </div>
-  );
-}
-
-// ============================================================================
-// Individual Posts — "personal marketing dude" chat hub (2026-09-21).
-//
-// Replaces the old CreateContentForm (a form that submitted into the list
-// below) with a real persistent thread per agent, per Mike's voice note:
-// "this should basically be their individualized chat, personalized chat
-// GPT... every post has to go through their voice DNA, the data needs to be
-// saved, it needs to get smarter as they post." Backed by
-// agent_chat_messages (see listAgentChatMessages/sendAgentChatMessage in
-// marketing.ts) — as of 2026-11-13, each mode tab is its OWN separate
-// thread (both what's shown and what Claude sees as context), not one
-// mixed conversation across every content type — see the big comment block
-// above ChatMode in marketing.ts for the full reasoning and for how "Clear
-// thread" works without ever deleting anything. Scan My Photos reuses the exact
-// same scanAgentDrivePhotos/scanAgentLibraryPhotos/addPhotoPostsToBatch this
-// app's calendar-tab PhotoScanPanel already uses, just logged into the
-// thread via logPhotoScanToChat instead of a separate panel. Carousel mode
-// is shown but disabled — blocked on Mike sending a brand/template
-// direction, see individual-posts-hub-scoping.md.
-// ============================================================================
-
-// "post" relabeled "Idea Factory" 2026-11-14 per Mike: "this section should
-// be to get marketing ideas... a think tank of ideas where they can tap
-// into our brains and get something to create... rename this section not
-// social posts, but Idea Factory." "reels" added the same day as a brand
-// new tab — see buildChatSystemPrompt in marketing.ts for what each mode
-// actually does.
-const CHAT_MODE_LABELS: Record<ChatMode, string> = {
-  post: "Idea Factory",
-  email: "Email",
-  video_script: "Video script",
-  reels: "Reels",
-  photo_scan: "Scan my photos",
-};
-
-function ChatMessageBubble({ msg, agentId, onSaved }: { msg: ChatMessageRow; agentId: string; onSaved: () => void }) {
-  const [saving, setSaving] = useState(false);
-  const [saved, setSaved] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  // Copy (2026-11-17) — see FormattedContent/copyFormattedContent above for
-  // the real fix (real bold/dividers instead of literal "**"/"---"); this
-  // is just the button + its own transient "Copied!" feedback, same pattern
-  // as the bio writer's Copy button in voice.tsx.
-  const [copied, setCopied] = useState(false);
-  async function handleCopy() {
-    try {
-      await copyFormattedContent(msg.content);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2500);
-    } catch {
-      // Clipboard access can be denied/unavailable in some embedded
-      // contexts — silently do nothing rather than throw a scary error for
-      // what's just a convenience button.
-    }
-  }
-  const isAssistant = msg.role === "assistant";
-  const meta = (msg.metadata ?? {}) as {
-    thumbnailUrl?: string;
-    source?: "drive" | "library";
-    sourceId?: string;
-    textOverlaySuggestions?: string;
-    // Added 2026-11-14 for "Scan my videos" (Reels tab) — see
-    // logPhotoScanToChat in marketing.ts.
-    mediaType?: "photo" | "video";
-    mediaUrl?: string;
-  };
-  // Was `msg.mode === "photo_scan"` — widened 2026-11-14 so a video scanned
-  // from the REELS tab (mode "reels", so it logs into that tab's own
-  // thread, not photo_scan's) still takes this same "attach the real
-  // scanned media" save path instead of falling into the plain
-  // saveChatMessageAsPost branch below, which has no idea this message
-  // came with a photo/video attached and would save a bare, medialess
-  // post. Detecting by metadata instead of mode covers both cases.
-  const isMediaScan = !!(meta.source && meta.sourceId);
-  // Parsed back out here only to hand to addPhotoPostsToBatch below so the
-  // suggestions survive onto the post itself (PostMetadata.text_overlay_
-  // suggestions) — the actual "Add text" tool no longer lives on this bubble
-  // (2026-11-06, see TextOverlayEditor): it's reachable from the Content
-  // Calendar once this is saved as a post, per Mike: "take it out of the
-  // media library... it should be done right inside the content calendar."
-  let overlaySuggestions: string[] = [];
-  try {
-    const parsed = meta.textOverlaySuggestions ? JSON.parse(meta.textOverlaySuggestions) : [];
-    if (Array.isArray(parsed)) overlaySuggestions = parsed.filter((s): s is string => typeof s === "string");
-  } catch {
-    // Old messages logged before this field existed, or anything malformed
-    // — just carry over no suggestions rather than breaking the bubble.
-  }
-
-  async function saveAsPost() {
-    setSaving(true);
-    setError(null);
-    try {
-      if (isMediaScan && meta.source && meta.sourceId) {
-        await addPhotoPostsToBatch({
-          data: {
-            agentId,
-            month: new Date().toISOString().slice(0, 7),
-            items: [
-              {
-                title: msg.content.slice(0, 60),
-                content: msg.content,
-                source: meta.source,
-                sourceId: meta.sourceId,
-                thumbnailUrl: meta.thumbnailUrl ?? "",
-                textOverlaySuggestions: overlaySuggestions,
-                mediaType: meta.mediaType,
-                mediaUrl: meta.mediaUrl,
-              },
-            ],
-          },
-        });
-      } else {
-        await saveChatMessageAsPost({
-          data: {
-            agentId,
-            messageId: msg.id,
-            contentType:
-              msg.mode === "email" ? "email" : msg.mode === "video_script" || msg.mode === "reels" ? "video" : "post",
-          },
-        });
-      }
-      setSaved(true);
-      onSaved();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  return (
-    <div className={`flex ${isAssistant ? "justify-start" : "justify-end"}`}>
-      <div
-        className={`max-w-[85%] rounded-2xl px-4 py-3 text-sm ${
-          isAssistant ? "border border-border bg-glass" : "bg-primary text-primary-foreground"
-        }`}
-      >
-        {meta.thumbnailUrl && (
-          <div className="mb-2 overflow-hidden rounded-xl bg-muted">
-            <img src={meta.thumbnailUrl} alt="" className="max-h-64 w-full object-contain" />
-          </div>
-        )}
-        <FormattedContent content={msg.content} className="whitespace-pre-wrap" />
-        {isAssistant && (
-          <div className="mt-2 flex flex-wrap items-center gap-2">
-            {/* Copy (2026-11-17) — per Mike: "we need the scripts to be
-            formatted so we can copy and paste them into a word document."
-            Writes real bold/paragraph formatting to the clipboard (see
-            copyFormattedContent above), not just the raw markdown text a
-            manual selection would otherwise carry into Word. */}
-            <Button variant="secondary" onClick={handleCopy}>
-              {copied ? "Copied!" : "Copy"}
-            </Button>
-            {!saved ? (
-              <Button variant="secondary" onClick={saveAsPost} disabled={saving}>
-                {saving ? "Saving…" : "Save as draft post"}
-              </Button>
-            ) : (
-              <span className="text-xs font-semibold text-primary">
-                {/* Updated 2026-12-01 — the suggested on-screen text now
-                    gets placed on the video/photo automatically (see
-                    TextOverlayEditor's auto-seed effects above), so this no
-                    longer asks the agent to add it themselves — just to go
-                    see/tweak what's already there. */}
-                Saved — open it from the Content Calendar below to see the suggested text already on it
-              </span>
-            )}
-          </div>
-        )}
-        {error && <p className="mt-1 text-xs rounded bg-destructive px-1.5 py-0.5 text-white">{error}</p>}
-      </div>
-    </div>
-  );
-}
-
-// Samples a handful of frames from a video URL entirely client-side — no
-// library, same no-dependency approach as resizeImage/compositeTextOnPhoto
-// above. Added 2026-11-14 for "Scan my videos": Claude's vision API reads
-// images, not video directly (confirmed against Anthropic's own docs —
-// "Claude doesn't natively process video as a single object yet... sample
-// frames yourself and send them as a sequence of static images"), and this
-// Cloudflare-hosted server has no video decoder of its own to do that
-// sampling server-side (same reason Reel renders go through Shotstack
-// instead of being encoded here) — so the browser, which can already decode
-// and seek video for playback, does it instead. Skips the very start/end of
-// the clip (some encoders give a black or not-yet-decoded frame right at
-// 0:00) by sampling evenly between 8% and 92% of the duration. crossOrigin
-// = "anonymous" matches compositeTextOnPhoto's existing pattern for the
-// same Supabase Storage bucket, so canvas doesn't treat this as tainted.
-async function extractVideoFrames(url: string, frameCount = 5): Promise<string[]> {
-  const video = document.createElement("video");
-  video.crossOrigin = "anonymous";
-  video.muted = true;
-  video.preload = "auto";
-  await new Promise<void>((resolve, reject) => {
-    video.onloadedmetadata = () => resolve();
-    video.onerror = () => reject(new Error("Couldn't load this video to look at it — the file may be unreadable."));
-    video.src = url;
-  });
-  const duration = video.duration || 0;
-  if (!duration || !Number.isFinite(duration)) {
-    throw new Error("Couldn't read this video's length — it may still be processing or the file is corrupt.");
-  }
-
-  const maxEdge = 960; // plenty for a vision caption, keeps the payload small across several frames
-  const scale = Math.min(1, maxEdge / Math.max(video.videoWidth || maxEdge, video.videoHeight || maxEdge));
-  const width = Math.max(1, Math.round((video.videoWidth || maxEdge) * scale));
-  const height = Math.max(1, Math.round((video.videoHeight || maxEdge) * scale));
-  const canvas = document.createElement("canvas");
-  canvas.width = width;
-  canvas.height = height;
-  const ctx = canvas.getContext("2d");
-  if (!ctx) throw new Error("Couldn't prepare this video's frames to look at.");
-
-  const frames: string[] = [];
-  for (let i = 0; i < frameCount; i++) {
-    const pct = frameCount === 1 ? 0.5 : 0.08 + (i / (frameCount - 1)) * 0.84;
-    const t = Math.min(duration - 0.05, Math.max(0, duration * pct));
-    await new Promise<void>((resolve) => {
-      const onSeeked = () => {
-        video.removeEventListener("seeked", onSeeked);
-        resolve();
-      };
-      video.addEventListener("seeked", onSeeked);
-      video.currentTime = t;
+    setAnswers((prev) => {
+      const next = [...prev];
+      next[currentQuestion] = val;
+      return next;
     });
-    ctx.drawImage(video, 0, 0, width, height);
-    // toDataURL throws SecurityError on a tainted canvas (crossOrigin
-    // mismatch/missing CORS headers on the source) — surface that plainly
-    // rather than a generic failure, since the fix is on the storage side,
-    // not anything the person scanning can do.
-    let dataUrl: string;
-    try {
-      dataUrl = canvas.toDataURL("image/jpeg", 0.8);
-    } catch {
-      throw new Error("Couldn't read this video's frames (a browser security restriction) — try re-uploading it.");
+    if (currentQuestion < VOICE_DNA_QUESTIONS.length - 1) {
+      goToQuestion(currentQuestion + 1);
+    } else {
+      setStage("areas");
     }
-    frames.push(dataUrl.replace(/^data:image\/jpeg;base64,/, ""));
   }
-  return frames;
-}
 
-// ADDED 2026-12-07 for "Rescan all clips" (see that button in
-// TextOverlayEditor) — a photo clip's single "frame" for the multi-clip
-// sequence vision call. Same scaling/encoding as extractVideoFrames above
-// (960px max edge, JPEG, base64 with no "data:" prefix) so a photo clip and
-// a video clip look the same to the caption call either way.
-async function imageUrlToFrame(url: string): Promise<string> {
-  const img = new Image();
-  img.crossOrigin = "anonymous";
-  await new Promise<void>((resolve, reject) => {
-    img.onload = () => resolve();
-    img.onerror = () => reject(new Error("Couldn't load this photo to look at it."));
-    img.src = url;
-  });
-  const maxEdge = 960;
-  const scale = Math.min(1, maxEdge / Math.max(img.naturalWidth || maxEdge, img.naturalHeight || maxEdge));
-  const width = Math.max(1, Math.round((img.naturalWidth || maxEdge) * scale));
-  const height = Math.max(1, Math.round((img.naturalHeight || maxEdge) * scale));
-  const canvas = document.createElement("canvas");
-  canvas.width = width;
-  canvas.height = height;
-  const ctx = canvas.getContext("2d");
-  if (!ctx) throw new Error("Couldn't prepare this photo to look at.");
-  ctx.drawImage(img, 0, 0, width, height);
-  let dataUrl: string;
-  try {
-    dataUrl = canvas.toDataURL("image/jpeg", 0.8);
-  } catch {
-    throw new Error("Couldn't read this photo (a browser security restriction) — try re-uploading it.");
+  function handleSkip() {
+    grabCurrentAnswer();
+    setAnswers((prev) => {
+      const next = [...prev];
+      next[currentQuestion] = "(skipped)";
+      return next;
+    });
+    if (currentQuestion < VOICE_DNA_QUESTIONS.length - 1) {
+      goToQuestion(currentQuestion + 1);
+    } else {
+      setStage("areas");
+    }
   }
-  return dataUrl.replace(/^data:image\/jpeg;base64,/, "");
-}
 
-// Carousel Creator (2026-12-06) — per individual-posts-hub-scoping.md
-// (prepared 2026-09-21, both formats confirmed 2026-12-01). Deliberately
-// NOT built on gpt-image-1/2 AI-generated backgrounds — both formats use
-// the agent's own REAL photos, so this is just text generation
-// (generateCarouselSlides in marketing.ts) plus the exact same client-side
-// compositeTextOnPhoto engine the Reels text-overlay tool already uses —
-// zero new per-image API cost, and the agent's brand kit (their own real
-// photos) is already "on brand" by definition, no template needed.
-const CAROUSEL_MULTI_MIN = 4;
-const CAROUSEL_MULTI_MAX = 7;
-
-function CarouselCreatorPanel({ agentId, onSaved }: { agentId: string; onSaved: () => void }) {
-  const month = new Date().toISOString().slice(0, 7);
-  const [quota, setQuota] = useState<{ used: number; limit: number; remaining: number } | null>(null);
-  const [photos, setPhotos] = useState<MediaRow[] | null>(null);
-  const [format, setFormat] = useState<"multi-photo" | "repeated-photo">("multi-photo");
-  const [selectedIds, setSelectedIds] = useState<string[]>([]);
-  const [topic, setTopic] = useState("");
-  const [overlayStyle, setOverlayStyle] = useState<TextOverlayStyle>("box");
-  const [generating, setGenerating] = useState(false);
-  const [compositing, setCompositing] = useState(false);
-  const [saving, setSaving] = useState(false);
-  const [saved, setSaved] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [caption, setCaption] = useState("");
-  const [slides, setSlides] = useState<CarouselSlide[] | null>(null);
-
-  useEffect(() => {
-    let cancelled = false;
-    getCarouselQuota({ data: { agentId, month } })
-      .then((q) => {
-        if (!cancelled) setQuota(q);
-      })
-      .catch(() => {
-        /* quota display is a nice-to-have — generate/save still enforce it server-side either way */
+  function handleBack() {
+    const val = grabCurrentAnswer();
+    if (val) {
+      setAnswers((prev) => {
+        const next = [...prev];
+        next[currentQuestion] = val;
+        return next;
       });
-    listMarketingMedia({ data: { agentId, status: "available" } })
-      .then((rows) => {
-        if (!cancelled) setPhotos(rows.filter((r) => r.media_type === "photo" && r.url));
-      })
-      .catch((e) => {
-        if (!cancelled) setError(e instanceof Error ? e.message : String(e));
-      });
-    return () => {
-      cancelled = true;
+    }
+    if (currentQuestion > 0) goToQuestion(currentQuestion - 1);
+  }
+
+  async function saveToSupabase(generatedProfile: string) {
+    const payload: VoiceDnaAnswers = {
+      answers: VOICE_DNA_QUESTIONS.map((q, i) => ({
+        question: q.question,
+        answer: answers[i] ?? "",
+      })),
+      serviceAreas,
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [agentId]);
-
-  function togglePhoto(id: string) {
-    setSelectedIds((prev) => {
-      if (format === "repeated-photo") return prev.includes(id) ? [] : [id];
-      if (prev.includes(id)) return prev.filter((x) => x !== id);
-      if (prev.length >= CAROUSEL_MULTI_MAX) return prev;
-      return [...prev, id];
+    const result = await saveAgentVoiceProfile({
+      data: {
+        agentId,
+        fullName: basics.fullName,
+        marketArea: basics.marketArea,
+        phone: basics.phone,
+        voiceAnswers: payload,
+        voiceSummary: generatedProfile,
+      },
     });
-  }
-
-  function switchFormat(f: "multi-photo" | "repeated-photo") {
-    setFormat(f);
-    setSelectedIds((prev) => (f === "repeated-photo" ? prev.slice(0, 1) : prev));
-    setCaption("");
-    setSlides(null);
-    setSaved(false);
-    setError(null);
+    setSaveStatus(result.ok ? "Saved to your profile." : `Could not save: ${result.error}`);
   }
 
   async function handleGenerate() {
-    if (!photos) return;
-    const chosen = selectedIds
-      .map((id) => photos.find((p) => p.id === id))
-      .filter((p): p is MediaRow => Boolean(p?.url));
-    if (format === "multi-photo" && chosen.length < CAROUSEL_MULTI_MIN) {
-      setError(`Pick at least ${CAROUSEL_MULTI_MIN} photos for this format.`);
-      return;
-    }
-    if (format === "repeated-photo" && chosen.length !== 1) {
-      setError("Pick one photo for this format.");
-      return;
-    }
+    setStage("generating");
+    setGenError(null);
     setGenerating(true);
-    setError(null);
-    setSlides(null);
-    setSaved(false);
     try {
-      const result = await generateCarouselSlides({
+      const qas: VoiceDnaAnswer[] = VOICE_DNA_QUESTIONS.map((q, i) => ({
+        question: q.question,
+        answer: answers[i] === "(skipped)" ? "" : (answers[i] ?? ""),
+      }));
+      const result = await generateVoiceDnaProfile({
         data: {
-          agentId,
-          month,
-          format,
-          topic,
-          photos: chosen.map((p) => ({ url: p.url!, mediaId: p.id })),
-          slideCount: format === "repeated-photo" ? 5 : undefined,
+          name: basics.fullName.trim() || "the agent",
+          city: basics.marketArea.trim() || "their city",
+          answers: qas,
         },
       });
-      setCaption(result.caption);
-      setGenerating(false);
-      setCompositing(true);
-      // Composite each slide onto its real photo right here in the browser
-      // — bottom-center placement, same safe-feeling default the Reels
-      // text-overlay tool uses, then upload the FINISHED image (reusing the
-      // existing signed-upload-URL pattern — no new Storage plumbing).
-      const composed: CarouselSlide[] = [];
-      for (let i = 0; i < result.slides.length; i++) {
-        const photo = format === "multi-photo" ? chosen[i]! : chosen[0]!;
-        const blob = await compositeTextOnPhoto(
-          photo.url!,
-          // widthPct: 92 — carousel captions are usually a short single
-          // caption rather than a user-dragged block, so a wider default
-          // wrap than the Reels-editor default (84) reads better here.
-          [{ text: result.slides[i]!.text, xPct: 50, yPct: 85, fontScale: 1.1, widthPct: 92 }],
-          overlayStyle,
-        );
-        const { path, token } = await createMediaUploadUrl({
-          data: { agentId, fileName: `carousel-slide-${i + 1}.jpg` },
-        });
-        const { error: uploadErr } = await supabase.storage.from("media").uploadToSignedUrl(path, token, blob);
-        if (uploadErr) throw uploadErr;
-        const { data: pub } = supabase.storage.from("media").getPublicUrl(path);
-        composed.push({ text: result.slides[i]!.text, imageUrl: pub.publicUrl, mediaId: photo.id });
-      }
-      setSlides(composed);
+      setProfile(result.profile);
+      await saveToSupabase(result.profile);
+      setStage("done");
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setGenError(e instanceof Error ? e.message : "Something went wrong generating your profile.");
     } finally {
       setGenerating(false);
-      setCompositing(false);
     }
   }
 
-  async function handleSave() {
-    if (!slides || !slides.length) return;
-    setSaving(true);
-    setError(null);
-    try {
-      await saveCarouselPost({ data: { agentId, month, topic, caption, format, slides } });
-      setSaved(true);
-      setSlides(null);
-      setSelectedIds([]);
-      setTopic("");
-      setCaption("");
-      getCarouselQuota({ data: { agentId, month } })
-        .then(setQuota)
-        .catch(() => {});
-      onSaved();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  const atLimit = quota ? quota.remaining <= 0 : false;
-
-  return (
-    <div className="mt-4 space-y-4 rounded-2xl border border-border bg-background/40 p-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <p className="text-xs text-muted-foreground">
-          A multi-slide swipe post built from your own real photos — one photo per slide, or one photo repeated with
-          changing text each slide.
-        </p>
-        {quota && (
-          <p className="shrink-0 text-xs font-semibold text-muted-foreground">
-            {quota.used} of {quota.limit} used this month
-          </p>
-        )}
-      </div>
-
-      {atLimit && !slides && !saved && (
-        <p className="rounded-xl border border-border bg-glass p-3 text-xs text-muted-foreground">
-          You've used this month's {quota!.limit} carousels already — more open up next month.
-        </p>
-      )}
-
-      {saved && (
-        <p className="text-sm font-semibold text-primary">
-          Saved — open it from the Content Calendar below to review, approve, or flag it.
-        </p>
-      )}
-
-      {!atLimit && !saved && (
-        <>
-          <div className="flex gap-1 rounded-full border border-border bg-glass p-1 w-fit">
-            {(["multi-photo", "repeated-photo"] as const).map((f) => (
-              <button
-                key={f}
-                onClick={() => switchFormat(f)}
-                className={`rounded-full px-4 py-1.5 text-sm font-medium transition-colors ${
-                  format === f ? "bg-secondary text-foreground" : "text-muted-foreground hover:text-foreground"
-                }`}
-              >
-                {f === "multi-photo" ? "Multiple photos" : "One photo, repeated"}
-              </button>
-            ))}
-          </div>
-
-          <div>
-            <span className="text-xs font-medium text-muted-foreground">
-              {format === "multi-photo"
-                ? `Pick ${CAROUSEL_MULTI_MIN}-${CAROUSEL_MULTI_MAX} photos, in the order you want them to appear`
-                : "Pick one photo to repeat behind every slide"}
-            </span>
-            {photos === null ? (
-              <p className="mt-2 text-sm text-muted-foreground">Loading your photos…</p>
-            ) : photos.length === 0 ? (
-              <p className="mt-2 text-sm text-muted-foreground">No available photos yet — add some in Media first.</p>
-            ) : (
-              <div className="mt-2 flex flex-wrap gap-2">
-                {photos.map((p) => {
-                  const idx = selectedIds.indexOf(p.id);
-                  const selected = idx !== -1;
-                  return (
-                    <button
-                      key={p.id}
-                      onClick={() => togglePhoto(p.id)}
-                      className={`relative h-16 w-16 shrink-0 overflow-hidden rounded-lg border-2 transition-colors ${
-                        selected ? "border-primary" : "border-transparent hover:border-border"
-                      }`}
-                    >
-                      <img src={p.url ?? ""} alt="" className="size-full object-cover" />
-                      {selected && format === "multi-photo" && (
-                        <span className="absolute right-1 top-1 flex size-5 items-center justify-center rounded-full bg-primary text-[10px] font-bold text-primary-foreground">
-                          {idx + 1}
-                        </span>
-                      )}
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-
-          <label className="block">
-            <span className="text-xs font-medium text-muted-foreground">Topic or angle</span>
-            <input
-              value={topic}
-              onChange={(e) => setTopic(e.target.value)}
-              placeholder={format === "multi-photo" ? "Our top 5 moving tips" : "Why staging matters"}
-              className="mt-1 w-full rounded-xl border border-border bg-background/60 px-3 py-2 text-sm outline-none ring-ring transition focus:ring-2"
-            />
-          </label>
-
-          <div>
-            <span className="text-xs font-medium text-muted-foreground">Text style</span>
-            <div className="mt-1.5 flex flex-wrap gap-1 rounded-full border border-border bg-glass p-1 w-fit">
-              {(["white", "box", "yellow", "outline"] as TextOverlayStyle[]).map((s) => (
-                <button
-                  key={s}
-                  onClick={() => setOverlayStyle(s)}
-                  className={`rounded-full px-3 py-1 text-xs font-medium capitalize transition-colors ${
-                    overlayStyle === s ? "bg-secondary text-foreground" : "text-muted-foreground hover:text-foreground"
-                  }`}
-                >
-                  {s}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <Button onClick={handleGenerate} disabled={generating || compositing}>
-            {generating ? "Writing your slides…" : compositing ? "Building your slides…" : "Generate carousel"}
-          </Button>
-        </>
-      )}
-
-      {error && <p className="text-xs rounded bg-destructive px-1.5 py-0.5 text-white">{error}</p>}
-
-      {slides && slides.length > 0 && (
-        <div className="space-y-3 rounded-2xl border border-border bg-glass p-4">
-          <p className="text-sm font-semibold">Preview</p>
-          <p className="text-sm text-muted-foreground">{caption}</p>
-          <div className="flex gap-3 overflow-x-auto pb-1">
-            {slides.map((s, i) => (
-              <div key={i} className="w-32 shrink-0 overflow-hidden rounded-xl border border-border bg-muted">
-                <img src={s.imageUrl} alt={`Slide ${i + 1}`} className="aspect-[4/5] w-full object-cover" />
-              </div>
-            ))}
-          </div>
-          <div className="flex items-center gap-3">
-            <Button onClick={handleSave} disabled={saving}>
-              {saving ? "Saving…" : "Save as draft post"}
-            </Button>
-            <button
-              onClick={() => {
-                setSlides(null);
-                setCaption("");
-              }}
-              className="text-xs font-medium text-muted-foreground underline hover:text-foreground"
-            >
-              Discard and start over
-            </button>
-          </div>
-        </div>
-      )}
-    </div>
-  );
-}
-
-function ChatHub({
-  agentId,
-  driveFolderId,
-  onSavedPost,
-}: {
-  agentId: string;
-  driveFolderId: string | null;
-  onSavedPost: () => void;
-}) {
-  const [mode, setMode] = useState<ChatMode>("post");
-  const [messages, setMessages] = useState<ChatMessageRow[] | null>(null);
-  const [draft, setDraft] = useState("");
-  const [sending, setSending] = useState(false);
-  const [scanning, setScanning] = useState(false);
-  // "Scan my videos" on the Reels tab (2026-11-14) — separate from
-  // `scanning` above since the two buttons can't both be visible at once
-  // today, but keeping them distinct avoids one spinner label lying about
-  // which thing is actually running if that ever changes.
-  const [scanningVideos, setScanningVideos] = useState(false);
-  // Quick-pick template emails (2026-12-10), Email tab only — see
-  // generateTemplateEmail in marketing.ts. `generatingTemplate` tracks which
-  // of the three one-click templates is in flight (so only that one button
-  // shows a spinner label); News Reaction needs an actual topic from the
-  // person first, so clicking it just "arms" the normal chat input instead
-  // of firing immediately — the next Send routes through
-  // generateTemplateEmail with that typed topic rather than the free-form
-  // sendAgentChatMessage path, then disarms itself.
-  const [generatingTemplate, setGeneratingTemplate] = useState<
-    "local_letter" | "holiday_greeting" | "market_update" | null
-  >(null);
-  const [newsReactionArmed, setNewsReactionArmed] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  // Two-step inline confirm for "Clear thread" rather than a browser
-  // confirm() popup, matching this app's own style elsewhere — not gated
-  // behind typing a name the way Reset Database is, since nothing here is
-  // actually destructive (see clearAgentChatThread in marketing.ts).
-  const [confirmingClear, setConfirmingClear] = useState(false);
-  const [clearing, setClearing] = useState(false);
-  const bottomRef = useRef<HTMLDivElement>(null);
-  // Carousel Creator (2026-12-06) — unlike every other tab here, Carousel
-  // isn't a chat thread at all (no topic fits a back-and-forth conversation
-  // the way "write me a post" does — it's pick photos, pick a topic,
-  // generate, save), so it gets its own panel instead of plugging into the
-  // agent_chat_messages thread machinery above. Kept as a separate boolean
-  // rather than adding "carousel" to ChatMode so none of that machinery
-  // (loadMessages, send, clearThread) needs to know this tab exists.
-  const [showCarousel, setShowCarousel] = useState(false);
-
-  // Scoped to the active mode (2026-11-13) — switching tabs now loads THAT
-  // tab's own thread, not a shared one across every mode.
-  function loadMessages() {
-    listAgentChatMessages({ data: { agentId, mode } })
-      .then((m) => setMessages(m))
-      .catch((e) => setError(e instanceof Error ? e.message : String(e)));
-  }
-
-  useEffect(() => {
-    setMessages(null);
-    setConfirmingClear(false);
-    // Whatever was half-typed for the old tab shouldn't bleed into the new
-    // one (2026-11-14) — each mode is its own thread, so its draft box
-    // starts blank too.
-    setDraft("");
-    setError(null);
-    setNewsReactionArmed(false);
-    loadMessages();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [agentId, mode]);
-
-  async function clearThread() {
-    setClearing(true);
-    setError(null);
-    try {
-      await clearAgentChatThread({ data: { agentId, mode } });
-      setConfirmingClear(false);
-      loadMessages();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setClearing(false);
-    }
-  }
-
-  useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages]);
-
-  async function send() {
-    const text = draft.trim();
-    if (!text) return;
-    setSending(true);
-    setError(null);
-    setDraft("");
-    try {
-      if (newsReactionArmed) {
-        // Armed by the "News Reaction" quick-pick button below — this Send
-        // carries the typed headline/topic into the structured master
-        // prompt instead of the generic free-form email chat.
-        await generateTemplateEmail({ data: { agentId, template: "news_reaction", topic: text } });
-        setNewsReactionArmed(false);
-      } else {
-        await sendAgentChatMessage({ data: { agentId, mode, message: text } });
-      }
-      loadMessages();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setSending(false);
-    }
-  }
-
-  // The three quick-pick templates that need nothing beyond a click — no
-  // extra input to collect first, unlike News Reaction above.
-  async function runTemplate(template: "local_letter" | "holiday_greeting" | "market_update") {
-    setGeneratingTemplate(template);
-    setError(null);
-    try {
-      await generateTemplateEmail({ data: { agentId, template } });
-      loadMessages();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setGeneratingTemplate(null);
-    }
-  }
-
-  // Scans a few unused photos (Drive if this agent has a folder connected,
-  // their native Media Library otherwise — same source choice the old
-  // PhotoScanPanel offered) and drops each caption straight into the thread.
-  async function scanPhotos() {
-    setScanning(true);
-    setError(null);
-    try {
-      const res = driveFolderId
-        ? await scanAgentDrivePhotos({ data: { agentId, folderId: driveFolderId, maxPhotos: 3 } })
-        : await scanAgentLibraryPhotos({ data: { agentId, maxPhotos: 3 } });
-      if (!res.suggestions.length) {
-        setError("No new unused photos found right now.");
-      } else {
-        for (const s of res.suggestions) {
-          await logPhotoScanToChat({
-            data: {
-              agentId,
-              suggestedPost: s.suggestedPost,
-              source: s.source,
-              sourceId: s.fileId,
-              thumbnailUrl: s.thumbnailUrl,
-              fileName: s.fileName,
-              textOverlaySuggestions: s.textOverlaySuggestions,
-            },
-          });
-        }
-        loadMessages();
-      }
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setScanning(false);
-    }
-  }
-
-  // "Scan my videos" on the Reels tab (2026-11-14) — per Mike, twice over:
-  // he hit "Claude can't read" a video through the Rescan button (fixed
-  // separately in PostCard below), then asked directly for Reels to get
-  // the same scan-and-write-content treatment Scan My Photos already has,
-  // for short-form video instead of a still photo. Library only for now
-  // (see listAgentScannableVideos in marketing.ts for why not Drive yet).
-  // Unlike scanPhotos above, this can't be one server round trip — frame
-  // extraction has to happen here in the browser (extractVideoFrames),
-  // since Claude's vision API reads images, not video, and this server has
-  // no video decoder to sample frames itself. One video failing to extract
-  // or caption doesn't stop the rest — each is independent.
-  async function scanVideos() {
-    setScanningVideos(true);
-    setError(null);
-    try {
-      const res = await listAgentScannableVideos({ data: { agentId, maxVideos: 3 } });
-      if (!res.videos.length) {
-        setError("No new unused short-form videos found in the Media Library right now.");
-        return;
-      }
-      let loggedAny = false;
-      for (const v of res.videos) {
-        try {
-          const frames = await extractVideoFrames(v.url, 5);
-          const caption = await captionVideoFrames({ data: { agentId, frames, mediaId: v.id } });
-          await logPhotoScanToChat({
-            data: {
-              agentId,
-              mode: "reels",
-              suggestedPost: caption.suggestedPost,
-              source: "library",
-              sourceId: v.id,
-              thumbnailUrl: `data:image/jpeg;base64,${frames[0]}`,
-              fileName: v.fileName,
-              textOverlaySuggestions: caption.textOverlaySuggestions,
-              mediaType: "video",
-              mediaUrl: v.url,
-            },
-          });
-          loggedAny = true;
-        } catch (e) {
-          setError(e instanceof Error ? e.message : String(e));
-        }
-      }
-      if (loggedAny) loadMessages();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setScanningVideos(false);
-    }
-  }
-
-  return (
-    <Card>
-      {/* Renamed 2026-09-23 per Mike: "instead of Your Marketing Dude should
-          say What Kind Of Content Do You Want To Create?" */}
-      <h3 className="font-display text-sm font-semibold">What Kind Of Content Do You Want To Create?</h3>
-      <p className="mt-1 text-xs text-muted-foreground">
-        Each tab below is its own thread, grounded in your Voice DNA — brainstorm in Idea Factory, ask for an email or a
-        video script, get local Reel ideas, scan your photos, or build a multi-slide Carousel. Everything here is a
-        draft until you save it as a post. Tap the mic and just talk — that's the fastest way to feed your Marketing
-        Dude.
-      </p>
-
-      {/* REDESIGNED 2026-11-15 per Mike, off a screenshot of this wrapping
-          into several uneven pill rows on mobile: "The buttons and options
-          are all over the place the UI needs to be extremely simple to
-          use... How would you lay out this section?" Previously a
-          flex-wrap pill list that broke across 2-4 rows depending on screen
-          width, with "Clear thread" squeezed into whatever space was left
-          on the first row. Now: one single-row, horizontally-scrollable
-          pill strip (the standard mobile pattern for "more tabs than fit" —
-          swipe instead of wrap) on every breakpoint, with "Clear thread"
-          moved to its own tidy row underneath instead of competing for
-          space with the tabs. */}
-      <div
-        className="mt-4 flex items-center gap-1 overflow-x-auto rounded-full border border-border bg-glass p-1 [&::-webkit-scrollbar]:hidden"
-        style={{ scrollbarWidth: "none" }}
-      >
-        {(["post", "email", "video_script", "reels", "photo_scan"] as ChatMode[]).map((m) => (
-          <button
-            key={m}
-            onClick={() => {
-              setShowCarousel(false);
-              setMode(m);
-            }}
-            className={`shrink-0 whitespace-nowrap rounded-full px-4 py-1.5 text-sm font-medium transition-colors ${
-              !showCarousel && mode === m
-                ? "bg-secondary text-foreground"
-                : "text-muted-foreground hover:text-foreground"
-            }`}
-          >
-            {CHAT_MODE_LABELS[m]}
-          </button>
-        ))}
-        {/* Unlocked 2026-12-06 — see individual-posts-hub-scoping.md: both
-            formats confirmed 2026-12-01 (default to each agent's own brand
-            kit, no hand-designed template needed), so this is no longer
-            blocked on anything from Mike. */}
-        <button
-          onClick={() => setShowCarousel(true)}
-          className={`shrink-0 whitespace-nowrap rounded-full px-4 py-1.5 text-sm font-medium transition-colors ${
-            showCarousel ? "bg-secondary text-foreground" : "text-muted-foreground hover:text-foreground"
-          }`}
-        >
-          Carousel
-        </button>
-      </div>
-
-      {showCarousel ? (
-        <CarouselCreatorPanel agentId={agentId} onSaved={onSavedPost} />
-      ) : (
-        <>
-          <div className="mt-2 flex justify-end">
-            {messages !== null &&
-              messages.length > 0 &&
-              (confirmingClear ? (
-                <div className="flex items-center gap-2 text-xs">
-                  <span className="text-muted-foreground">
-                    Clear this {CHAT_MODE_LABELS[mode].toLowerCase()} thread?
-                  </span>
-                  <Button variant="danger" onClick={clearThread} disabled={clearing}>
-                    {clearing ? "Clearing…" : "Yes, clear"}
-                  </Button>
-                  <button
-                    onClick={() => setConfirmingClear(false)}
-                    className="text-muted-foreground underline hover:text-foreground"
-                  >
-                    Cancel
-                  </button>
-                </div>
-              ) : (
-                <button
-                  onClick={() => setConfirmingClear(true)}
-                  title="Starts this thread fresh — nothing is ever deleted, your Marketing Dude still remembers everything"
-                  className="text-xs font-medium text-muted-foreground underline hover:text-foreground"
-                >
-                  Clear thread
-                </button>
-              ))}
-          </div>
-
-          <div className="mt-4 max-h-[420px] min-h-[160px] space-y-3 overflow-y-auto rounded-2xl border border-border bg-background/40 p-4">
-            {messages === null && <p className="text-sm text-muted-foreground">Loading your thread…</p>}
-            {messages !== null && messages.length === 0 && (
-              <p className="text-sm text-muted-foreground">
-                Nothing here yet — say what you want made, or switch to "Scan my photos" below.
-              </p>
-            )}
-            {(messages ?? []).map((m) => (
-              <ChatMessageBubble key={m.id} msg={m} agentId={agentId} onSaved={onSavedPost} />
-            ))}
-            <div ref={bottomRef} />
-          </div>
-
-          {error && <p className="mt-2 text-xs rounded bg-destructive px-1.5 py-0.5 text-white">{error}</p>}
-
-          {mode === "photo_scan" ? (
-            <div className="mt-3">
-              <Button onClick={scanPhotos} disabled={scanning}>
-                {scanning ? "Scanning…" : "Scan my photos"}
-              </Button>
-            </div>
-          ) : (
-            <div className="mt-3 space-y-2">
-              {/* Added 2026-11-14 per Mike: "the reels section has to have the
-                  ability to scan videos and create the text from it based on
-                  what they are doing in video... just like scan your photos
-                  works now." Sits above the normal chat input rather than
-                  replacing it — brainstorming reel ideas by chatting and
-                  scanning an actual filmed video are two different ways into
-                  this same tab, not alternatives to each other. */}
-              {mode === "reels" && (
-                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-dashed border-border bg-background/40 px-3 py-2">
-                  <p className="text-xs text-muted-foreground">
-                    Or let your Marketing Dude watch a short-form video you haven't used yet and write the idea straight
-                    from what's actually happening in it.
-                  </p>
-                  <Button variant="secondary" onClick={scanVideos} disabled={scanningVideos}>
-                    {scanningVideos ? "Watching…" : "Scan my videos"}
-                  </Button>
-                </div>
-              )}
-              {/* Quick-pick template emails (2026-12-10) per Mike: "also for
-                  the indivudal content section also make the email category
-                  have a selection of one of these options, or type in their
-                  own concept." Four master-prompt templates — three fire
-                  immediately on click, News Reaction arms the input below
-                  for a typed headline/topic instead (see send() above). The
-                  plain free-form box underneath is untouched — "type their
-                  own concept" still just works exactly as it did before. */}
-              {mode === "email" && (
-                <div className="flex flex-wrap items-center gap-2 rounded-xl border border-dashed border-border bg-background/40 px-3 py-2">
-                  <p className="w-full text-xs text-muted-foreground">
-                    Or have your Marketing Dude write one of these straight away:
-                  </p>
-                  <Button
-                    variant="secondary"
-                    onClick={() => runTemplate("local_letter")}
-                    disabled={generatingTemplate !== null}
-                  >
-                    {generatingTemplate === "local_letter" ? "Writing…" : "The Local Letter"}
-                  </Button>
-                  <Button
-                    variant="secondary"
-                    onClick={() => runTemplate("holiday_greeting")}
-                    disabled={generatingTemplate !== null}
-                  >
-                    {generatingTemplate === "holiday_greeting" ? "Writing…" : "Holiday Greeting"}
-                  </Button>
-                  <Button
-                    variant="secondary"
-                    onClick={() => runTemplate("market_update")}
-                    disabled={generatingTemplate !== null}
-                  >
-                    {generatingTemplate === "market_update" ? "Writing…" : "Market Update"}
-                  </Button>
-                  <Button
-                    variant={newsReactionArmed ? "primary" : "secondary"}
-                    onClick={() => setNewsReactionArmed((v) => !v)}
-                    disabled={generatingTemplate !== null}
-                  >
-                    {newsReactionArmed ? "News Reaction — type the headline below" : "News Reaction"}
-                  </Button>
-                </div>
-              )}
-              <div className="flex items-center justify-between">
-                <span className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-                  {newsReactionArmed
-                    ? "What's the news headline or topic"
-                    : mode === "email"
-                      ? "What's the email about"
-                      : mode === "video_script"
-                        ? "What's the video about"
-                        : mode === "reels"
-                          ? "I need reel ideas for…"
-                          : "What's on your mind"}
-                </span>
-                <MicButton value={draft} onChange={setDraft} />
-              </div>
-              <AutoResizeTextarea
-                value={draft}
-                onChange={setDraft}
-                minHeightPx={60}
-                placeholder={
-                  newsReactionArmed
-                    ? "Paste or describe the headline — e.g. the Fed just cut interest rates…"
-                    : "Talk to your Marketing Dude…"
-                }
-                className="min-h-[60px] w-full rounded-xl border border-border bg-glass px-3 py-2 text-sm outline-none"
-              />
-              <Button onClick={send} disabled={sending || !draft.trim()}>
-                {sending ? "Writing…" : newsReactionArmed ? "Write News Reaction" : "Send"}
-              </Button>
-            </div>
-          )}
-        </>
-      )}
-    </Card>
-  );
-}
-
-// Multi-photo attachments for EMAILS — added 2026-09-21 per Mike: "Emails
-// should have the ability to include up to 3 photos from any combination.
-// Those images would come with publishing instructions." Posts keep the
-// single-photo picker in PostCard just below (openPicker/pickMedia/etc.),
-// since a post only ever needs one photo — this is a separate flow just for
-// emails, which can hold up to three at once, from any mix of sources, each
-// with its own note for whoever actually publishes the email. Every add/
-// edit/remove below calls one of the addEmailPhotoFrom.../
-// updateEmailPhotoInstructions/removeEmailPhoto functions in marketing.ts,
-// which re-save the post's metadata.email_photos array server-side.
-//
-// An email generated before this feature existed only has the old
-// single-photo fields (media_url/drive_thumbnail_url/unsplash_photographer)
-// — those still display read-only below as a "legacy" photo until removed,
-// rather than being silently dropped or auto-migrated into the new array.
-function EmailPhotosPanel({
-  post,
-  agentId,
-  driveFolderId,
-  onChanged,
-}: {
-  post: Post;
-  agentId: string;
-  driveFolderId: string | null;
-  onChanged: () => void;
-}) {
-  // Kept in sync with MAX_EMAIL_PHOTOS in marketing.ts.
-  const MAX_PHOTOS = 3;
-  const photos = post.metadata?.email_photos ?? [];
-  const legacyUrl = photos.length === 0 ? post.metadata?.media_url || post.metadata?.drive_thumbnail_url || null : null;
-
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [drafts, setDrafts] = useState<Record<string, string>>({});
-  const [pickerOpen, setPickerOpen] = useState(false);
-  const [pickerTab, setPickerTab] = useState<"library" | "drive" | "unsplash">("library");
-  const [mediaOptions, setMediaOptions] = useState<MediaRow[] | null>(null);
-  const [mediaError, setMediaError] = useState<string | null>(null);
-  const [driveOptions, setDriveOptions] = useState<DriveFile[] | null>(null);
-  const [driveOptionsError, setDriveOptionsError] = useState<string | null>(null);
-  const [driveThumbs, setDriveThumbs] = useState<Record<string, string | null>>({});
-  const [failedDriveThumbs, setFailedDriveThumbs] = useState<Set<string>>(new Set());
-  // Same as PostCard's failedLibraryThumbs (2026-09-30) — a plain <img>
-  // with no onError just renders blank for a Library photo the browser
-  // can't decode (almost always an iPhone HEIC photo), even though it's a
-  // real, selectable photo. Tracks which ones failed so the grid can show
-  // a clear placeholder instead of a blank box.
-  const [failedLibraryThumbs, setFailedLibraryThumbs] = useState<Set<string>>(new Set());
-  const [unsplashQuery, setUnsplashQuery] = useState(post.title || "lifestyle real estate");
-  const [unsplashResults, setUnsplashResults] = useState<UnsplashResult[] | null>(null);
-  const [unsplashLoading, setUnsplashLoading] = useState(false);
-  const [unsplashError, setUnsplashError] = useState<string | null>(null);
-
-  // Authenticated thumbnails for photos ALREADY ATTACHED to this email, not
-  // just the picker grid (which openDriveTab below already covers) — same
-  // fix, same reason as PostCard's equivalent effect: the raw drive.google.com
-  // hotlink stored on each attached photo 403s now that folders are
-  // privately shared. Added 2026-09-29.
-  useEffect(() => {
-    const ids = photos.filter((p) => p.source === "drive" && p.driveFileId).map((p) => p.driveFileId as string);
-    const missing = ids.filter((id) => driveThumbs[id] === undefined);
-    if (!missing.length) return;
-    getDriveThumbnails({ data: { agentId, fileIds: missing } })
-      .then((res) => setDriveThumbs((cur) => ({ ...cur, ...res.thumbnails })))
-      .catch(() => {
-        /* leave unset — falls back to the raw hotlink below */
-      });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [agentId, photos.map((p) => p.driveFileId).join(",")]);
-
-  // Same fix as PostCard's openPicker (2026-09-29) — always refetch on open
-  // instead of once-ever, and don't blank an already-loaded list to []
-  // just because one refresh failed.
-  //
-  // REVERSED 2026-11-06 per Mike: this used to fetch every status so used
-  // photos could show greyed out here instead of being hidden ("grey out
-  // photos that are already be used or selected," 2026-09-29) — but living
-  // with it, that made this picker noisy: "when a photo is used it should
-  // not appear under this photo library at all, only in used... right now
-  // all used photos are appearing making it harder to see which we used in
-  // past." So this now asks for "available" only — a used photo simply
-  // isn't offered here anymore, and the Media tab's own Used filter is the
-  // one place to go look at past-used photos.
-  async function openPicker() {
-    setPickerOpen(true);
-    setPickerTab("library");
-    setError(null);
-    setMediaError(null);
-    try {
-      setMediaOptions(await listMarketingMedia({ data: { agentId, status: "available" } }));
-    } catch (e) {
-      setMediaError(e instanceof Error ? e.message : String(e));
-    }
-  }
-
-  // Same fix as PostCard's openDriveTab — always refetch, plus the real-
-  // thumbnail batch fetch so Drive photos actually render here instead of
-  // showing as empty/broken slots. status "all" (2026-09-29) so used Drive
-  // files come back too, to grey out instead of hide.
-  async function openDriveTab() {
-    setPickerTab("drive");
-    try {
-      const res = await listAgentDriveMedia({ data: { agentId, status: "all" } });
-      setDriveOptions(res.files);
-      setDriveOptionsError(null);
-      if (res.files.length) {
-        getDriveThumbnails({ data: { agentId, fileIds: res.files.map((f) => f.id) } })
-          .then((r) => setDriveThumbs((prev) => ({ ...prev, ...r.thumbnails })))
-          .catch(() => {});
-      }
-    } catch (e) {
-      setDriveOptions([]);
-      setDriveOptionsError(e instanceof Error ? e.message : String(e));
-    }
-  }
-
-  async function runUnsplashSearch(query: string) {
-    setUnsplashLoading(true);
-    setUnsplashError(null);
-    try {
-      const res = await searchUnsplashPhotos({ data: { agentId, query } });
-      setUnsplashResults(res.results);
-    } catch (e) {
-      setUnsplashResults([]);
-      setUnsplashError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setUnsplashLoading(false);
-    }
-  }
-
-  function openUnsplashTab() {
-    setPickerTab("unsplash");
-    if (!unsplashResults) runUnsplashSearch(unsplashQuery);
-  }
-
-  async function addFromLibrary(mediaId: string) {
-    setBusy(true);
-    setError(null);
-    try {
-      await addEmailPhotoFromLibrary({ data: { agentId, postId: post.id, mediaId } });
-      setPickerOpen(false);
-      onChanged();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function addFromDrive(file: DriveFile) {
-    setBusy(true);
-    setError(null);
-    try {
-      await addEmailPhotoFromDrive({
-        data: { agentId, postId: post.id, driveFileId: file.id, thumbnailUrl: file.thumbnailUrl },
-      });
-      setPickerOpen(false);
-      onChanged();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function addFromUnsplash(r: UnsplashResult) {
-    setBusy(true);
-    setError(null);
-    try {
-      await addEmailPhotoFromUnsplash({
-        data: {
-          agentId,
-          postId: post.id,
-          photoUrl: r.fullUrl,
-          photographerName: r.photographerName,
-          photographerProfileUrl: r.photographerProfileUrl,
-        },
-      });
-      setPickerOpen(false);
-      onChanged();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function removePhoto(photoId: string) {
-    setBusy(true);
-    setError(null);
-    try {
-      await removeEmailPhoto({ data: { agentId, postId: post.id, photoId } });
-      onChanged();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function saveInstructions(photoId: string) {
-    const value = drafts[photoId];
-    if (value === undefined) return;
-    setBusy(true);
-    setError(null);
-    try {
-      await updateEmailPhotoInstructions({
-        data: { agentId, postId: post.id, photoId, publishingInstructions: value },
-      });
-      onChanged();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  // The text-overlay editor's entry point for this panel — pencil icon on
-  // each tile, library-sourced photos/videos only (2026-11-06). Drive/
-  // Unsplash-sourced items aren't offered here: compositeTextOnPhoto draws
-  // the image onto a <canvas> client-side, which needs the source to allow
-  // anonymous cross-origin reads, and a Drive hotlink generally doesn't —
-  // same reason the tool was always Library-only even before this move.
-  // Removes the old entry first, then adds the new one, so a panel already
-  // at MAX_PHOTOS doesn't transiently exceed it mid-swap; carries the old
-  // entry's publishing instructions over to the new one.
-  const [editingPhotoId, setEditingPhotoId] = useState<string | null>(null);
-
-  async function replacePhoto(old: EmailPhoto, result: { id: string; url: string }) {
-    setBusy(true);
-    setError(null);
-    try {
-      await removeEmailPhoto({ data: { agentId, postId: post.id, photoId: old.id } });
-      const added = await addEmailPhotoFromLibrary({ data: { agentId, postId: post.id, mediaId: result.id } });
-      const newEntry = added.photos[added.photos.length - 1];
-      if (newEntry && old.publishingInstructions.trim()) {
-        await updateEmailPhotoInstructions({
-          data: { agentId, postId: post.id, photoId: newEntry.id, publishingInstructions: old.publishingInstructions },
-        });
-      }
-      setEditingPhotoId(null);
-      onChanged();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function removeLegacyPhoto() {
-    setBusy(true);
-    setError(null);
-    try {
-      await setPostMedia({ data: { agentId, postId: post.id, mediaId: null } });
-      onChanged();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  return (
-    <div className="mb-3">
-      {legacyUrl && (
-        <div className="mb-3 rounded-2xl border border-border bg-muted p-3">
-          <p className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-            Photo (added before multi-photo support)
-          </p>
-          <div className="overflow-hidden rounded-xl border border-border">
-            {post.metadata?.media_type === "video" ? (
-              <video src={legacyUrl} controls className="max-h-56 w-full object-contain" />
-            ) : (
-              <img src={legacyUrl} alt="" className="max-h-56 w-full object-contain" />
-            )}
-          </div>
-          {post.metadata?.unsplash_photographer && (
-            <p className="mt-1 text-[11px] text-muted-foreground">
-              Photo by {post.metadata.unsplash_photographer} on Unsplash
-            </p>
-          )}
-          <button
-            onClick={removeLegacyPhoto}
-            disabled={busy}
-            className="mt-2 text-xs font-semibold text-destructive hover:underline disabled:opacity-50"
-          >
-            Remove — I'll add new photos below instead
-          </button>
-        </div>
-      )}
-
-      {photos.length > 0 && (
-        <div className="mb-3 grid gap-3 sm:grid-cols-3">
-          {photos.map((p, photoIndex) => {
-            const displayUrl = p.driveFileId ? (driveThumbs[p.driveFileId] ?? p.url) : p.url;
-            const thisPhotoFailed = !!p.driveFileId && failedDriveThumbs.has(p.driveFileId);
-            return (
-              <div key={p.id} className="rounded-2xl border border-border bg-muted p-2">
-                <div className="overflow-hidden rounded-xl border border-border">
-                  {p.mediaType === "video" ? (
-                    <video src={p.url} controls className="aspect-square w-full object-cover" />
-                  ) : thisPhotoFailed ? (
-                    <div className="flex aspect-square w-full flex-col items-center justify-center gap-1 p-2 text-center text-[10px] text-muted-foreground">
-                      <span>Couldn't load this photo from Drive</span>
-                    </div>
-                  ) : (
-                    <img
-                      src={displayUrl}
-                      alt=""
-                      className="aspect-square w-full object-cover"
-                      onError={() => p.driveFileId && setFailedDriveThumbs((s) => new Set(s).add(p.driveFileId!))}
-                    />
-                  )}
-                </div>
-                <p className="mt-1 text-[10px] uppercase tracking-wide text-muted-foreground">
-                  {p.source === "library" ? "Media Library" : p.source === "drive" ? "Google Drive" : "Stock photo"}
-                </p>
-                {p.source === "unsplash" && p.unsplashPhotographer && (
-                  <p className="text-[10px] text-muted-foreground">
-                    Photo by{" "}
-                    <a
-                      href={p.unsplashCreditUrl ?? "https://unsplash.com"}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="underline hover:text-foreground"
-                    >
-                      {p.unsplashPhotographer}
-                    </a>{" "}
-                    on Unsplash
-                  </p>
-                )}
-                <textarea
-                  value={drafts[p.id] ?? p.publishingInstructions}
-                  onChange={(e) => setDrafts((d) => ({ ...d, [p.id]: e.target.value }))}
-                  onBlur={() => saveInstructions(p.id)}
-                  placeholder="Publishing instructions (optional) — e.g. use as header image"
-                  className="mt-2 min-h-[50px] w-full rounded-lg border border-border bg-glass px-2 py-1.5 text-xs outline-none"
-                  disabled={busy}
-                />
-                <div className="mt-1 flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    {p.url && (
-                      <button
-                        onClick={() =>
-                          downloadRemoteFile(
-                            displayUrl ?? p.url!,
-                            displayUrl?.startsWith("data:")
-                              ? "photo.jpg"
-                              : filenameFromTitle(
-                                  post.title,
-                                  p.url!,
-                                  photos.length > 1 ? `${photoIndex + 1}` : undefined,
-                                ),
-                          )
-                        }
-                        className="text-[11px] font-semibold text-muted-foreground hover:text-foreground hover:underline"
-                      >
-                        ⬇ Download
-                      </button>
-                    )}
-                    {p.source === "library" && (
-                      <button
-                        onClick={() => setEditingPhotoId(p.id)}
-                        disabled={busy}
-                        className="text-[11px] font-semibold text-muted-foreground hover:text-foreground hover:underline disabled:opacity-50"
-                      >
-                        ✏️ Add Text
-                      </button>
-                    )}
-                  </div>
-                  <button
-                    onClick={() => removePhoto(p.id)}
-                    disabled={busy}
-                    className="text-[11px] font-semibold text-destructive hover:underline disabled:opacity-50"
-                  >
-                    Remove photo
-                  </button>
-                </div>
-                {editingPhotoId === p.id && (
-                  <TextOverlayEditor
-                    agentId={agentId}
-                    mediaUrl={p.url}
-                    mediaType={p.mediaType === "video" ? "video" : "photo"}
-                    suggestions={[]}
-                    onClose={() => setEditingPhotoId(null)}
-                    onReplaced={(result) => replacePhoto(p, result)}
-                  />
-                )}
-              </div>
-            );
-          })}
-        </div>
-      )}
-
-      {error && <p className="mb-2 text-xs rounded bg-destructive px-1.5 py-0.5 text-white">{error}</p>}
-
-      {photos.length < MAX_PHOTOS && (
-        <Button variant="secondary" onClick={openPicker} disabled={busy}>
-          {photos.length === 0 && !legacyUrl ? "Add photo" : "Add another photo"} ({photos.length}/{MAX_PHOTOS})
-        </Button>
-      )}
-
-      {pickerOpen && (
-        <div className="mt-3 rounded-2xl border border-border bg-background/40 p-4">
-          <div className="flex items-center justify-between gap-3">
-            <p className="text-sm font-semibold">Add a photo to this email</p>
-            {/* Upgraded from a small muted text link to a real Button — per
-                Mike: "When change photo is selected there's no way to close
-                the photos" — a Close control that reads as decoration isn't
-                a Close control (2026-09-29). */}
-            <Button variant="secondary" onClick={() => setPickerOpen(false)}>
-              Close
-            </Button>
-          </div>
-
-          <div className="mt-3 flex flex-wrap gap-2 border-b border-border pb-3">
-            <button
-              onClick={() => setPickerTab("library")}
-              className={`rounded-full px-3 py-1 text-xs font-semibold transition-colors ${
-                pickerTab === "library"
-                  ? "bg-primary text-primary-foreground"
-                  : "bg-muted text-muted-foreground hover:text-foreground"
-              }`}
-            >
-              Media Library
-            </button>
-            {driveFolderId && (
-              <button
-                onClick={openDriveTab}
-                className={`rounded-full px-3 py-1 text-xs font-semibold transition-colors ${
-                  pickerTab === "drive"
-                    ? "bg-primary text-primary-foreground"
-                    : "bg-muted text-muted-foreground hover:text-foreground"
-                }`}
-              >
-                Google Drive
-              </button>
-            )}
-            <button
-              onClick={openUnsplashTab}
-              className={`rounded-full px-3 py-1 text-xs font-semibold transition-colors ${
-                pickerTab === "unsplash"
-                  ? "bg-primary text-primary-foreground"
-                  : "bg-muted text-muted-foreground hover:text-foreground"
-              }`}
-            >
-              Stock Photos
-            </button>
-          </div>
-
-          {pickerTab === "library" && (
-            <div className="mt-3">
-              {mediaError && (
-                <div className="mb-2 flex items-center justify-between gap-2 rounded-lg bg-destructive/10 px-3 py-2">
-                  <p className="text-xs rounded bg-destructive px-1.5 py-0.5 text-white">
-                    Couldn't load your library — {mediaError}
-                  </p>
-                  <button onClick={openPicker} className="shrink-0 text-xs font-semibold text-primary hover:underline">
-                    Retry
-                  </button>
-                </div>
-              )}
-              {mediaOptions === null && !mediaError && <p className="text-xs text-muted-foreground">Loading…</p>}
-              {mediaOptions === null && mediaError && (
-                <p className="text-xs text-muted-foreground">Nothing loaded yet — tap Retry above.</p>
-              )}
-              {mediaOptions !== null && mediaOptions.length === 0 && (
-                <p className="text-xs text-muted-foreground">
-                  No photos or videos uploaded for this agent yet — add some on the Media tab.
-                </p>
-              )}
-              {mediaOptions !== null && mediaOptions.length > 0 && (
-                <div className="grid grid-cols-3 gap-2 sm:grid-cols-4">
-                  {/* Only "available" photos are fetched now (see openPicker
-                      above) — a used photo never shows up here at all, per
-                      Mike (2026-11-06). Still flags one already added to
-                      this email, so it's not added twice by accident. */}
-                  {mediaOptions.map((m) => {
-                    const isSelected = photos.some((p) => p.source === "library" && p.url === m.url);
-                    const badge = isSelected ? "Added" : null;
-                    const failed = failedLibraryThumbs.has(m.id);
-                    return (
-                      <button
-                        key={m.id}
-                        onClick={() => addFromLibrary(m.id)}
-                        disabled={busy}
-                        className={`relative overflow-hidden rounded-xl border transition-colors disabled:opacity-50 ${
-                          isSelected ? "border-primary" : "border-border hover:border-primary"
-                        }`}
-                      >
-                        {m.media_type === "video" ? (
-                          m.thumbnail_url ? (
-                            <img src={m.thumbnail_url} alt="" className="aspect-square w-full object-cover" />
-                          ) : m.url ? (
-                            <video
-                              src={m.url}
-                              className="aspect-square w-full object-cover"
-                              muted
-                              playsInline
-                              preload="metadata"
-                            />
-                          ) : (
-                            <div className="flex aspect-square w-full items-center justify-center bg-muted text-[10px] text-muted-foreground">
-                              video
-                            </div>
-                          )
-                        ) : m.url && !failed ? (
-                          <img
-                            src={m.url}
-                            alt={m.caption ?? ""}
-                            className="aspect-square w-full object-cover"
-                            onError={() => setFailedLibraryThumbs((s) => new Set(s).add(m.id))}
-                          />
-                        ) : (
-                          <div className="flex aspect-square w-full flex-col items-center justify-center gap-1 bg-muted p-1 text-center text-[10px] text-muted-foreground">
-                            <span>photo</span>
-                            {m.caption && <span className="max-h-6 overflow-hidden">{m.caption}</span>}
-                          </div>
-                        )}
-                        {badge && (
-                          <span className="absolute bottom-1 left-1 rounded-full bg-background/90 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-foreground">
-                            {badge}
-                          </span>
-                        )}
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-          )}
-
-          {pickerTab === "drive" && (
-            <div className="mt-3">
-              {driveOptionsError && (
-                <div className="mb-2 flex items-center justify-between gap-2 rounded-lg bg-destructive/10 px-3 py-2">
-                  <p className="text-xs rounded bg-destructive px-1.5 py-0.5 text-white">{driveOptionsError}</p>
-                  <button
-                    onClick={openDriveTab}
-                    className="shrink-0 text-xs font-semibold text-primary hover:underline"
-                  >
-                    Retry
-                  </button>
-                </div>
-              )}
-              {!driveOptionsError && driveOptions === null && <p className="text-xs text-muted-foreground">Loading…</p>}
-              {!driveOptionsError && driveOptions !== null && driveOptions.length === 0 && (
-                <p className="text-xs text-muted-foreground">No photos or videos found in this agent's Drive folder.</p>
-              )}
-              {driveOptions !== null && driveOptions.length > 0 && (
-                <div className="grid grid-cols-3 gap-2 sm:grid-cols-4">
-                  {driveOptions.map((f) => {
-                    const thumbSrc = driveThumbs[f.id] ?? f.thumbnailUrl;
-                    const thumbFailed = failedDriveThumbs.has(f.id);
-                    const isUsed = !!f.usedAt;
-                    const isSelected = photos.some((p) => p.source === "drive" && p.driveFileId === f.id);
-                    const badge = isSelected ? "Added" : isUsed ? "Used" : null;
-                    return (
-                      <button
-                        key={f.id}
-                        onClick={() => addFromDrive(f)}
-                        disabled={busy}
-                        className={`relative overflow-hidden rounded-xl border transition-colors disabled:opacity-50 ${
-                          isSelected
-                            ? "border-primary"
-                            : isUsed
-                              ? "border-border opacity-50 hover:opacity-80"
-                              : "border-border hover:border-primary"
-                        }`}
-                      >
-                        {f.isVideo ? (
-                          <video src={thumbSrc} className="aspect-square w-full object-cover" />
-                        ) : thumbFailed ? (
-                          <div className="flex aspect-square w-full flex-col items-center justify-center gap-1 bg-muted p-1 text-center text-[10px] text-muted-foreground">
-                            <span>photo</span>
-                            <span className="max-h-6 overflow-hidden">{f.name}</span>
-                          </div>
-                        ) : (
-                          <img
-                            src={thumbSrc}
-                            alt={f.name}
-                            className="aspect-square w-full object-cover"
-                            onError={() => setFailedDriveThumbs((s) => new Set(s).add(f.id))}
-                          />
-                        )}
-                        {badge && (
-                          <span className="absolute bottom-1 left-1 rounded-full bg-background/90 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-foreground">
-                            {badge}
-                          </span>
-                        )}
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-          )}
-
-          {pickerTab === "unsplash" && (
-            <div className="mt-3">
-              <div className="flex gap-2">
-                <input
-                  value={unsplashQuery}
-                  onChange={(e) => setUnsplashQuery(e.target.value)}
-                  onKeyDown={(e) => e.key === "Enter" && runUnsplashSearch(unsplashQuery)}
-                  placeholder="Search stock photos — coffee, fall, neighborhood…"
-                  className="flex-1 rounded-xl border border-border bg-glass px-3 py-1.5 text-sm outline-none"
-                />
-                <Button variant="secondary" onClick={() => runUnsplashSearch(unsplashQuery)} disabled={unsplashLoading}>
-                  {unsplashLoading ? "Searching…" : "Search"}
-                </Button>
-              </div>
-              {unsplashError && (
-                <p className="mt-2 text-xs rounded bg-destructive px-1.5 py-0.5 text-white">{unsplashError}</p>
-              )}
-              {!unsplashError && unsplashResults !== null && unsplashResults.length === 0 && !unsplashLoading && (
-                <p className="mt-2 text-xs text-muted-foreground">No results — try a different search.</p>
-              )}
-              {unsplashResults !== null && unsplashResults.length > 0 && (
-                <div className="mt-3 grid grid-cols-3 gap-2 sm:grid-cols-4">
-                  {/* Same "already selected" greying as the Library/Drive
-                      tabs above — Unsplash has no "used" concept (it's
-                      stock, reusable anywhere), just "already one of this
-                      email's photos" (2026-09-29). */}
-                  {unsplashResults.map((r) => {
-                    const isSelected = photos.some((p) => p.source === "unsplash" && p.url === r.fullUrl);
-                    return (
-                      <button
-                        key={r.id}
-                        onClick={() => addFromUnsplash(r)}
-                        disabled={busy}
-                        title={`Photo by ${r.photographerName} on Unsplash`}
-                        className={`relative overflow-hidden rounded-xl border transition-colors disabled:opacity-50 ${
-                          isSelected ? "border-primary" : "border-border hover:border-primary"
-                        }`}
-                      >
-                        <img src={r.thumbUrl} alt="" className="aspect-square w-full object-cover" />
-                        {isSelected && (
-                          <span className="absolute bottom-1 left-1 rounded-full bg-background/90 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-foreground">
-                            Added
-                          </span>
-                        )}
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-              <p className="mt-2 text-[11px] text-muted-foreground">
-                Photos via Unsplash — credit is added automatically.
-              </p>
-            </div>
-          )}
-        </div>
-      )}
-    </div>
-  );
-}
-
-// Multi-photo attachments for REELS (Canva-linked posts) — added 2026-09-30
-// per Mike: "Canva posts should have ability to add multiple posts to it
-// since it's a reel." Near-identical structure to EmailPhotosPanel just
-// above — same up-to-N-photos flow, same legacy-single-photo migration path
-// — deliberately kept as its own component (rather than sharing one generic
-// component) so each stays obviously correct on its own, same reasoning
-// EmailPhotosPanel's own comment gives for not sharing logic across
-// add/edit/remove calls. Two differences from Email's version: no Stock
-// Photos/Unsplash tab (Reels only draw from this agent's own Media
-// Library/Drive, per Mike's decision to keep Unsplash email-only), and a
-// higher cap (MAX_PHOTOS = 6, vs. email's 3) since a Reel typically wants
-// more source photos than a single email graphic.
-//
-// A Canva/Reel post generated before this feature existed only has the old
-// single-photo fields (media_url/drive_thumbnail_url) — those still display
-// read-only below as a "legacy" photo until removed, exactly like Email's
-// own legacy-photo handling.
-function ReelPhotosPanel({
-  post,
-  agentId,
-  driveFolderId,
-  onChanged,
-}: {
-  post: Post;
-  agentId: string;
-  driveFolderId: string | null;
-  onChanged: () => void;
-}) {
-  // Kept in sync with MAX_REEL_PHOTOS in marketing.ts.
-  const MAX_PHOTOS = 6;
-  const photos = post.metadata?.reel_photos ?? [];
-  const legacyUrl = photos.length === 0 ? post.metadata?.media_url || post.metadata?.drive_thumbnail_url || null : null;
-
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [drafts, setDrafts] = useState<Record<string, string>>({});
-  const [pickerOpen, setPickerOpen] = useState(false);
-  const [pickerTab, setPickerTab] = useState<"library" | "drive">("library");
-  const [mediaOptions, setMediaOptions] = useState<MediaRow[] | null>(null);
-  const [mediaError, setMediaError] = useState<string | null>(null);
-  const [driveOptions, setDriveOptions] = useState<DriveFile[] | null>(null);
-  const [driveOptionsError, setDriveOptionsError] = useState<string | null>(null);
-  const [driveThumbs, setDriveThumbs] = useState<Record<string, string | null>>({});
-  const [failedDriveThumbs, setFailedDriveThumbs] = useState<Set<string>>(new Set());
-  const [failedLibraryThumbs, setFailedLibraryThumbs] = useState<Set<string>>(new Set());
-
-  // Authenticated thumbnails for photos ALREADY ATTACHED to this Reel — same
-  // fix, same reason as EmailPhotosPanel's equivalent effect.
-  useEffect(() => {
-    const ids = photos.filter((p) => p.source === "drive" && p.driveFileId).map((p) => p.driveFileId as string);
-    const missing = ids.filter((id) => driveThumbs[id] === undefined);
-    if (!missing.length) return;
-    getDriveThumbnails({ data: { agentId, fileIds: missing } })
-      .then((res) => setDriveThumbs((cur) => ({ ...cur, ...res.thumbnails })))
-      .catch(() => {
-        /* leave unset — falls back to the raw hotlink below */
-      });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [agentId, photos.map((p) => p.driveFileId).join(",")]);
-
-  // "available" only (2026-11-06) — see EmailPhotosPanel's openPicker above
-  // for why: a used photo shouldn't be offered in this picker at all anymore.
-  async function openPicker() {
-    setPickerOpen(true);
-    setPickerTab("library");
-    setError(null);
-    setMediaError(null);
-    try {
-      setMediaOptions(await listMarketingMedia({ data: { agentId, status: "available" } }));
-    } catch (e) {
-      setMediaError(e instanceof Error ? e.message : String(e));
-    }
-  }
-
-  async function openDriveTab() {
-    setPickerTab("drive");
-    try {
-      const res = await listAgentDriveMedia({ data: { agentId, status: "all" } });
-      setDriveOptions(res.files);
-      setDriveOptionsError(null);
-      if (res.files.length) {
-        getDriveThumbnails({ data: { agentId, fileIds: res.files.map((f) => f.id) } })
-          .then((r) => setDriveThumbs((prev) => ({ ...prev, ...r.thumbnails })))
-          .catch(() => {});
-      }
-    } catch (e) {
-      setDriveOptions([]);
-      setDriveOptionsError(e instanceof Error ? e.message : String(e));
-    }
-  }
-
-  async function addFromLibrary(mediaId: string) {
-    setBusy(true);
-    setError(null);
-    try {
-      await addReelPhotoFromLibrary({ data: { agentId, postId: post.id, mediaId } });
-      setPickerOpen(false);
-      onChanged();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function addFromDrive(file: DriveFile) {
-    setBusy(true);
-    setError(null);
-    try {
-      await addReelPhotoFromDrive({
-        data: { agentId, postId: post.id, driveFileId: file.id, thumbnailUrl: file.thumbnailUrl },
-      });
-      setPickerOpen(false);
-      onChanged();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function removePhoto(photoId: string) {
-    setBusy(true);
-    setError(null);
-    try {
-      await removeReelPhoto({ data: { agentId, postId: post.id, photoId } });
-      onChanged();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function saveInstructions(photoId: string) {
-    const value = drafts[photoId];
-    if (value === undefined) return;
-    setBusy(true);
-    setError(null);
-    try {
-      await updateReelPhotoInstructions({
-        data: { agentId, postId: post.id, photoId, publishingInstructions: value },
-      });
-      onChanged();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  // Same text-overlay entry point and library-only gating as
-  // EmailPhotosPanel's equivalent above — see its comment for why.
-  const [editingPhotoId, setEditingPhotoId] = useState<string | null>(null);
-
-  async function replacePhoto(old: ReelPhoto, result: { id: string; url: string }) {
-    setBusy(true);
-    setError(null);
-    try {
-      await removeReelPhoto({ data: { agentId, postId: post.id, photoId: old.id } });
-      const added = await addReelPhotoFromLibrary({ data: { agentId, postId: post.id, mediaId: result.id } });
-      const newEntry = added.photos[added.photos.length - 1];
-      if (newEntry && old.publishingInstructions.trim()) {
-        await updateReelPhotoInstructions({
-          data: { agentId, postId: post.id, photoId: newEntry.id, publishingInstructions: old.publishingInstructions },
-        });
-      }
-      setEditingPhotoId(null);
-      onChanged();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function removeLegacyPhoto() {
-    setBusy(true);
-    setError(null);
-    try {
-      await setPostMedia({ data: { agentId, postId: post.id, mediaId: null } });
-      onChanged();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  return (
-    <div className="mb-3">
-      {legacyUrl && (
-        <div className="mb-3 rounded-2xl border border-border bg-muted p-3">
-          <p className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-            Photo (added before multi-photo support)
-          </p>
-          <div className="overflow-hidden rounded-xl border border-border">
-            {post.metadata?.media_type === "video" ? (
-              <video src={legacyUrl} controls className="max-h-56 w-full object-contain" />
-            ) : (
-              <img src={legacyUrl} alt="" className="max-h-56 w-full object-contain" />
-            )}
-          </div>
-          <button
-            onClick={removeLegacyPhoto}
-            disabled={busy}
-            className="mt-2 text-xs font-semibold text-destructive hover:underline disabled:opacity-50"
-          >
-            Remove — I'll add new photos below instead
-          </button>
-        </div>
-      )}
-
-      {photos.length > 0 && (
-        <div className="mb-3 grid gap-3 sm:grid-cols-3">
-          {photos.map((p, photoIndex) => {
-            const displayUrl = p.driveFileId ? (driveThumbs[p.driveFileId] ?? p.url) : p.url;
-            const thisPhotoFailed = !!p.driveFileId && failedDriveThumbs.has(p.driveFileId);
-            const libraryFailed = p.source === "library" && failedLibraryThumbs.has(p.id);
-            return (
-              <div key={p.id} className="rounded-2xl border border-border bg-muted p-2">
-                <div className="overflow-hidden rounded-xl border border-border">
-                  {p.mediaType === "video" ? (
-                    <video src={p.url} controls className="aspect-square w-full object-cover" />
-                  ) : thisPhotoFailed ? (
-                    <div className="flex aspect-square w-full flex-col items-center justify-center gap-1 p-2 text-center text-[10px] text-muted-foreground">
-                      <span>Couldn't load this photo from Drive</span>
-                    </div>
-                  ) : libraryFailed ? (
-                    <div className="flex aspect-square w-full flex-col items-center justify-center gap-1 p-2 text-center text-[10px] text-muted-foreground">
-                      <span>Couldn't preview this photo</span>
-                    </div>
-                  ) : (
-                    <img
-                      src={displayUrl}
-                      alt=""
-                      className="aspect-square w-full object-cover"
-                      onError={() => {
-                        if (p.driveFileId) setFailedDriveThumbs((s) => new Set(s).add(p.driveFileId!));
-                        else setFailedLibraryThumbs((s) => new Set(s).add(p.id));
-                      }}
-                    />
-                  )}
-                </div>
-                <p className="mt-1 text-[10px] uppercase tracking-wide text-muted-foreground">
-                  {p.source === "library" ? "Media Library" : "Google Drive"}
-                </p>
-                <textarea
-                  value={drafts[p.id] ?? p.publishingInstructions}
-                  onChange={(e) => setDrafts((d) => ({ ...d, [p.id]: e.target.value }))}
-                  onBlur={() => saveInstructions(p.id)}
-                  placeholder="Publishing instructions (optional) — e.g. use as slide 2"
-                  className="mt-2 min-h-[50px] w-full rounded-lg border border-border bg-glass px-2 py-1.5 text-xs outline-none"
-                  disabled={busy}
-                />
-                <div className="mt-1 flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    {p.url && (
-                      <button
-                        onClick={() =>
-                          downloadRemoteFile(
-                            displayUrl ?? p.url!,
-                            displayUrl?.startsWith("data:")
-                              ? "photo.jpg"
-                              : filenameFromTitle(
-                                  post.title,
-                                  p.url!,
-                                  photos.length > 1 ? `${photoIndex + 1}` : undefined,
-                                ),
-                          )
-                        }
-                        className="text-[11px] font-semibold text-muted-foreground hover:text-foreground hover:underline"
-                      >
-                        ⬇ Download
-                      </button>
-                    )}
-                    {p.source === "library" && (
-                      <button
-                        onClick={() => setEditingPhotoId(p.id)}
-                        disabled={busy}
-                        className="text-[11px] font-semibold text-muted-foreground hover:text-foreground hover:underline disabled:opacity-50"
-                      >
-                        ✏️ Add Text
-                      </button>
-                    )}
-                  </div>
-                  <button
-                    onClick={() => removePhoto(p.id)}
-                    disabled={busy}
-                    className="text-[11px] font-semibold text-destructive hover:underline disabled:opacity-50"
-                  >
-                    Remove photo
-                  </button>
-                </div>
-                {editingPhotoId === p.id && (
-                  <TextOverlayEditor
-                    agentId={agentId}
-                    mediaUrl={p.url}
-                    mediaType={p.mediaType === "video" ? "video" : "photo"}
-                    suggestions={[]}
-                    onClose={() => setEditingPhotoId(null)}
-                    onReplaced={(result) => replacePhoto(p, result)}
-                  />
-                )}
-              </div>
-            );
-          })}
-        </div>
-      )}
-
-      {error && <p className="mb-2 text-xs rounded bg-destructive px-1.5 py-0.5 text-white">{error}</p>}
-
-      {photos.length < MAX_PHOTOS && (
-        <Button variant="secondary" onClick={openPicker} disabled={busy}>
-          {photos.length === 0 && !legacyUrl ? "Add photo" : "Add another photo"} ({photos.length}/{MAX_PHOTOS})
-        </Button>
-      )}
-
-      {pickerOpen && (
-        <div className="mt-3 rounded-2xl border border-border bg-background/40 p-4">
-          <div className="flex items-center justify-between gap-3">
-            <p className="text-sm font-semibold">Add a photo to this Reel</p>
-            <Button variant="secondary" onClick={() => setPickerOpen(false)}>
-              Close
-            </Button>
-          </div>
-
-          <div className="mt-3 flex flex-wrap gap-2 border-b border-border pb-3">
-            <button
-              onClick={() => setPickerTab("library")}
-              className={`rounded-full px-3 py-1 text-xs font-semibold transition-colors ${
-                pickerTab === "library"
-                  ? "bg-primary text-primary-foreground"
-                  : "bg-muted text-muted-foreground hover:text-foreground"
-              }`}
-            >
-              Media Library
-            </button>
-            {driveFolderId && (
-              <button
-                onClick={openDriveTab}
-                className={`rounded-full px-3 py-1 text-xs font-semibold transition-colors ${
-                  pickerTab === "drive"
-                    ? "bg-primary text-primary-foreground"
-                    : "bg-muted text-muted-foreground hover:text-foreground"
-                }`}
-              >
-                Google Drive
-              </button>
-            )}
-          </div>
-
-          {pickerTab === "library" && (
-            <div className="mt-3">
-              {mediaError && (
-                <div className="mb-2 flex items-center justify-between gap-2 rounded-lg bg-destructive/10 px-3 py-2">
-                  <p className="text-xs rounded bg-destructive px-1.5 py-0.5 text-white">
-                    Couldn't load your library — {mediaError}
-                  </p>
-                  <button onClick={openPicker} className="shrink-0 text-xs font-semibold text-primary hover:underline">
-                    Retry
-                  </button>
-                </div>
-              )}
-              {mediaOptions === null && !mediaError && <p className="text-xs text-muted-foreground">Loading…</p>}
-              {mediaOptions === null && mediaError && (
-                <p className="text-xs text-muted-foreground">Nothing loaded yet — tap Retry above.</p>
-              )}
-              {mediaOptions !== null && mediaOptions.length === 0 && (
-                <p className="text-xs text-muted-foreground">
-                  No photos or videos uploaded for this agent yet — add some on the Media tab.
-                </p>
-              )}
-              {mediaOptions !== null && mediaOptions.length > 0 && (
-                <div className="grid grid-cols-3 gap-2 sm:grid-cols-4">
-                  {/* Only "available" photos are fetched now (see openPicker
-                      above) — a used photo never shows up here, per Mike
-                      (2026-11-06). */}
-                  {mediaOptions.map((m) => {
-                    const isSelected = photos.some((p) => p.source === "library" && p.url === m.url);
-                    const badge = isSelected ? "Added" : null;
-                    const failed = failedLibraryThumbs.has(m.id);
-                    return (
-                      <button
-                        key={m.id}
-                        onClick={() => addFromLibrary(m.id)}
-                        disabled={busy}
-                        className={`relative overflow-hidden rounded-xl border transition-colors disabled:opacity-50 ${
-                          isSelected ? "border-primary" : "border-border hover:border-primary"
-                        }`}
-                      >
-                        {m.media_type === "video" ? (
-                          m.thumbnail_url ? (
-                            <img src={m.thumbnail_url} alt="" className="aspect-square w-full object-cover" />
-                          ) : m.url ? (
-                            <video
-                              src={m.url}
-                              className="aspect-square w-full object-cover"
-                              muted
-                              playsInline
-                              preload="metadata"
-                            />
-                          ) : (
-                            <div className="flex aspect-square w-full items-center justify-center bg-muted text-[10px] text-muted-foreground">
-                              video
-                            </div>
-                          )
-                        ) : m.url && !failed ? (
-                          <img
-                            src={m.url}
-                            alt={m.caption ?? ""}
-                            className="aspect-square w-full object-cover"
-                            onError={() => setFailedLibraryThumbs((s) => new Set(s).add(m.id))}
-                          />
-                        ) : (
-                          <div className="flex aspect-square w-full flex-col items-center justify-center gap-1 bg-muted p-1 text-center text-[10px] text-muted-foreground">
-                            <span>photo</span>
-                            {m.caption && <span className="max-h-6 overflow-hidden">{m.caption}</span>}
-                          </div>
-                        )}
-                        {badge && (
-                          <span className="absolute bottom-1 left-1 rounded-full bg-background/90 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-foreground">
-                            {badge}
-                          </span>
-                        )}
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-          )}
-
-          {pickerTab === "drive" && (
-            <div className="mt-3">
-              {driveOptionsError && (
-                <div className="mb-2 flex items-center justify-between gap-2 rounded-lg bg-destructive/10 px-3 py-2">
-                  <p className="text-xs rounded bg-destructive px-1.5 py-0.5 text-white">{driveOptionsError}</p>
-                  <button
-                    onClick={openDriveTab}
-                    className="shrink-0 text-xs font-semibold text-primary hover:underline"
-                  >
-                    Retry
-                  </button>
-                </div>
-              )}
-              {!driveOptionsError && driveOptions === null && <p className="text-xs text-muted-foreground">Loading…</p>}
-              {!driveOptionsError && driveOptions !== null && driveOptions.length === 0 && (
-                <p className="text-xs text-muted-foreground">No photos or videos found in this agent's Drive folder.</p>
-              )}
-              {driveOptions !== null && driveOptions.length > 0 && (
-                <div className="grid grid-cols-3 gap-2 sm:grid-cols-4">
-                  {driveOptions.map((f) => {
-                    const thumbSrc = driveThumbs[f.id] ?? f.thumbnailUrl;
-                    const thumbFailed = failedDriveThumbs.has(f.id);
-                    const isUsed = !!f.usedAt;
-                    const isSelected = photos.some((p) => p.driveFileId === f.id);
-                    const badge = isSelected ? "Added" : isUsed ? "Used" : null;
-                    return (
-                      <button
-                        key={f.id}
-                        onClick={() => addFromDrive(f)}
-                        disabled={busy}
-                        className={`relative overflow-hidden rounded-xl border transition-colors disabled:opacity-50 ${
-                          isSelected
-                            ? "border-primary"
-                            : isUsed
-                              ? "border-border opacity-50 hover:opacity-80"
-                              : "border-border hover:border-primary"
-                        }`}
-                      >
-                        {f.isVideo ? (
-                          <video src={thumbSrc} className="aspect-square w-full object-cover" />
-                        ) : thumbFailed ? (
-                          <div className="flex aspect-square w-full flex-col items-center justify-center gap-1 bg-muted p-1 text-center text-[10px] text-muted-foreground">
-                            <span>photo</span>
-                            <span className="max-h-6 overflow-hidden">{f.name}</span>
-                          </div>
-                        ) : (
-                          <img
-                            src={thumbSrc}
-                            alt={f.name}
-                            className="aspect-square w-full object-cover"
-                            onError={() => setFailedDriveThumbs((s) => new Set(s).add(f.id))}
-                          />
-                        )}
-                        {badge && (
-                          <span className="absolute bottom-1 left-1 rounded-full bg-background/90 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-foreground">
-                            {badge}
-                          </span>
-                        )}
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-          )}
-        </div>
-      )}
-    </div>
-  );
-}
-
-function PostCard({
-  post,
-  agentId,
-  driveFolderId,
-  onChanged,
-}: {
-  post: Post;
-  agentId: string;
-  driveFolderId: string | null;
-  onChanged: () => void;
-}) {
-  const [draft, setDraft] = useState(post.content);
-  // Edit and Flag/feedback used to be two separate buttons with two
-  // separate panels — MERGED (2026-09-29) per Mike: "Make EDIT/FLAG
-  // FEEDBACK one button. so when you click it you can edit the words
-  // directly speak or type in Place the edit feature just above the A/I
-  // part where you can get it feedback. Regardless of whether they edit
-  // the post themselves and rewrite it or spek into the mic or A/I to give
-  // it feedback it needs to save and get smarter for the user of this
-  // profile." One button now opens one panel: a direct-edit box (with mic
-  // dictation) on top, the existing AI-feedback section right below it.
-  // All three paths — direct Save, AI Rewrite, and feedback-only Submit —
-  // write to feedback_history so fetchLearnedFeedback picks them up (the
-  // direct-edit path logs via updateMarketingPost itself, server-side, see
-  // marketing.ts).
-  const [editorOpen, setEditorOpen] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [saveError, setSaveError] = useState<string | null>(null);
-  // Added 2026-11-04 per Mike: "we need a place where the admin or user can
-  // delete a certain post if they do not like concept. They can then
-  // rescan a photo to add new concepts. But for any post we need the
-  // ability to do that." Previously there was no way to remove a single
-  // post outright — only Approve/Flag/Rewrite it, or delete the WHOLE
-  // month's batch at once (MonthWorkspace's own Delete button, further
-  // up). Same inline arm/confirm pattern as every other destructive action
-  // in this app (no native confirm() dialog).
-  const [deleteArmed, setDeleteArmed] = useState(false);
-  const [deleting, setDeleting] = useState(false);
-  // Copy (2026-11-17) — per Mike, off a Word-paste screenshot showing
-  // literal "**bold**"/"---" from a video script: "we need the scripts to
-  // be formatted so we can copy and paste them into a word document." See
-  // FormattedContent/copyFormattedContent above.
-  const [copied, setCopied] = useState(false);
-  async function handleCopy() {
-    try {
-      await copyFormattedContent(post.content);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2500);
-    } catch {
-      // Convenience button — fail silently rather than surface a scary
-      // error over a denied/unavailable clipboard permission.
-    }
-  }
-
-  async function deletePost() {
-    if (!deleteArmed) {
-      setDeleteArmed(true);
-      return;
-    }
-    setDeleting(true);
-    setSaveError(null);
-    try {
-      await deleteGeneratedPost({ data: { agentId, postId: post.id } });
-      onChanged();
-    } catch (e) {
-      setSaveError(e instanceof Error ? e.message : String(e));
-      setDeleting(false);
-      setDeleteArmed(false);
-    }
-  }
-  // Post's own single-photo picker — Media Library + Google Drive (if
-  // enabled) only. Stock Photos (Unsplash) was dropped from here 2026-09-21
-  // per Mike ("No need for stock photos here. But they do need ability to
-  // choose for google drive if enabled.") — posts always have their own
-  // Drive/library photos to draw from, so there was never really a need for
-  // stock photos on a post the way there was for an email. Emails now have
-  // their own separate multi-photo flow — see EmailPhotosPanel below, which
-  // still offers Stock Photos since that's genuinely useful there.
-  const [pickerOpen, setPickerOpen] = useState(false);
-  const [pickerTab, setPickerTab] = useState<"library" | "drive">("library");
-  const [mediaOptions, setMediaOptions] = useState<MediaRow[] | null>(null);
-  const [mediaError, setMediaError] = useState<string | null>(null);
-  const [mediaBusy, setMediaBusy] = useState(false);
-  const [driveOptions, setDriveOptions] = useState<DriveFile[] | null>(null);
-  const [driveOptionsError, setDriveOptionsError] = useState<string | null>(null);
-  // Real Drive thumbnails fetched server-side with the app's own Drive auth
-  // (see getDriveThumbnails in marketing.ts) — keyed by file id, filled in a
-  // beat after the picker opens. Falls back to the raw (often-broken, now
-  // that folders are privately shared rather than "anyone with the link")
-  // drive.google.com hotlink until each one arrives, and to a filename
-  // placeholder (failedDriveThumbs) if even that fails.
-  const [driveThumbs, setDriveThumbs] = useState<Record<string, string | null>>({});
-  const [failedDriveThumbs, setFailedDriveThumbs] = useState<Set<string>>(new Set());
-  // Same idea as failedDriveThumbs, for the Media Library grid — added
-  // 2026-09-30 per Mike: "in the photo library, you see some photos
-  // missing... I clicked on one and it changed out the image." The photo
-  // was always real and selectable; a plain <img> with no onError just
-  // renders blank when the browser can't decode it (almost always an
-  // iPhone HEIC photo — Chrome can't display HEIC in an <img> the way
-  // Safari can), so this tracks which ones failed to show a clear
-  // placeholder instead of a blank box.
-  const [failedLibraryThumbs, setFailedLibraryThumbs] = useState<Set<string>>(new Set());
-  // Feedback — real chat thread (2026-11-24), replacing the old one-shot
-  // "type feedback -> full regenerate -> panel closes" flow. See
-  // sendPostFeedbackMessage in marketing.ts for the full backstory. Loaded
-  // lazily the first time the panel opens (not on every card render, since
-  // most posts' panels never open), and kept loaded across close/reopen of
-  // this same card instance so toggling the panel doesn't re-fetch.
-  const [feedbackMessages, setFeedbackMessages] = useState<ChatMessageRow[]>([]);
-  const [feedbackLoaded, setFeedbackLoaded] = useState(false);
-  const [feedbackDraft, setFeedbackDraft] = useState("");
-  const [feedbackSending, setFeedbackSending] = useState(false);
-  const [feedbackError, setFeedbackError] = useState<string | null>(null);
-  const [feedbackClearArmed, setFeedbackClearArmed] = useState(false);
-
-  useEffect(() => {
-    if (!editorOpen || feedbackLoaded) return;
-    listPostFeedbackThread({ data: { agentId, postId: post.id } })
-      .then((msgs) => {
-        setFeedbackMessages(msgs);
-        setFeedbackLoaded(true);
-      })
-      .catch(() => setFeedbackLoaded(true)); // fail open to an empty thread rather than block the panel
-  }, [editorOpen, feedbackLoaded, agentId, post.id]);
-
-  async function sendFeedbackMessage() {
-    const message = feedbackDraft.trim();
-    if (!message || feedbackSending) return;
-    setFeedbackSending(true);
-    setFeedbackError(null);
-    const optimistic: ChatMessageRow = {
-      id: `optimistic-${Date.now()}`,
-      role: "user",
-      content: message,
-      mode: "post_feedback",
-      metadata: null,
-      created_at: new Date().toISOString(),
+  function copyProfile(id: string) {
+    if (!profile) return;
+    const done = () => {
+      setCopiedId(id);
+      setTimeout(() => setCopiedId((cur) => (cur === id ? null : cur)), 2500);
     };
-    setFeedbackMessages((prev) => [...prev, optimistic]);
-    setFeedbackDraft("");
-    try {
-      const res = await sendPostFeedbackMessage({ data: { agentId, postId: post.id, message } });
-      setFeedbackMessages((prev) => [...prev, res.reply]);
-      if (res.revisedContent) onChanged();
-    } catch (e) {
-      setFeedbackError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setFeedbackSending(false);
+    if (navigator.clipboard?.writeText) {
+      navigator.clipboard
+        .writeText(profile)
+        .then(done)
+        .catch(() => {});
     }
   }
 
-  async function clearFeedbackThread() {
-    if (!feedbackClearArmed) {
-      setFeedbackClearArmed(true);
-      return;
-    }
-    setFeedbackClearArmed(false);
-    try {
-      await clearPostFeedbackThread({ data: { agentId, postId: post.id } });
-      setFeedbackMessages([]);
-    } catch (e) {
-      setFeedbackError(e instanceof Error ? e.message : String(e));
-    }
+  function downloadProfile() {
+    if (!profile) return;
+    const name = (basics.fullName.trim() || "Agent").replace(/\s+/g, "-");
+    const blob = new Blob([profile], { type: "text/plain;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${name}-Voice-DNA.txt`;
+    a.style.display = "none";
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(() => {
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+    }, 500);
   }
 
-  // Added 2026-09-29 per Mike: "you could rescan the photo." Re-fetches
-  // whatever photo is currently on this post and asks for a fresh caption,
-  // separate from Scan photos' own "get new photos" action above. WIDENED
-  // same day, follow-up per Mike ("scan photo featur is missing form
-  // this" on a regular content-calendar post) — this originally only
-  // showed on posts Photo Scan itself created; now it shows for any post
-  // that has a photo attached at all, however that photo got there.
-  const [regenerating, setRegenerating] = useState(false);
-  const hasRescannablePhoto = !!(post.metadata?.drive_file_id || post.metadata?.media_url);
-  // Text-overlay editor entry point for a plain post's single photo/video —
-  // library/Unsplash-sourced only, same reasoning as EmailPhotosPanel's
-  // equivalent (compositeTextOnPhoto needs anonymous-CORS-friendly source
-  // images, which a Drive hotlink generally isn't). Saving just points this
-  // post at the new derived media via the same setPostMedia the picker
-  // already uses — no new "replace" endpoint needed.
-  const [editingPhotoOpen, setEditingPhotoOpen] = useState(false);
-  async function replaceSinglePhoto(result: { id: string; url: string }) {
-    setBusy(true);
-    setSaveError(null);
-    try {
-      await setPostMedia({ data: { agentId, postId: post.id, mediaId: result.id } });
-      setEditingPhotoOpen(false);
-      onChanged();
-    } catch (e) {
-      setSaveError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setBusy(false);
-    }
+  function restart() {
+    killMic();
+    setAnswers(emptyAnswers());
+    setProfile("");
+    setGenError(null);
+    setSaveStatus(null);
+    setCurrentQuestion(0);
+    setStage("basics");
   }
 
-  useEffect(() => {
-    setDraft(post.content);
-  }, [post.content]);
-
-  // Fetches an authenticated thumbnail for the photo ALREADY ATTACHED to
-  // this post, not just the ones in the picker grid — added 2026-09-29.
-  // The picker-grid fix above (driveThumbs/getDriveThumbnails) only ever
-  // ran once the picker was opened, so the main photo shown on the card
-  // itself — rendered directly from post.metadata.drive_thumbnail_url,
-  // the same raw drive.google.com hotlink that 403s now that folders are
-  // privately shared — was still a blank box. Found while widening the
-  // Rescan/HEIC fixes above, which are drive_file_id-driven and would
-  // otherwise still show an empty photo for the exact posts they just
-  // fixed the caption for.
-  useEffect(() => {
-    const fileId = post.metadata?.drive_file_id;
-    if (!fileId || driveThumbs[fileId] !== undefined) return;
-    getDriveThumbnails({ data: { agentId, fileIds: [fileId] } })
-      .then((res) => setDriveThumbs((cur) => ({ ...cur, ...res.thumbnails })))
-      .catch(() => {
-        /* leave it unset — falls back to the raw hotlink below */
-      });
-  }, [post.metadata?.drive_file_id, agentId]);
-
-  // Branches on media type (2026-11-14) — per Mike's report, "Rescan this
-  // photo" on a video post used to hit regeneratePhotoScanCaption, which
-  // fetches the attached media server-side and hands it straight to
-  // Claude's vision API, so it errored with "Claude can't read [this]
-  // directly" (that function's real message, confusingly phrased around
-  // HEIC/HEIF, which is what prompted his report). A video has to go
-  // through the browser first (extractVideoFrames — no video decoder on
-  // this server), so a video post takes a 3-step client path instead:
-  // extract frames, caption them (captionVideoFrames), write the result
-  // onto the post (applyRegeneratedVideoCaption). A photo post is
-  // unchanged — still the original 1-call path.
-  async function regenerateCaption() {
-    setRegenerating(true);
-    setSaveError(null);
-    try {
-      const videoUrl = post.metadata?.media_type === "video" ? post.metadata?.media_url : undefined;
-      if (videoUrl) {
-        const frames = await extractVideoFrames(videoUrl, 5);
-        // media_id (when this video came from the Media Library) lets the
-        // caption call look up any notes the agent added — see
-        // captionVideoFrames in marketing.ts.
-        const caption = await captionVideoFrames({
-          data: { agentId, frames, ...(post.metadata?.media_id ? { mediaId: post.metadata.media_id } : {}) },
-        });
-        await applyRegeneratedVideoCaption({
-          data: { agentId, postId: post.id, title: caption.description, content: caption.suggestedPost },
-        });
-      } else {
-        await regeneratePhotoScanCaption({ data: { agentId, postId: post.id } });
-      }
-      onChanged();
-    } catch (e) {
-      setSaveError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setRegenerating(false);
-    }
+  if (stage === "loading") {
+    return (
+      <AppShell>
+        <div className="mt-16 text-center text-sm text-muted-foreground">Loading your profile…</div>
+      </AppShell>
+    );
   }
 
-  async function approve() {
-    setBusy(true);
-    setSaveError(null);
-    try {
-      await updateMarketingPost({ data: { agentId, postId: post.id, status: "approved" } });
-      onChanged();
-    } catch (e) {
-      setSaveError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function saveEdit() {
-    setBusy(true);
-    setSaveError(null);
-    try {
-      await updateMarketingPost({ data: { agentId, postId: post.id, content: draft } });
-      // Deliberately leave the panel open — Mike wants direct edit and AI
-      // feedback in the same place regardless of which one gets used, so
-      // saving a manual edit doesn't have to end the visit; "Done" below is
-      // what closes it.
-      onChanged();
-    } catch (e) {
-      setSaveError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  // The old one-shot "Submit feedback" (rewritePostContent) lived here —
-  // replaced 2026-11-24 by the real chat thread above (sendFeedbackMessage),
-  // per Mike: "The user experience for the feedback tool should be no
-  // different than it is in Claude." See sendPostFeedbackMessage in
-  // marketing.ts for the full redesign.
-
-  // Fixed 2026-09-29 per Mike's "empty photo slots" report: this used to
-  // fetch once ever (`if (!mediaOptions)`) and, on any failure, silently set
-  // mediaOptions to [] — indistinguishable from a genuinely empty library
-  // and never retried again for the rest of the card's life. Now it always
-  // refetches on open (so a just-picked photo drops off the list and a
-  // freshly-added one shows up) and a failure leaves whatever was already
-  // loaded on screen instead of blanking it, with a visible Retry.
-  // WIDENED 2026-09-29 per Mike: "grey out photos that are already be used
-  // or selected so everyone knows" — fetched every status so used photos
-  // could show greyed out instead of disappearing.
-  // REVERSED 2026-11-06 per Mike: that made the picker noisy — "when a
-  // photo is used it should not appear under this photo library at all,
-  // only in used... right now all used photos are appearing making it
-  // harder to see which we used in past." Back to "available" only; the
-  // Media tab's own Used filter is where to go look at past-used photos.
-  async function openPicker() {
-    setPickerOpen(true);
-    setPickerTab("library");
-    setMediaError(null);
-    try {
-      const list = await listMarketingMedia({ data: { agentId, status: "available" } });
-      setMediaOptions(list);
-    } catch (e) {
-      setMediaError(e instanceof Error ? e.message : String(e));
-    }
-  }
-
-  async function pickMedia(mediaId: string | null) {
-    setMediaBusy(true);
-    setSaveError(null);
-    try {
-      await setPostMedia({ data: { agentId, postId: post.id, mediaId } });
-      setPickerOpen(false);
-      onChanged();
-    } catch (e) {
-      setSaveError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setMediaBusy(false);
-    }
-  }
-
-  // Google Drive tab of the picker — added 2026-09-18 per Mike's request
-  // ("when changing a photo for one of the posts we need to add a button to
-  // check google drive photos too"). Reuses the same listing the Google
-  // Drive tab already calls, so it's the exact same set of files, minus
-  // whatever's already been moved to that folder's "used" subfolder.
-  // Same always-refetch fix as openPicker above, plus kicks off the real-
-  // thumbnail batch fetch (getDriveThumbnails) once the file list is in —
-  // best-effort, the grid renders immediately off the list and thumbnails
-  // fill in as they arrive rather than blocking the tab on N round trips.
-  // WIDENED 2026-09-29 — same reasoning as openPicker above: status "all"
-  // instead of the default "available" so used Drive files come back too
-  // (with usedAt set), to grey out instead of hide.
-  async function openDriveTab() {
-    setPickerTab("drive");
-    try {
-      const res = await listAgentDriveMedia({ data: { agentId, status: "all" } });
-      setDriveOptions(res.files);
-      setDriveOptionsError(null);
-      if (res.files.length) {
-        getDriveThumbnails({ data: { agentId, fileIds: res.files.map((f) => f.id) } })
-          .then((r) => setDriveThumbs((prev) => ({ ...prev, ...r.thumbnails })))
-          .catch(() => {
-            // Best-effort only — thumbnails just stay on the raw-hotlink/
-            // placeholder fallback in render.
-          });
-      }
-    } catch (e) {
-      setDriveOptions([]);
-      setDriveOptionsError(e instanceof Error ? e.message : String(e));
-    }
-  }
-
-  async function pickDriveFile(file: DriveFile) {
-    setMediaBusy(true);
-    setSaveError(null);
-    try {
-      await setPostDrivePhoto({
-        data: { agentId, postId: post.id, driveFileId: file.id, thumbnailUrl: file.thumbnailUrl },
-      });
-      setPickerOpen(false);
-      onChanged();
-    } catch (e) {
-      setSaveError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setMediaBusy(false);
-    }
-  }
-
-  // FIXED 2026-12-06 per Mike: "the videos label reels. Right now they're
-  // still labeled posts." A scanned-from-footage Reel (metadata.media_type
-  // === "video") and a Canva-template Reel (metadata.canva_link) are both
-  // content_type "post" rows underneath — categorizePost above already
-  // buckets either one as "Reels" for the docx export, but this card's own
-  // header badge never got the same update when the real-footage Reel path
-  // was added, so it kept falling through to the generic "Post" label.
-  // Same test as categorizePost, reused here so the two can never disagree.
-  const isReelLike =
-    !!post.metadata?.canva_link ||
-    post.metadata?.media_type === "video" ||
-    post.metadata?.source === "library_photo_reel_scan";
-  const typeLabel =
-    post.content_type === "email"
-      ? "Email"
-      : post.content_type === "video"
-        ? "Video script"
-        : post.content_type === "post" && isReelLike
-          ? "Reel"
-          : "Post";
-  // A Reel is a content_type "post" row with a canva_link (same test as
-  // categorizePost above) — it gets its own multi-photo flow (see
-  // ReelPhotosPanel) instead of the single-photo block just below, added
-  // 2026-09-30 per Mike: "Canva posts should have ability to add multiple
-  // posts to it since it's a reel." Deliberately narrower than isReelLike
-  // above — a real scanned video already has its own correct <video>
-  // preview in the plain "post" branch below, so it doesn't need (and
-  // shouldn't get) ReelPhotosPanel's multi-photo-grid editing flow.
-  const isReel = post.content_type === "post" && !!post.metadata?.canva_link;
-  const photoUrl = post.metadata?.media_url || post.metadata?.drive_thumbnail_url || null;
-  // The IMAGE actually rendered for a Drive-sourced photo — prefers the
-  // authenticated thumbnail fetched above over the raw (now-broken) hotlink
-  // in photoUrl. Videos aren't included: a video needs its real stream URL,
-  // not a still-frame thumbnail, so photoUrl is used as-is for those.
-  const driveFileId = post.metadata?.drive_file_id;
-  const mainPhotoFailed = !!driveFileId && failedDriveThumbs.has(driveFileId);
-  const displayPhotoUrl = driveFileId ? (driveThumbs[driveFileId] ?? photoUrl) : photoUrl;
-
-  // ADDED 2026-12-07 per Mike: "you can't edit [a carousel]... you need to
-  // be able to switch out the photos and edit the text through each photo
-  // of the carousel." Was a read-only slide strip until now (see the old
-  // comment this replaced) — this adds a per-slide edit affordance: swap
-  // that one slide's photo and/or rewrite its text, then re-composite just
-  // that slide and save it back (updateCarouselSlide, marketing.ts) without
-  // touching any other slide. `carouselMedia` is fetched once, lazily, the
-  // first time any slide's editor is opened on this card (no status filter
-  // — unlike the picker elsewhere, this needs to find a slide's OWN current
-  // photo even if that photo is already marked "used," not just the
-  // available pool).
-  const [carouselMedia, setCarouselMedia] = useState<MediaRow[] | null>(null);
-  const [carouselMediaError, setCarouselMediaError] = useState<string | null>(null);
-  const [editingSlideIndex, setEditingSlideIndex] = useState<number | null>(null);
-  const [slideTextDraft, setSlideTextDraft] = useState("");
-  // Added 2026-12-07 per Mike: "Is it see-through? Is it the white box? Is
-  // it black? ... should be able to be edited per slide as well." Same
-  // 4-preset picker the Reel text editor already has (see OverlayStyle/
-  // overlayTextStyle above) — defaults to "box" to match every slide's
-  // look before this existed.
-  const [slideStyleDraft, setSlideStyleDraft] = useState<OverlayStyle>("box");
-  const [slidePhotoPickerOpen, setSlidePhotoPickerOpen] = useState(false);
-  const [slideBusy, setSlideBusy] = useState(false);
-  const [slideError, setSlideError] = useState<string | null>(null);
-  // "Rescan this carousel" — added 2026-12-07 directly per Mike: "what if
-  // they just don't like that photo in general... rescan the carousel and
-  // the whole concept. No differently than we can rescan a photo." A
-  // carousel-wide sibling to the per-slide editor just above: one button
-  // that gets a completely fresh caption + fresh text for every slide at
-  // once (regenerateCarouselConcept, marketing.ts), re-composites each
-  // slide with that new text over its CURRENT photo and style, and saves
-  // all of it back in one shot (replaceCarouselConcept).
-  const [carouselRescanBusy, setCarouselRescanBusy] = useState(false);
-  const [carouselRescanError, setCarouselRescanError] = useState<string | null>(null);
-
-  async function ensureCarouselMediaLoaded(): Promise<MediaRow[]> {
-    if (carouselMedia) return carouselMedia;
-    const rows = await listMarketingMedia({ data: { agentId } });
-    setCarouselMedia(rows);
-    return rows;
-  }
-
-  async function openSlideEditor(index: number, currentText: string) {
-    const slide = (post.metadata?.carousel_slides ?? [])[index];
-    setEditingSlideIndex(index);
-    setSlideTextDraft(currentText);
-    setSlideStyleDraft((slide?.style as OverlayStyle | undefined) ?? "box");
-    setSlidePhotoPickerOpen(false);
-    setSlideError(null);
-    try {
-      await ensureCarouselMediaLoaded();
-    } catch (e) {
-      setCarouselMediaError(e instanceof Error ? e.message : String(e));
-    }
-  }
-
-  // Re-composites slide `index` with either a newly-picked photo
-  // (newMediaId/newPhotoUrl) or its existing one, the edited text draft (or
-  // its existing text), and the chosen style, then persists just that one
-  // slide. The slide's OWN current photo is looked up by mediaId from
-  // carouselMedia's un-composited agent_photos.url — never from the
-  // slide's own imageUrl, which already has the OLD text baked onto it;
-  // re-compositing new text onto an already-composited image would stack
-  // two layers of text on top of each other instead of replacing it.
-  async function saveSlideEdit(index: number, newMediaId?: string, newPhotoUrl?: string) {
-    const slide = (post.metadata?.carousel_slides ?? [])[index];
-    if (!slide) return;
-    const mediaId = newMediaId ?? slide.mediaId ?? null;
-    let rawUrl = newPhotoUrl;
-    if (!rawUrl) {
-      const found = mediaId ? carouselMedia?.find((m) => m.id === mediaId) : undefined;
-      rawUrl = found?.url ?? undefined;
-      if (!rawUrl) {
-        setSlideError("Can't find this slide's original photo anymore — pick a different one instead.");
-        return;
-      }
-    }
-    const text = slideTextDraft.trim() || slide.text;
-    setSlideBusy(true);
-    setSlideError(null);
-    try {
-      const blob = await compositeTextOnPhoto(
-        rawUrl,
-        [{ text, xPct: 50, yPct: 85, fontScale: 1.1, widthPct: 92 }],
-        slideStyleDraft,
-      );
-      const { path, token } = await createMediaUploadUrl({
-        data: { agentId, fileName: `carousel-slide-${index + 1}-edit.jpg` },
-      });
-      const { error: uploadErr } = await supabase.storage.from("media").uploadToSignedUrl(path, token, blob);
-      if (uploadErr) throw uploadErr;
-      const { data: pub } = supabase.storage.from("media").getPublicUrl(path);
-      await updateCarouselSlide({
-        data: {
-          agentId,
-          postId: post.id,
-          slideIndex: index,
-          slide: { text, imageUrl: pub.publicUrl, mediaId, style: slideStyleDraft },
-        },
-      });
-      setEditingSlideIndex(null);
-      setSlidePhotoPickerOpen(false);
-      onChanged();
-    } catch (e) {
-      setSlideError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setSlideBusy(false);
-    }
-  }
-
-  async function rescanCarousel() {
-    setCarouselRescanBusy(true);
-    setCarouselRescanError(null);
-    try {
-      const slides = post.metadata?.carousel_slides ?? [];
-      if (!slides.length) throw new Error("This carousel has no slides to rescan.");
-      const media = await ensureCarouselMediaLoaded();
-      const { caption, slides: newTexts } = await regenerateCarouselConcept({
-        data: { agentId, postId: post.id },
-      });
-      const rebuilt: CarouselSlide[] = [];
-      for (let i = 0; i < slides.length; i++) {
-        const oldSlide = slides[i]!;
-        const text = newTexts[i]?.text || oldSlide.text;
-        const style = (oldSlide.style as OverlayStyle | undefined) ?? "box";
-        const rawUrl = oldSlide.mediaId ? media.find((m) => m.id === oldSlide.mediaId)?.url : undefined;
-        if (!rawUrl) {
-          throw new Error(
-            `Slide ${i + 1}'s original photo is missing from your Media Library — edit that slide by hand instead.`,
-          );
-        }
-        const blob = await compositeTextOnPhoto(
-          rawUrl,
-          [{ text, xPct: 50, yPct: 85, fontScale: 1.1, widthPct: 92 }],
-          style,
-        );
-        const { path, token } = await createMediaUploadUrl({
-          data: { agentId, fileName: `carousel-slide-${i + 1}-rescan.jpg` },
-        });
-        const { error: uploadErr } = await supabase.storage.from("media").uploadToSignedUrl(path, token, blob);
-        if (uploadErr) throw uploadErr;
-        const { data: pub } = supabase.storage.from("media").getPublicUrl(path);
-        rebuilt.push({ text, imageUrl: pub.publicUrl, mediaId: oldSlide.mediaId, style });
-      }
-      await replaceCarouselConcept({ data: { agentId, postId: post.id, caption, slides: rebuilt } });
-      setEditingSlideIndex(null);
-      onChanged();
-    } catch (e) {
-      setCarouselRescanError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setCarouselRescanBusy(false);
-    }
-  }
+  const question = VOICE_DNA_QUESTIONS[currentQuestion] ?? VOICE_DNA_QUESTIONS[0]!;
+  const progressPct = Math.round((currentQuestion / VOICE_DNA_QUESTIONS.length) * 100);
+  // Onboarding gate — added 2026-11-15 per Mike: "The DNA Questionnaire
+  // should be the first thing they see on this page and step 1 for the
+  // entire app. Everything else in the app should be locked out until the
+  // DNA Questionnaire is answered and headshot and logo are uploaded."
+  // Admin bypass: an admin acting on an agent's behalf is how an agent's
+  // onboarding usually gets finished in the first place (uploading their
+  // headshot/logo, filling in Business Info for them) — locking admin out
+  // of this same page would make it impossible to ever do that.
+  const onboardingLocked = !isAdmin && !(stage === "done" && headshotUrl && logoUrl);
 
   return (
-    <Card>
-      {/* Header is deliberately not clickable — per Mike's request (2026-09-18)
-          after collapsing a card on click turned out to offer no value and
-          just made content vanish unexpectedly. Cards always show everything. */}
-      <div className="flex w-full items-center justify-between gap-3 text-left">
-        <div>
-          <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-            {typeLabel}
-            {post.platform ? ` · ${post.platform}` : ""}
-            {post.month ? ` · ${post.month}` : ""}
-          </p>
-          <h3 className="mt-1 font-display text-base font-semibold">
-            {post.title || post.content.slice(0, 60) + (post.content.length > 60 ? "…" : "")}
-          </h3>
-        </div>
-        <StatusBadge status={post.status} />
-      </div>
-
-      <div className="mt-4 border-t border-border pt-4">
-        {/* Single-photo display — posts only now. Emails moved to their
-              own multi-photo flow (EmailPhotosPanel, just below) 2026-09-21
-              per Mike's request for up to 3 photos per email, each with its
-              own publishing instructions — a single photoUrl can no longer
-              represent an email's attached photos. */}
-        {/* Photo + its own controls now live together as one block — per
-              Mike: "look at the photo and either change it or give feedback,"
-              not a photo up top and a "Change photo" button buried in an
-              unrelated row of buttons below the caption (2026-09-29). */}
-        {isReel && (
-          <ReelPhotosPanel post={post} agentId={agentId} driveFolderId={driveFolderId} onChanged={onChanged} />
-        )}
-        {/* Carousel — EDITABLE as of 2026-12-07 per Mike: "you need to be
-            able to switch out the photos and edit the text through each
-            photo of the carousel... like Canva." Each slide gets its own
-            "Edit" toggle (swap its photo and/or rewrite its text), backed
-            by updateCarouselSlide (marketing.ts) — see openSlideEditor/
-            saveSlideEdit above. Approve/Flag/Delete below still work on the
-            post as a whole, same as any other content type. */}
-        {post.content_type === "carousel" && (
-          <div className="mb-3">
-            <div className="flex gap-3 overflow-x-auto pb-1">
-              {(post.metadata?.carousel_slides ?? []).map((slide, i) => {
-                const slides = post.metadata?.carousel_slides ?? [];
-                const otherSlideMediaIds = slides
-                  .filter((_, si) => si !== i)
-                  .map((s) => s.mediaId)
-                  .filter((id): id is string => Boolean(id));
-                const candidates = (carouselMedia ?? []).filter(
-                  (m) =>
-                    m.media_type === "photo" &&
-                    m.url &&
-                    !otherSlideMediaIds.includes(m.id) &&
-                    (m.status !== "used" || m.id === slide.mediaId),
-                );
-                const isEditing = editingSlideIndex === i;
-                // WIDENED 2026-12-07 per Mike: "It's a little small to
-                // choose from... make those larger" — bumped from w-40/
-                // size-10 to w-56/size-16 for both the slide itself and its
-                // photo-picker thumbnails, so a photo is actually
-                // recognizable instead of a guess.
-                return (
-                  <div key={i} className="w-56 shrink-0">
-                    <a
-                      href={slide.imageUrl}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="block w-full overflow-hidden rounded-xl border border-border bg-muted"
-                      title="Open full size"
-                    >
-                      <img src={slide.imageUrl} alt={`Slide ${i + 1}`} className="aspect-[4/5] w-full object-cover" />
-                    </a>
-                    {!isEditing ? (
-                      <button
-                        onClick={() => openSlideEditor(i, slide.text)}
-                        className="mt-1.5 w-full rounded-full border border-border bg-glass px-2 py-1 text-[11px] font-semibold text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
-                      >
-                        ✏️ Edit this slide
-                      </button>
-                    ) : (
-                      <div className="mt-1.5 space-y-1.5 rounded-xl border border-border bg-background/60 p-2">
-                        <textarea
-                          value={slideTextDraft}
-                          onChange={(e) => setSlideTextDraft(e.target.value)}
-                          rows={3}
-                          className="w-full rounded-lg border border-border bg-glass px-2 py-1 text-xs outline-none"
-                          placeholder="Text for this slide…"
-                        />
-                        {/* Added 2026-12-07 per Mike: "Is it see-through? Is
-                            it the white box? Is it black? ... should be
-                            able to be edited per slide as well." Same
-                            4-preset picker as the Reel text editor's own
-                            Style row, each pill previewing its real look. */}
-                        <div className="flex flex-wrap items-center gap-1">
-                          <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-                            Style
-                          </span>
-                          {(
-                            [
-                              { id: "white", label: "See-through" },
-                              { id: "box", label: "White box" },
-                              { id: "yellow", label: "Yellow box" },
-                              { id: "outline", label: "Outline" },
-                            ] as { id: OverlayStyle; label: string }[]
-                          ).map((opt) => (
-                            <button
-                              key={opt.id}
-                              onClick={() => setSlideStyleDraft(opt.id)}
-                              className={`flex items-center gap-1 rounded-full border px-1.5 py-0.5 text-[10px] transition-colors ${
-                                slideStyleDraft === opt.id
-                                  ? "border-primary bg-primary/10 text-primary"
-                                  : "border-border text-muted-foreground"
-                              }`}
-                            >
-                              <span className="flex h-4 items-center rounded bg-neutral-800 px-1">
-                                <span
-                                  className="text-[9px] font-extrabold leading-none"
-                                  style={overlayTextStyle(opt.id, 1)}
-                                >
-                                  Aa
-                                </span>
-                              </span>
-                              {opt.label}
-                            </button>
-                          ))}
-                        </div>
-                        {carouselMediaError && (
-                          <p className="text-[11px] rounded bg-destructive px-1.5 py-0.5 text-white">
-                            {carouselMediaError}
-                          </p>
-                        )}
-                        {slideError && (
-                          <p className="rounded bg-destructive px-1.5 py-0.5 text-[11px] text-white">{slideError}</p>
-                        )}
-                        {slidePhotoPickerOpen ? (
-                          <div className="space-y-1">
-                            <div className="flex flex-wrap gap-1.5">
-                              {carouselMedia === null ? (
-                                <p className="text-[11px] text-muted-foreground">Loading photos…</p>
-                              ) : candidates.length === 0 ? (
-                                <p className="text-[11px] text-muted-foreground">
-                                  No other unused photos to switch to — scan for more in Media first.
-                                </p>
-                              ) : (
-                                candidates.map((m) => (
-                                  <button
-                                    key={m.id}
-                                    disabled={slideBusy}
-                                    onClick={() => saveSlideEdit(i, m.id, m.url ?? undefined)}
-                                    className={`size-16 shrink-0 overflow-hidden rounded-md border-2 transition-colors disabled:opacity-50 ${
-                                      m.id === slide.mediaId
-                                        ? "border-primary"
-                                        : "border-transparent hover:border-border"
-                                    }`}
-                                    title="Use this photo for this slide"
-                                  >
-                                    <img src={m.url ?? ""} alt="" className="size-full object-cover" />
-                                  </button>
-                                ))
-                              )}
-                            </div>
-                            <button
-                              onClick={() => setSlidePhotoPickerOpen(false)}
-                              className="text-[11px] font-semibold text-muted-foreground hover:underline"
-                            >
-                              Close photo picker
-                            </button>
-                          </div>
-                        ) : (
-                          <button
-                            onClick={() => setSlidePhotoPickerOpen(true)}
-                            disabled={slideBusy}
-                            className="w-full rounded-full border border-border px-2 py-1 text-[11px] font-semibold transition-colors hover:bg-secondary disabled:opacity-50"
-                          >
-                            Change photo
-                          </button>
-                        )}
-                        <div className="flex gap-1.5">
-                          {/* Plain buttons, not the shared <Button> component above —
-                              that component takes no className, and this row needs the
-                              compact h-7/flex-1 sizing a full-size Button can't give it.
-                              Styles copied straight from Button's own primary/secondary
-                              variants so these still look identical to every other
-                              button on the page. */}
-                          <button
-                            onClick={() => saveSlideEdit(i)}
-                            disabled={slideBusy}
-                            className="h-7 flex-1 rounded-full bg-primary px-2 text-[11px] font-semibold text-primary-foreground shadow-lg shadow-primary/30 transition-all hover:-translate-y-0.5 disabled:cursor-not-allowed disabled:opacity-50"
-                          >
-                            {slideBusy ? "Saving…" : "Save text"}
-                          </button>
-                          <button
-                            onClick={() => {
-                              setEditingSlideIndex(null);
-                              setSlidePhotoPickerOpen(false);
-                            }}
-                            disabled={slideBusy}
-                            className="h-7 flex-1 rounded-full border border-border bg-glass px-2 text-[11px] font-semibold transition-all hover:bg-secondary disabled:cursor-not-allowed disabled:opacity-50"
-                          >
-                            Cancel
-                          </button>
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-            <p className="mt-1.5 text-[11px] text-muted-foreground">
-              {(post.metadata?.carousel_slides ?? []).length} slides · tap one to open it full size, or Edit to swap its
-              photo or rewrite its text
-            </p>
-            {/* "Rescan this carousel" — added 2026-12-07 directly per Mike:
-                "what if they just don't like that photo in general...
-                rescan the carousel and the whole concept. No differently
-                than we can rescan a photo." Whole-carousel sibling to the
-                per-slide Edit above — gets a fresh caption and fresh text
-                for every slide at once, instead of rewriting each one by
-                hand. */}
-            <button
-              onClick={() => void rescanCarousel()}
-              disabled={carouselRescanBusy}
-              className="mt-2 flex items-center gap-1.5 rounded-full border border-primary px-3 py-1.5 text-xs font-semibold text-primary transition-colors hover:bg-primary/10 disabled:opacity-50"
-            >
-              {carouselRescanBusy ? "Rescanning…" : "🔄 Rescan this carousel"}
-            </button>
-            {carouselRescanError && (
-              <p className="mt-1 rounded-md bg-destructive px-2 py-1 text-xs font-medium text-white">
-                {carouselRescanError}
-              </p>
+    <AppShell>
+      <div className="mx-auto max-w-2xl pt-2">
+        {isAdmin && (
+          <div className="mb-4 flex items-center justify-between gap-3 rounded-2xl border border-border bg-glass px-4 py-2.5 text-sm">
+            <span className="text-muted-foreground">
+              Working on <span className="font-semibold text-foreground">{agentName}</span>'s brand
+            </span>
+            {onChangeAgent && (
+              <button
+                onClick={onChangeAgent}
+                className="rounded-full border border-border px-3 py-1 text-xs font-semibold transition-colors hover:bg-secondary"
+              >
+                Change agent
+              </button>
             )}
           </div>
         )}
-        {post.content_type === "post" && !isReel && (
-          <div className="mb-3">
-            {photoUrl && (
-              <div className="overflow-hidden rounded-2xl border border-border bg-muted">
-                {post.metadata?.media_type === "video" ? (
-                  <video src={photoUrl} controls className="max-h-64 w-full object-contain" />
-                ) : mainPhotoFailed ? (
-                  <div className="flex h-40 w-full flex-col items-center justify-center gap-1 p-2 text-center text-xs text-muted-foreground">
-                    <span>Couldn't load this photo from Drive</span>
-                  </div>
-                ) : (
-                  <img
-                    src={displayPhotoUrl ?? undefined}
-                    alt=""
-                    className="max-h-64 w-full object-contain"
-                    onError={() => driveFileId && setFailedDriveThumbs((s) => new Set(s).add(driveFileId))}
-                  />
-                )}
+
+        {stage === "intro" && (
+          <div className="rounded-3xl border border-border bg-glass p-8 backdrop-blur-2xl">
+            <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Agent onboarding</p>
+            <h1 className="mt-2 font-display text-2xl font-bold tracking-tight">
+              Let's figure out who you actually are.
+            </h1>
+            <p className="mt-3 text-sm leading-relaxed text-muted-foreground">
+              Not a real estate questionnaire. We want to know about your life and personality so every post we write
+              sounds exactly like <em>you</em> — not a template.
+            </p>
+            <ul className="mt-6 space-y-3 text-sm text-muted-foreground">
+              {[
+                "Quick basics — name, city, who you work with",
+                "16 questions — speak or type your answers",
+                "Your Voice DNA profile is built automatically",
+                "Our team uses it every month to write in your voice",
+              ].map((step, i) => (
+                <li key={step} className="flex items-start gap-3">
+                  <span className="mt-0.5 grid size-6 shrink-0 place-items-center rounded-full border border-border text-xs font-medium">
+                    {i + 1}
+                  </span>
+                  {step}
+                </li>
+              ))}
+            </ul>
+            <button
+              onClick={() => setStage("basics")}
+              className="mt-8 rounded-2xl bg-primary px-6 py-3 text-sm font-semibold text-primary-foreground shadow-lg shadow-primary/30 transition-transform hover:-translate-y-0.5"
+            >
+              Let's go
+            </button>
+          </div>
+        )}
+
+        {stage === "basics" && (
+          <div className="rounded-3xl border border-border bg-glass p-8 backdrop-blur-2xl">
+            <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Step 1 of 3</p>
+            <h2 className="mt-2 font-display text-xl font-bold tracking-tight">Just a few quick facts first.</h2>
+            <p className="mt-2 text-sm text-muted-foreground">
+              The only boring part. Everything after this is a real conversation.
+            </p>
+            <div className="mt-6 grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <label className="block">
+                <span className="text-sm font-medium text-muted-foreground">
+                  Your name <span className="text-destructive">*</span>
+                </span>
+                <input
+                  value={basics.fullName}
+                  onChange={(e) => setBasics((b) => ({ ...b, fullName: e.target.value }))}
+                  placeholder="Sarah"
+                  className="mt-1.5 w-full rounded-2xl bg-muted px-4 py-3 text-sm outline-none ring-ring transition focus:ring-2"
+                />
+              </label>
+              <label className="block">
+                <span className="text-sm font-medium text-muted-foreground">City / market</span>
+                <input
+                  value={basics.marketArea}
+                  onChange={(e) => setBasics((b) => ({ ...b, marketArea: e.target.value }))}
+                  placeholder="Austin, TX"
+                  className="mt-1.5 w-full rounded-2xl bg-muted px-4 py-3 text-sm outline-none ring-ring transition focus:ring-2"
+                />
+              </label>
+              <label className="block sm:col-span-2">
+                <span className="text-sm font-medium text-muted-foreground">Phone number</span>
+                <input
+                  value={basics.phone}
+                  onChange={(e) => setBasics((b) => ({ ...b, phone: e.target.value }))}
+                  placeholder="(555) 123-4567"
+                  className="mt-1.5 w-full rounded-2xl bg-muted px-4 py-3 text-sm outline-none ring-ring transition focus:ring-2"
+                />
+              </label>
+            </div>
+            {!basics.fullName.trim() && <p className="mt-3 text-xs text-destructive">Add your name to continue.</p>}
+            <div className="mt-6 flex flex-wrap items-center gap-3">
+              <button
+                onClick={() => setStage("intro")}
+                className="rounded-2xl border border-border bg-glass px-5 py-2.5 text-sm font-semibold transition-colors hover:bg-secondary"
+              >
+                Back
+              </button>
+              <button
+                onClick={() => {
+                  if (!basics.fullName.trim()) return;
+                  setStage("interview");
+                }}
+                disabled={!basics.fullName.trim()}
+                className="rounded-2xl bg-primary px-5 py-2.5 text-sm font-semibold text-primary-foreground shadow-lg shadow-primary/30 transition-transform hover:-translate-y-0.5 disabled:opacity-40"
+              >
+                Start the interview
+              </button>
+            </div>
+          </div>
+        )}
+
+        {stage === "interview" && (
+          <div>
+            <div className="mb-2 flex items-center gap-3">
+              <div className="h-1 flex-1 overflow-hidden rounded-full bg-border">
+                <div className="h-full rounded-full bg-primary transition-all" style={{ width: `${progressPct}%` }} />
+              </div>
+              <span className="whitespace-nowrap text-xs text-muted-foreground">
+                {currentQuestion + 1} of {VOICE_DNA_QUESTIONS.length}
+              </span>
+            </div>
+            <div className="rounded-3xl border border-border bg-glass p-8 backdrop-blur-2xl">
+              <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">{question.section}</p>
+              <h2 className="mt-2 font-display text-lg font-semibold leading-snug">{question.question}</h2>
+              <p className="mt-1.5 text-sm italic text-muted-foreground">{question.nudge}</p>
+
+              {micSupported && (
+                <div className="mt-5 flex flex-col items-center gap-2 py-2">
+                  <button
+                    onClick={toggleMic}
+                    className={`grid size-16 place-items-center rounded-full border transition ${
+                      micListening
+                        ? "animate-pulse border-destructive/40 bg-destructive/10"
+                        : "border-border bg-muted hover:bg-secondary"
+                    }`}
+                    aria-label="Toggle voice input"
+                  >
+                    <svg
+                      viewBox="0 0 24 24"
+                      className={`size-6 ${micListening ? "stroke-destructive" : "stroke-foreground"}`}
+                      fill="none"
+                      strokeWidth={1.8}
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    >
+                      {micListening ? (
+                        <rect x="6" y="6" width="12" height="12" rx="2" />
+                      ) : (
+                        <>
+                          <rect x="9" y="2" width="6" height="11" rx="3" />
+                          <path d="M5 10a7 7 0 0 0 14 0" />
+                          <line x1="12" y1="19" x2="12" y2="22" />
+                          <line x1="8" y1="22" x2="16" y2="22" />
+                        </>
+                      )}
+                    </svg>
+                  </button>
+                  <span
+                    className={`text-xs ${micListening ? "font-medium text-destructive" : "text-muted-foreground"}`}
+                  >
+                    {micLabel}
+                  </span>
+                </div>
+              )}
+              {!micSupported && (
+                <p className="mt-4 text-xs text-muted-foreground">
+                  🎤 Voice input isn't available in this browser — no worries, just type your answer below.
+                </p>
+              )}
+
+              <div className="my-4 flex items-center gap-3 text-xs text-muted-foreground">
+                <div className="h-px flex-1 bg-border" />
+                or type your answer
+                <div className="h-px flex-1 bg-border" />
+              </div>
+
+              <textarea
+                value={answers[currentQuestion] ?? ""}
+                onChange={(e) =>
+                  setAnswers((prev) => {
+                    const next = [...prev];
+                    next[currentQuestion] = e.target.value;
+                    return next;
+                  })
+                }
+                placeholder="Speak above or type here..."
+                className="min-h-[100px] w-full rounded-2xl bg-muted px-4 py-3 text-sm leading-relaxed outline-none ring-ring transition focus:ring-2"
+              />
+              {requireAnswer && <p className="mt-2 text-xs text-destructive">Please answer or tap Skip to continue.</p>}
+
+              <div className="mt-6 flex flex-wrap items-center gap-3">
                 <button
-                  onClick={() =>
-                    downloadRemoteFile(
-                      displayPhotoUrl ?? photoUrl,
-                      displayPhotoUrl?.startsWith("data:") ? "photo.jpg" : filenameFromTitle(post.title, photoUrl),
-                    )
-                  }
-                  className="w-full border-t border-border bg-glass py-1 text-[11px] font-semibold text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+                  onClick={handleBack}
+                  disabled={currentQuestion === 0}
+                  className="rounded-2xl border border-border bg-glass px-5 py-2.5 text-sm font-semibold transition-colors hover:bg-secondary disabled:opacity-40"
                 >
-                  ⬇ Download
+                  Back
+                </button>
+                <button
+                  onClick={handleNext}
+                  className="rounded-2xl bg-primary px-5 py-2.5 text-sm font-semibold text-primary-foreground shadow-lg shadow-primary/30 transition-transform hover:-translate-y-0.5"
+                >
+                  {currentQuestion === VOICE_DNA_QUESTIONS.length - 1 ? "Build my profile" : "Next"}
+                </button>
+                <button
+                  onClick={handleSkip}
+                  className="rounded-2xl px-4 py-2.5 text-sm text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+                >
+                  Skip
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {stage === "areas" && (
+          <div className="rounded-3xl border border-border bg-glass p-8 backdrop-blur-2xl">
+            <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Almost done</p>
+            <h2 className="mt-2 font-display text-xl font-bold tracking-tight">
+              Where do you want your content focused?
+            </h2>
+            <p className="mt-2 text-sm text-muted-foreground">
+              Give us the cities, ZIP codes, or counties you work — this is what we'll pull local flavor and stats from
+              for your posts and emails.
+            </p>
+            <label className="mt-5 block">
+              <span className="text-sm font-medium text-muted-foreground">Cities, ZIP codes, or counties</span>
+              <textarea
+                value={serviceAreas}
+                onChange={(e) => setServiceAreas(e.target.value)}
+                placeholder="Example: Carlsbad, Oceanside, 92008, San Diego County"
+                className="mt-1.5 min-h-[100px] w-full rounded-2xl bg-muted px-4 py-3 text-sm leading-relaxed outline-none ring-ring transition focus:ring-2"
+              />
+            </label>
+            <div className="mt-6 flex flex-wrap items-center gap-3">
+              <button
+                onClick={() => goToQuestion(VOICE_DNA_QUESTIONS.length - 1)}
+                className="rounded-2xl border border-border bg-glass px-5 py-2.5 text-sm font-semibold transition-colors hover:bg-secondary"
+              >
+                Back
+              </button>
+              <button
+                onClick={handleGenerate}
+                className="rounded-2xl bg-primary px-6 py-2.5 text-sm font-semibold text-primary-foreground shadow-lg shadow-primary/30 transition-transform hover:-translate-y-0.5"
+              >
+                Finish →
+              </button>
+            </div>
+          </div>
+        )}
+
+        {stage === "generating" && (
+          <div className="rounded-3xl border border-border bg-glass p-8 backdrop-blur-2xl">
+            <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Step 3 of 3</p>
+            <h2 className="mt-2 font-display text-xl font-bold tracking-tight">Building your Voice DNA.</h2>
+            <p className="mt-2 text-sm text-muted-foreground">
+              Reading your answers and finding what makes you genuinely <em>you</em>.
+            </p>
+
+            {generating && !genError && (
+              <div className="mt-6 flex items-center gap-3 rounded-2xl border border-border bg-background px-5 py-4 text-sm text-muted-foreground">
+                <span className="flex gap-1">
+                  {[0, 1, 2].map((i) => (
+                    <span
+                      key={i}
+                      className="size-1.5 animate-pulse rounded-full bg-muted-foreground"
+                      style={{ animationDelay: `${i * 0.2}s` }}
+                    />
+                  ))}
+                </span>
+                {genMessage}
+              </div>
+            )}
+
+            {genError && (
+              <div className="mt-6 rounded-2xl border border-destructive/20 bg-destructive/5 p-4 text-sm text-destructive">
+                <p className="whitespace-pre-wrap">
+                  Error: {genError}
+                  {"\n\n"}Your answers are saved.
+                </p>
+                <button
+                  onClick={handleGenerate}
+                  className="mt-3 rounded-2xl bg-primary px-5 py-2 text-sm font-semibold text-primary-foreground shadow-lg shadow-primary/30"
+                >
+                  Try again
                 </button>
               </div>
             )}
-            {photoUrl && post.metadata?.unsplash_photographer && (
-              <p className="mt-1 text-[11px] text-muted-foreground">
-                Photo by{" "}
-                <a
-                  href={post.metadata.unsplash_credit_url ?? "https://unsplash.com"}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="underline hover:text-foreground"
-                >
-                  {post.metadata.unsplash_photographer}
-                </a>{" "}
-                on Unsplash
-              </p>
-            )}
-            <div className="mt-2 flex flex-wrap gap-2">
-              <Button variant="secondary" onClick={openPicker} disabled={busy}>
-                {photoUrl ? "Change photo" : "Add photo"}
-              </Button>
-              {hasRescannablePhoto && (
-                <Button variant="secondary" onClick={regenerateCaption} disabled={busy || regenerating}>
-                  {regenerating
-                    ? post.metadata?.media_type === "video"
-                      ? "Watching…"
-                      : "Rescanning…"
-                    : post.metadata?.media_type === "video"
-                      ? "Rescan this video"
-                      : "Rescan this photo"}
-                </Button>
-              )}
-              {photoUrl && !driveFileId && (
-                <Button variant="secondary" onClick={() => setEditingPhotoOpen(true)} disabled={busy}>
-                  ✏️ Add Text
-                </Button>
-              )}
+          </div>
+        )}
+
+        {stage === "done" && (
+          <div>
+            <div className="mb-4 inline-flex items-center gap-2 rounded-xl bg-[color-mix(in_oklab,var(--color-primary)_12%,transparent)] px-4 py-2 text-sm font-medium text-primary">
+              Profile complete
             </div>
-            {editingPhotoOpen && photoUrl && (
-              <TextOverlayEditor
-                agentId={agentId}
-                mediaUrl={displayPhotoUrl ?? photoUrl}
-                mediaType={post.metadata?.media_type === "video" ? "video" : "photo"}
-                // FIXED 2026-12-07, round 3 — re-cleaned here, not just at
-                // generation time (see cleanOverlayLine's own comment in
-                // marketing.ts for why): this is the one spot that feeds a
-                // saved post's suggestions straight into the editor's very
-                // first on-screen text, so it's the one spot that needs to
-                // catch an old, never-cleaned label on a post scanned
-                // before that generation-time fix existed.
-                suggestions={(post.metadata?.text_overlay_suggestions ?? []).map(cleanOverlayLine).filter(Boolean)}
-                onClose={() => setEditingPhotoOpen(false)}
-                onReplaced={replaceSinglePhoto}
-              />
-            )}
-
-            {/* RELOCATED 2026-09-30 per Mike, pointing at a screenshot with
-                an arrow at this exact spot: "the photos, when you click
-                change photos, all the photos in that tab needs to open up
-                directly beneath that button... I didn't even realize that
-                the photo button was down as far as it was." This picker
-                used to render much further down the card — after the brief
-                bullets, the caption, and the Approve/Edit row — which is
-                exactly what made it easy to miss. Same picker, same state,
-                just moved to sit immediately under the button that opens
-                it. */}
-            {pickerOpen && (
-              <div className="mt-3 rounded-2xl border border-border bg-background/40 p-4">
-                <div className="flex items-center justify-between gap-3">
-                  <p className="text-sm font-semibold">
-                    Which image or video do you want to use dude? Click and I will make it happen.
-                  </p>
-                  <Button variant="secondary" onClick={() => setPickerOpen(false)}>
-                    Close
-                  </Button>
+            <div className="rounded-3xl border border-border bg-glass backdrop-blur-2xl overflow-hidden">
+              <div className="flex items-start justify-between gap-4 border-b border-border bg-background/40 px-6 py-4">
+                <div>
+                  <div className="font-display text-base font-semibold">
+                    {basics.fullName || "Agent"}
+                    {basics.marketArea ? ` — ${basics.marketArea}` : ""}
+                  </div>
+                  <div className="mt-0.5 text-xs text-muted-foreground">Voice DNA Profile</div>
                 </div>
-
-                <div className="mt-3 flex flex-wrap gap-2 border-b border-border pb-3">
+                <div className="flex shrink-0 gap-2">
                   <button
-                    onClick={() => setPickerTab("library")}
-                    className={`rounded-full px-3 py-1 text-xs font-semibold transition-colors ${
-                      pickerTab === "library"
-                        ? "bg-primary text-primary-foreground"
-                        : "bg-muted text-muted-foreground hover:text-foreground"
-                    }`}
+                    onClick={() => copyProfile("done")}
+                    className="rounded-xl border border-border bg-glass px-3 py-1.5 text-xs font-semibold transition-colors hover:bg-secondary"
                   >
-                    Media Library
+                    {copiedId === "done" ? "Copied!" : "Copy"}
                   </button>
-                  {driveFolderId && (
-                    <button
-                      onClick={openDriveTab}
-                      className={`rounded-full px-3 py-1 text-xs font-semibold transition-colors ${
-                        pickerTab === "drive"
-                          ? "bg-primary text-primary-foreground"
-                          : "bg-muted text-muted-foreground hover:text-foreground"
-                      }`}
-                    >
-                      Google Drive
-                    </button>
+                  <button
+                    onClick={downloadProfile}
+                    className="rounded-xl border border-border bg-glass px-3 py-1.5 text-xs font-semibold transition-colors hover:bg-secondary"
+                  >
+                    Download
+                  </button>
+                </div>
+              </div>
+              <pre className="max-h-[420px] overflow-y-auto whitespace-pre-wrap px-6 py-5 font-mono text-xs leading-relaxed">
+                {profile}
+              </pre>
+            </div>
+            {saveStatus && <p className="mt-3 text-xs text-muted-foreground">{saveStatus}</p>}
+            <div className="mt-6 flex flex-wrap items-center gap-3">
+              <button
+                onClick={restart}
+                className="rounded-2xl border border-border bg-glass px-5 py-2.5 text-sm font-semibold transition-colors hover:bg-secondary"
+              >
+                Redo the interview
+              </button>
+              <Link
+                to="/marketing"
+                className="rounded-2xl bg-primary px-5 py-2.5 text-sm font-semibold text-primary-foreground shadow-lg shadow-primary/30 transition-transform hover:-translate-y-0.5"
+              >
+                Go to Monthly Marketing
+              </Link>
+            </div>
+          </div>
+        )}
+
+        {/* Brand Assets (2026-09-28) — headshot + logo, per Mike: "the whole
+            Build My Brand section should be a place where they could take
+            their interview. They should also be able to upload their
+            headshots and logos to this section... this needs to be the
+            build my brand section... it needs to incorporate anything and
+            everything that they would have for building their own personal
+            brand." Shown above the interview, on every stage, since these
+            aren't part of the linear interview flow — upload/replace either
+            one any time. Built now: upload + storage + display, tagged so
+            we always know whose brand each asset belongs to. NOT built yet
+            (no spec from Mike to build against): automatic brand-color
+            extraction from these images, a bio builder, and Facebook/
+            YouTube header generation — Mike flagged those as "eventually"
+            additions to this same section; tracked in build-status.md as
+            roadmap, not part of this pass. */}
+        <div className="mb-5 rounded-3xl border border-border bg-glass p-6 backdrop-blur-2xl">
+          <h2 className="font-display text-lg font-semibold">Headshot & Logo</h2>
+          <p className="mt-1 text-sm text-muted-foreground">
+            Upload a headshot and your logo — these will power your brand colors and everything else we build for you
+            going forward.
+          </p>
+          <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2">
+            {[
+              { kind: "headshot" as const, label: "Headshot", url: headshotUrl },
+              { kind: "logo" as const, label: "Logo", url: logoUrl },
+            ].map((slot) => (
+              <div
+                key={slot.kind}
+                className="flex items-center gap-4 rounded-2xl border border-border bg-background/40 p-4"
+              >
+                <div className="grid size-16 shrink-0 place-items-center overflow-hidden rounded-2xl border border-border bg-muted">
+                  {slot.url ? (
+                    <img src={slot.url} alt={slot.label} className="size-full object-cover" />
+                  ) : (
+                    <span className="text-[10px] text-muted-foreground">No {slot.label.toLowerCase()}</span>
                   )}
                 </div>
-
-                {pickerTab === "library" && (
-                  <div className="mt-3">
-                    {mediaError && (
-                      <div className="mb-2 flex items-center justify-between gap-2 rounded-lg bg-destructive/10 px-3 py-2">
-                        <p className="text-xs rounded bg-destructive px-1.5 py-0.5 text-white">
-                          Couldn't load your library — {mediaError}
-                        </p>
-                        <button
-                          onClick={openPicker}
-                          className="shrink-0 text-xs font-semibold text-primary hover:underline"
-                        >
-                          Retry
-                        </button>
-                      </div>
-                    )}
-                    {mediaOptions === null && !mediaError && <p className="text-xs text-muted-foreground">Loading…</p>}
-                    {mediaOptions === null && mediaError && (
-                      <p className="text-xs text-muted-foreground">Nothing loaded yet — tap Retry above.</p>
-                    )}
-                    {mediaOptions !== null && mediaOptions.length === 0 && (
-                      <p className="text-xs text-muted-foreground">
-                        No photos or videos uploaded for this agent yet — add some on the Media tab, then come back
-                        here.
-                      </p>
-                    )}
-                    {mediaOptions !== null && mediaOptions.length > 0 && (
-                      <div className="grid grid-cols-3 gap-2 sm:grid-cols-4">
-                        {/* Only "available" photos are fetched now (see
-                            openPicker above) — a used photo never shows up
-                            here at all, per Mike (2026-11-06). Still flags
-                            whichever one is already this post's current
-                            photo. */}
-                        {mediaOptions.map((m) => {
-                          const isSelected = m.id === post.metadata?.media_id;
-                          const badge = isSelected ? "Current" : null;
-                          // FIXED 2026-09-30 per Mike: "in the photo library,
-                          // you see some photos missing... I clicked on one
-                          // and it changed out the image" — the record and
-                          // url were always valid, but a plain <img> with no
-                          // onError just renders blank when the browser
-                          // can't decode it (this is almost always an
-                          // iPhone-format HEIC photo — Chrome, unlike
-                          // Safari, cannot display HEIC in an <img> at all).
-                          // Added the same load-failure fallback the Drive
-                          // grid below already had, so a thumbnail that
-                          // can't render shows a clear, still-clickable
-                          // placeholder instead of a blank box.
-                          const failed = failedLibraryThumbs.has(m.id);
-                          return (
-                            <button
-                              key={m.id}
-                              onClick={() => pickMedia(m.id)}
-                              disabled={mediaBusy}
-                              className={`relative overflow-hidden rounded-xl border transition-colors disabled:opacity-50 ${
-                                isSelected ? "border-primary" : "border-border hover:border-primary"
-                              }`}
-                            >
-                              {m.media_type === "video" ? (
-                                m.thumbnail_url ? (
-                                  <img src={m.thumbnail_url} alt="" className="aspect-square w-full object-cover" />
-                                ) : m.url ? (
-                                  <video
-                                    src={m.url}
-                                    className="aspect-square w-full object-cover"
-                                    muted
-                                    playsInline
-                                    preload="metadata"
-                                  />
-                                ) : (
-                                  <div className="flex aspect-square w-full items-center justify-center bg-muted text-[10px] text-muted-foreground">
-                                    video
-                                  </div>
-                                )
-                              ) : m.url && !failed ? (
-                                <img
-                                  src={m.url}
-                                  alt={m.caption ?? ""}
-                                  className="aspect-square w-full object-cover"
-                                  onError={() => setFailedLibraryThumbs((s) => new Set(s).add(m.id))}
-                                />
-                              ) : (
-                                <div className="flex aspect-square w-full flex-col items-center justify-center gap-1 bg-muted p-1 text-center text-[10px] text-muted-foreground">
-                                  <span>photo</span>
-                                  {m.caption && <span className="max-h-6 overflow-hidden">{m.caption}</span>}
-                                </div>
-                              )}
-                              {badge && (
-                                <span className="absolute bottom-1 left-1 rounded-full bg-background/90 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-foreground">
-                                  {badge}
-                                </span>
-                              )}
-                            </button>
-                          );
-                        })}
-                      </div>
+                <div className="min-w-0 flex-1">
+                  <p className="text-sm font-medium">{slot.label}</p>
+                  <div className="mt-1.5 flex flex-wrap items-center gap-2">
+                    <label className="inline-block cursor-pointer rounded-full border border-border bg-glass px-3 py-1.5 text-xs font-semibold transition-colors hover:bg-secondary">
+                      {uploadingKind === slot.kind ? "Uploading…" : slot.url ? "Replace" : "Choose file"}
+                      <input
+                        type="file"
+                        accept="image/*"
+                        className="hidden"
+                        disabled={uploadingKind !== null}
+                        onChange={(e) => {
+                          const file = e.target.files?.[0];
+                          e.target.value = "";
+                          if (file) uploadBrandAsset(file, slot.kind);
+                        }}
+                      />
+                    </label>
+                    {/* Downloadable (2026-10-22) per Mike: "when somebody
+                        uploads their headshot and their logo, we need it to
+                        be downloadable so that we can download it from
+                        there and then use it." These are already public
+                        Storage URLs (see finalizeBrandAssetUpload in
+                        voice-dna.ts) - this just gives an explicit download
+                        affordance instead of relying on right-click-save. */}
+                    {slot.url && (
+                      <a
+                        href={slot.url}
+                        download
+                        className="inline-block rounded-full border border-border bg-glass px-3 py-1.5 text-xs font-semibold transition-colors hover:bg-secondary"
+                      >
+                        Download
+                      </a>
                     )}
                   </div>
-                )}
-
-                {pickerTab === "drive" && (
-                  <div className="mt-3">
-                    {driveOptionsError && (
-                      <div className="mb-2 flex items-center justify-between gap-2 rounded-lg bg-destructive/10 px-3 py-2">
-                        <p className="text-xs rounded bg-destructive px-1.5 py-0.5 text-white">{driveOptionsError}</p>
-                        <button
-                          onClick={openDriveTab}
-                          className="shrink-0 text-xs font-semibold text-primary hover:underline"
-                        >
-                          Retry
-                        </button>
-                      </div>
-                    )}
-                    {!driveOptionsError && driveOptions === null && (
-                      <p className="text-xs text-muted-foreground">Loading…</p>
-                    )}
-                    {!driveOptionsError && driveOptions !== null && driveOptions.length === 0 && (
-                      <p className="text-xs text-muted-foreground">
-                        No photos or videos found in this agent's Drive folder.
-                      </p>
-                    )}
-                    {driveOptions !== null && driveOptions.length > 0 && (
-                      <div className="grid grid-cols-3 gap-2 sm:grid-cols-4">
-                        {driveOptions.map((f) => {
-                          const thumbSrc = driveThumbs[f.id] ?? f.thumbnailUrl;
-                          const thumbFailed = failedDriveThumbs.has(f.id);
-                          const isUsed = !!f.usedAt;
-                          const isSelected = f.id === post.metadata?.drive_file_id;
-                          const badge = isSelected ? "Current" : isUsed ? "Used" : null;
-                          return (
-                            <button
-                              key={f.id}
-                              onClick={() => pickDriveFile(f)}
-                              disabled={mediaBusy}
-                              className={`relative overflow-hidden rounded-xl border transition-colors disabled:opacity-50 ${
-                                isSelected
-                                  ? "border-primary"
-                                  : isUsed
-                                    ? "border-border opacity-50 hover:opacity-80"
-                                    : "border-border hover:border-primary"
-                              }`}
-                            >
-                              {f.isVideo ? (
-                                <video src={thumbSrc} className="aspect-square w-full object-cover" />
-                              ) : thumbFailed ? (
-                                <div className="flex aspect-square w-full flex-col items-center justify-center gap-1 bg-muted p-1 text-center text-[10px] text-muted-foreground">
-                                  <span>photo</span>
-                                  <span className="max-h-6 overflow-hidden">{f.name}</span>
-                                </div>
-                              ) : (
-                                <img
-                                  src={thumbSrc}
-                                  alt={f.name}
-                                  className="aspect-square w-full object-cover"
-                                  onError={() => setFailedDriveThumbs((s) => new Set(s).add(f.id))}
-                                />
-                              )}
-                              {badge && (
-                                <span className="absolute bottom-1 left-1 rounded-full bg-background/90 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-foreground">
-                                  {badge}
-                                </span>
-                              )}
-                            </button>
-                          );
-                        })}
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {photoUrl && (
-                  <button
-                    onClick={() => pickMedia(null)}
-                    disabled={mediaBusy}
-                    className="mt-3 text-xs font-semibold text-destructive hover:underline disabled:opacity-50"
-                  >
-                    Remove photo
-                  </button>
-                )}
+                </div>
               </div>
-            )}
+            ))}
           </div>
-        )}
-        {post.content_type === "email" && (
-          <EmailPhotosPanel post={post} agentId={agentId} driveFolderId={driveFolderId} onChanged={onChanged} />
-        )}
-        {post.content_type === "post" && post.metadata?.image_suggestion && (
-          <div className="mb-2 text-xs text-muted-foreground">
-            <p className="mb-1 font-semibold">📸 Image direction from the brief</p>
-            <SuggestionBullets text={post.metadata.image_suggestion} />
-            {!photoUrl && (
-              <p className="mt-1">
-                No photo on file yet to attach automatically — add one on the Media tab or pick one above.
-              </p>
-            )}
-          </div>
-        )}
-        <FormattedContent content={post.content} className="whitespace-pre-wrap text-sm leading-relaxed" />
-        <button
-          onClick={handleCopy}
-          className="mt-2 rounded-full border border-border bg-glass px-3 py-1 text-xs font-semibold transition-colors hover:bg-secondary"
-        >
-          {copied ? "Copied!" : "Copy"}
-        </button>
-
-        {post.metadata?.canva_link && (
-          <>
-            <a
-              href={post.metadata.canva_link}
-              target="_blank"
-              rel="noreferrer"
-              className="mt-2 inline-block text-xs font-semibold text-primary hover:underline"
-            >
-              Open Canva template →
-            </a>
-            {/* Instructions for what to actually put in the template —
-                  added 2026-09-18 per Mike: "the Canva images need the
-                  instructions posted beneath it, just like they are in the
-                  posts." A regular post's own image direction (above) was
-                  always being captured from its "Post Image/Video
-                  Suggestions" section; a Canva item's "Canva Template
-                  Direction" section had the equivalent instructions but that
-                  section's actual content was never being read out of the
-                  calendar doc at all — only used to know where other
-                  sections ended — so nothing ever showed here before this
-                  fix. See parsePostDoc's canvaDirection in marketing.ts. */}
-            {post.metadata?.canva_instructions && (
-              <div className="mt-2 text-xs text-muted-foreground">
-                <p className="mb-1 font-semibold">🎨 Instructions for this template</p>
-                <SuggestionBullets text={post.metadata.canva_instructions} />
-              </div>
-            )}
-          </>
-        )}
-
-        {saveError && <p className="mt-2 text-xs rounded bg-destructive px-1.5 py-0.5 text-white">{saveError}</p>}
-
-        <div className="mt-4 flex flex-wrap gap-2">
-          <Button onClick={approve} disabled={busy || post.status === "approved"}>
-            {post.status === "approved" ? "Approved" : "Approve"}
-          </Button>
-          {/* Relabels to "Close" while the panel is open, and closes it
-              itself — per Mike: "The edit/feedback button should change to
-              close once selected. Close would then be obvious to close the
-              edit screen and get out of it." Replaces the separate "Done"
-              button that used to live at the bottom of the panel — one
-              obvious close control instead of two (2026-09-29). */}
-          <Button
-            variant="secondary"
-            onClick={() => {
-              if (editorOpen) {
-                setDraft(post.content);
-                setFeedbackDraft("");
-                setFeedbackClearArmed(false);
-              }
-              setEditorOpen((v) => !v);
-            }}
-            disabled={busy}
-          >
-            {editorOpen ? "Close" : "Feedback"}
-          </Button>
-          <Button variant="danger" onClick={deletePost} disabled={busy || deleting}>
-            {deleting ? "Deleting…" : deleteArmed ? "Click again to confirm delete" : "Delete"}
-          </Button>
-          {deleteArmed && !deleting && (
-            <Button variant="secondary" onClick={() => setDeleteArmed(false)}>
-              Cancel
-            </Button>
-          )}
+          {brandAssetError && <p className="mt-3 text-xs text-destructive">{brandAssetError}</p>}
         </div>
 
-        {/* Added 2026-11-15 per Mike's screenshot: "beneath each social post
-            there should be a box that says schedule here." An email or
-            video script has nothing for Upload-Post to post, so this still
-            skips those — but as of 2026-12-06, Carousels can post directly
-            too (see scheduleAgentPostToSocial's own carousel branch). */}
-        {(post.content_type === "post" || post.content_type === "carousel") && (
-          <ScheduleToSocialBox agentId={agentId} post={post} onChanged={onChanged} />
-        )}
-
-        {editorOpen && (
-          <div className="mt-4 space-y-4 rounded-2xl border border-border bg-background/40 p-4">
-            {/* Direct edit — on top, per Mike: "Place the edit feature just
-                above the A/I part where you can get it feedback." Typing,
-                pasting, or dictating with the mic all just change `draft`;
-                Save writes it straight to the post (and, server-side in
-                updateMarketingPost, logs it to feedback_history as an
-                "edited" learning signal). */}
-            <div>
-              {/* Mic dropped here 2026-09-30 per Mike: "we do not need a
-                  microphone above edit directly because they're just going
-                  to change the text themselves" — dictation earns its keep
-                  on the conversational feedback box below, not on a plain
-                  text edit. Applies everywhere this panel appears (admin,
-                  public review link). */}
-              <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Edit directly</p>
-              <AutoResizeTextarea
-                value={draft}
-                onChange={setDraft}
-                minHeightPx={120}
-                className="mt-2 w-full rounded-2xl bg-muted px-4 py-3 text-sm leading-relaxed outline-none ring-ring transition focus:ring-2"
-              />
-              <div className="mt-2 flex flex-wrap gap-2">
-                <Button onClick={saveEdit} disabled={busy || draft === post.content}>
-                  {busy ? "Saving…" : "Save"}
-                </Button>
+        {/* Everything below Headshot & Logo stays locked until the Voice
+            DNA interview is complete (stage "done") AND both a headshot
+            and a logo are on file — per Mike: writing a bio, building a
+            branding kit, or generating header graphics all need real brand
+            colors, a real headshot, and real information about this
+            person, none of which exist yet before that. */}
+        {onboardingLocked ? (
+          <div className="rounded-3xl border border-dashed border-border bg-glass p-8 text-center backdrop-blur-2xl">
+            <p className="font-display text-lg font-semibold">
+              Finish the steps above to unlock the rest of your brand kit
+            </p>
+            <p className="mx-auto mt-2 max-w-md text-sm text-muted-foreground">
+              Your branding kit, bios, Business Info, and header graphics all get built from your Voice DNA interview,
+              headshot, and logo — finish the interview above and upload both, and everything below unlocks
+              automatically.
+            </p>
+          </div>
+        ) : (
+          <>
+            {/* Generate My Branding Kit (2026-11-13) — per Mike: "we want to
+            turn this app into here's who I am and what I look like, now
+            give me a whole branding kit with the click of a button." Runs
+            Scan My Website (if a website's on file), the Brand Bio Writer,
+            and Branding Graphics in one go — see handleGenerateBrandKit.
+            Placed right under Headshot & Logo since that's literally "who
+            I am and what I look like," everything else below still works
+            on its own for re-runs/tweaks (a different tone, a different
+            template, re-picking the background photo). */}
+            <div className="mb-5 rounded-3xl border border-primary/40 bg-glass p-6 backdrop-blur-2xl">
+              <h2 className="font-display text-lg font-semibold">Generate My Branding Kit</h2>
+              <p className="mt-1 text-sm text-muted-foreground">
+                One click: scans your website if you've added one, writes all 5 bios below, and builds your YouTube
+                banner and Facebook cover — all from your headshot, logo, and Voice DNA.
+              </p>
+              <div className="mt-4 flex items-center gap-3">
+                <button
+                  onClick={handleGenerateBrandKit}
+                  disabled={kitGenerating || !headshotUrl}
+                  className="rounded-xl bg-primary px-5 py-2.5 text-sm font-semibold text-primary-foreground shadow-lg shadow-primary/30 transition-transform hover:-translate-y-0.5 disabled:opacity-60"
+                >
+                  {kitGenerating ? (kitStatus ?? "Building your kit…") : "Generate my branding kit"}
+                </button>
+                {!headshotUrl && <p className="text-xs text-muted-foreground">Upload a headshot above first.</p>}
               </div>
             </div>
 
-            {/* AI feedback — REWORKED 2026-11-24 into a real, persistent chat
-                thread, per Mike: "I talked to it and totally rewrote things
-                over and didnt take anything i typed into account. The user
-                experience for the feedback tool should be no different than
-                it is in Claude. So why arent we mimimcing that?" This used to
-                be a single textarea that fired one full regeneration and
-                closed the panel (see the removed submitFeedback above) — now
-                it's a visible back-and-forth: the AI answers exactly what was
-                typed (a question gets answered, not silently turned into a
-                rewrite) and only updates the post's content when a change was
-                actually asked for, same as a real chat. See
-                sendPostFeedbackMessage in marketing.ts. */}
-            <div className="border-t border-border pt-4">
-              <div className="flex items-center justify-between">
-                <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-                  Chat with the AI about this
-                </p>
-                {feedbackMessages.length > 0 && (
+            {/* Business Info (2026-10-22) — per Mike: "beneath the headshot logo
+            section, we should put in the rest of their information, where
+            they could put their phone number, their website, their license
+            number if applicable, their email address, and the address, like
+            where their office location is." Live independent of interview
+            stage, same as Headshot & Logo above — saved with its own
+            button, not gated behind finishing the 16-question interview.
+            Phone is the same canonical number the interview's own Basics
+            step edits (see handleSaveBusinessInfo). */}
+            <div className="mb-5 rounded-3xl border border-border bg-glass p-6 backdrop-blur-2xl">
+              <h2 className="font-display text-lg font-semibold">Business Info</h2>
+              <p className="mt-1 text-sm text-muted-foreground">
+                The contact details your brand assets and bio will be built from.
+              </p>
+              <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <label className="block">
+                  <span className="text-xs font-medium text-muted-foreground">Phone</span>
+                  <input
+                    value={basics.phone}
+                    onChange={(e) => setBasics((b) => ({ ...b, phone: e.target.value }))}
+                    className="mt-1 w-full rounded-xl border border-border bg-background/60 px-3 py-2 text-sm outline-none ring-ring transition focus:ring-2"
+                  />
+                </label>
+                <label className="block">
+                  <span className="text-xs font-medium text-muted-foreground">Website</span>
+                  <input
+                    value={businessInfo.website}
+                    onChange={(e) => setBusinessInfo((b) => ({ ...b, website: e.target.value }))}
+                    className="mt-1 w-full rounded-xl border border-border bg-background/60 px-3 py-2 text-sm outline-none ring-ring transition focus:ring-2"
+                  />
+                </label>
+                <label className="block">
+                  <span className="text-xs font-medium text-muted-foreground">License number (if applicable)</span>
+                  <input
+                    value={businessInfo.licenseNumber}
+                    onChange={(e) => setBusinessInfo((b) => ({ ...b, licenseNumber: e.target.value }))}
+                    className="mt-1 w-full rounded-xl border border-border bg-background/60 px-3 py-2 text-sm outline-none ring-ring transition focus:ring-2"
+                  />
+                </label>
+                <label className="block">
+                  <span className="text-xs font-medium text-muted-foreground">Email</span>
+                  <input
+                    value={businessInfo.email}
+                    onChange={(e) => setBusinessInfo((b) => ({ ...b, email: e.target.value }))}
+                    className="mt-1 w-full rounded-xl border border-border bg-background/60 px-3 py-2 text-sm outline-none ring-ring transition focus:ring-2"
+                  />
+                </label>
+                <label className="block sm:col-span-2">
+                  <span className="text-xs font-medium text-muted-foreground">Office address</span>
+                  <input
+                    value={businessInfo.officeAddress}
+                    onChange={(e) => setBusinessInfo((b) => ({ ...b, officeAddress: e.target.value }))}
+                    className="mt-1 w-full rounded-xl border border-border bg-background/60 px-3 py-2 text-sm outline-none ring-ring transition focus:ring-2"
+                  />
+                </label>
+                {/* Contact CTA (2026-11-16) — per Mike: "how should people
+                contact you? What is your call to action?... that CTA needs
+                to be embedded through all of the profile headers or about
+                sections... so that it's sunk throughout." In the agent's
+                own words, not another phone/website field — see
+                buildBioContextBlock and buildBrandGraphicPrompt in
+                voice-dna.ts for where this actually gets used. */}
+                <label className="block sm:col-span-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-medium text-muted-foreground">
+                      Contact CTA — how should people reach you?
+                    </span>
+                    <MicButton
+                      value={businessInfo.contactCta}
+                      onChange={(v) => setBusinessInfo((b) => ({ ...b, contactCta: v }))}
+                    />
+                  </div>
+                  <input
+                    value={businessInfo.contactCta}
+                    onChange={(e) => setBusinessInfo((b) => ({ ...b, contactCta: e.target.value }))}
+                    placeholder="e.g. Call or text me anytime at (555) 123-4567, or DM me here"
+                    className="mt-1 w-full rounded-xl border border-border bg-background/60 px-3 py-2 text-sm outline-none ring-ring transition focus:ring-2"
+                  />
+                  <p className="mt-1 text-[11px] text-muted-foreground">
+                    This gets woven into every bio below and into your graphics' contact line, so it's consistent
+                    everywhere instead of just a phone number.
+                  </p>
+                </label>
+              </div>
+              <div className="mt-4 flex items-center gap-3">
+                <button
+                  onClick={handleSaveBusinessInfo}
+                  disabled={businessInfoSaving}
+                  className="rounded-xl bg-primary px-4 py-2 text-xs font-semibold text-primary-foreground shadow-lg shadow-primary/30 transition-transform hover:-translate-y-0.5 disabled:opacity-60"
+                >
+                  {businessInfoSaving ? "Saving…" : "Save business info"}
+                </button>
+                {businessInfoStatus && <p className="text-xs text-muted-foreground">{businessInfoStatus}</p>}
+              </div>
+
+              {/* Scan My Website (2026-11-13) — per Mike: "you should be able to
+              scan their website and create content too, to grab other
+              images etc if need be, but the only thing you should need is
+              headshot and logo." Pulls the page's title/description (woven
+              into the bios below as extra context) and a few photos
+              (re-hosted, selectable as an optional Branding Graphics
+              background further down) — see scanAgentWebsite in
+              voice-dna.ts. Entirely optional; nothing downstream requires
+              it. */}
+              <div className="mt-4 border-t border-border pt-4">
+                <div className="flex flex-wrap items-center gap-3">
                   <button
-                    onClick={clearFeedbackThread}
-                    className="text-xs font-medium text-muted-foreground underline transition-colors hover:text-foreground"
+                    onClick={handleScanWebsite}
+                    disabled={scanningWebsite || !businessInfo.website.trim()}
+                    className="rounded-xl border border-border bg-glass px-4 py-2 text-xs font-semibold transition-colors hover:bg-secondary disabled:opacity-60"
                   >
-                    {feedbackClearArmed ? "Click again to clear" : "Clear thread"}
+                    {scanningWebsite ? "Scanning…" : websiteScan ? "Re-scan website" : "Scan my website"}
                   </button>
+                  <p className="text-xs text-muted-foreground">
+                    Optional — pulls a bit of copy and a few photos from your own site to help write your bios and build
+                    your graphics.
+                  </p>
+                </div>
+                {scanError && <p className="mt-2 text-xs text-destructive">{scanError}</p>}
+                {websiteScan && !scanError && (
+                  <div className="mt-3 rounded-xl border border-border bg-background/40 p-3">
+                    <p className="text-xs text-muted-foreground">
+                      {websiteScan.title ? (
+                        <span className="font-medium text-foreground">{websiteScan.title}</span>
+                      ) : null}
+                      {websiteScan.description ? ` — ${websiteScan.description}` : ""}
+                      {!websiteScan.title && !websiteScan.description
+                        ? "Scanned — no page title or description found."
+                        : ""}
+                    </p>
+                    {websiteScan.images.length > 0 && (
+                      <p className="mt-1.5 text-[11px] text-muted-foreground">
+                        Found {websiteScan.images.length} photo{websiteScan.images.length === 1 ? "" : "s"} — pick one
+                        as a background in Branding Graphics below.
+                      </p>
+                    )}
+                  </div>
                 )}
               </div>
-              {feedbackMessages.length > 0 && (
-                <div className="mt-3 max-h-80 space-y-2 overflow-y-auto rounded-2xl border border-border bg-background/40 p-3">
-                  {feedbackMessages.map((m) => (
-                    <div key={m.id} className={`flex ${m.role === "assistant" ? "justify-start" : "justify-end"}`}>
-                      <div
-                        className={`max-w-[85%] whitespace-pre-wrap rounded-2xl px-4 py-3 text-sm ${
-                          m.role === "assistant"
-                            ? "border border-border bg-glass"
-                            : "bg-primary text-primary-foreground"
-                        }`}
-                      >
-                        {m.content}
-                      </div>
-                    </div>
+            </div>
+
+            {/* Profession (2026-12-02) — per Mike: "we have some attorneys
+            that this can work for, we also have lenders... how do we
+            toggle it so it speaks like an attorney, a lender/mortgage
+            broker, a realtor." Quick-pick pills for the professions Mike
+            named, same persist-on-click pattern as Content Tone above
+            (handleSetContentTone), plus a free-text "Other" box for
+            anything else — per Mike's own framing of the fix: "Claude can
+            ask what a [profession] would use to market their business
+            behind the scenes," so this never needs a hand-written entry
+            per profession, just the name of one. Leaving this unset, or
+            picking Realtor, keeps every single prompt in this app exactly
+            as it's always been — see isRealEstateProfession in
+            marketing.ts. */}
+            <div className="mb-5 rounded-3xl border border-border bg-glass p-6 backdrop-blur-2xl">
+              <h2 className="font-display text-lg font-semibold">Profession</h2>
+              <p className="mt-1 text-sm text-muted-foreground">
+                This app was built for real estate agents, so that's the default. If this agent is actually an attorney,
+                a lender, or something else entirely, set it here — every caption, post, email, and video script will
+                talk about their work instead of assuming real estate.
+              </p>
+              <div className="mt-4 flex flex-wrap items-center gap-2">
+                <div className="flex flex-wrap gap-1 rounded-full border border-border bg-glass p-1 backdrop-blur-xl w-fit">
+                  {["Realtor", "Attorney", "Lender / Mortgage Broker"].map((p) => (
+                    <button
+                      key={p}
+                      onClick={() => handleSetProfession(p === "Realtor" ? "" : p)}
+                      className={`rounded-full px-4 py-1.5 text-sm font-medium transition-colors ${
+                        (p === "Realtor" && !profession) || profession === p
+                          ? "bg-secondary text-foreground"
+                          : "text-muted-foreground hover:text-foreground"
+                      }`}
+                    >
+                      {p}
+                    </button>
                   ))}
                 </div>
-              )}
-              <div className="mt-3 flex items-center justify-between gap-2">
-                <span className="text-xs font-medium text-muted-foreground">What should change?</span>
-                <MicButton value={feedbackDraft} onChange={setFeedbackDraft} />
+                {professionSaving && <span className="text-xs text-muted-foreground">Saving…</span>}
+              </div>
+              <div className="mt-3">
+                <span className="text-xs font-medium text-muted-foreground">Other — type any profession</span>
+                <div className="mt-1.5 flex items-center gap-2">
+                  <input
+                    type="text"
+                    value={profession}
+                    onChange={(e) => setProfession(e.target.value)}
+                    placeholder="e.g. Chiropractor, Insurance Agent, Financial Advisor…"
+                    className="w-full max-w-sm rounded-xl border border-border bg-background/60 px-3 py-2 text-sm outline-none ring-ring transition focus:ring-2"
+                  />
+                  <button
+                    onClick={() => handleSetProfession(profession)}
+                    disabled={professionSaving}
+                    className="rounded-xl bg-primary px-4 py-2 text-xs font-semibold text-primary-foreground shadow-lg shadow-primary/30 transition-transform hover:-translate-y-0.5 disabled:opacity-60"
+                  >
+                    Save
+                  </button>
+                </div>
+              </div>
+              {professionStatus && <p className="mt-2 text-xs text-muted-foreground">{professionStatus}</p>}
+            </div>
+
+            {/* Writing Samples (2026-12-02) — per Mike, reviewing Dino
+            Schultz's live captions: close, but "he wouldn't normally talk
+            like that," still a little AI. The 12-question interview only
+            ever captures a self-described personality; it never captures
+            real sentence rhythm or word choice. This is real evidence
+            instead — paste actual texts/captions/DMs this agent has
+            genuinely sent, and every caption/post/email/video prompt
+            quotes them directly and is told to trust them over everything
+            else here if the two ever disagree (see brandContextAddendum in
+            marketing.ts). The more real examples, the more it actually
+            sounds like this specific person instead of a generic
+            approximation of their described personality. */}
+            <div className="mb-5 rounded-3xl border border-border bg-glass p-6 backdrop-blur-2xl">
+              <h2 className="font-display text-lg font-semibold">Writing Samples</h2>
+              <p className="mt-1 text-sm text-muted-foreground">
+                The single best way to make content sound exactly like this agent. Paste a handful of real texts,
+                captions, or messages they've actually sent — the more it sounds like them typing to a friend, the
+                better. This gets weighed as real evidence of their voice, more than the interview answers above.
+              </p>
+              <div className="mt-3 flex justify-end">
+                <MicButton value={writingSamples} onChange={setWritingSamples} />
               </div>
               <textarea
-                value={feedbackDraft}
-                onChange={(e) => setFeedbackDraft(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && !e.shiftKey) {
-                    e.preventDefault();
-                    sendFeedbackMessage();
-                  }
-                }}
-                placeholder="What is off? Too formal, they never say this, make it shorter… (keep talking to refine it further)"
-                className="mt-2 min-h-[80px] w-full rounded-2xl bg-muted px-4 py-3 text-sm outline-none ring-ring transition focus:ring-2"
-              />
-              {feedbackError && (
-                <p className="mt-2 text-xs rounded bg-destructive px-1.5 py-0.5 text-white">{feedbackError}</p>
-              )}
-              <div className="mt-3 flex flex-wrap gap-2">
-                <Button onClick={sendFeedbackMessage} disabled={busy || feedbackSending || !feedbackDraft.trim()}>
-                  {feedbackSending ? "Sending…" : "Send"}
-                </Button>
-              </div>
-            </div>
-          </div>
-        )}
-      </div>
-    </Card>
-  );
-}
-
-// "Schedule to Facebook / Instagram" box — added 2026-11-15 per Mike's
-// screenshot of the Content Calendar: "beneath each social post there
-// should be a box that says schedule here. We need a place where they
-// actually connect their social media accounts to post." Connecting an
-// account itself happens on the My Brand page (the "Connect Facebook &
-// Instagram" card in voice.tsx, backed by getAgentSocialConnectStatus /
-// generateAgentSocialConnectLink in voice-dna.ts) — this box only reads
-// that connected state, and once it's connected, actually schedules THIS
-// one post via scheduleAgentPostToSocial (src/lib/marketing.ts), which
-// posts/schedules through Upload-Post. Full plan:
-// claude/upload-post-scheduling-scoping.md.
-function ScheduleToSocialBox({ agentId, post, onChanged }: { agentId: string; post: Post; onChanged: () => void }) {
-  const meta = post.metadata;
-  const existingStatus = meta?.upload_post_status ?? null;
-
-  const [connectStatus, setConnectStatus] = useState<AgentSocialConnectStatus | null>(null);
-  const [connectError, setConnectError] = useState<string | null>(null);
-  const [open, setOpen] = useState(false);
-  const [platforms, setPlatforms] = useState<UploadPostPlatform[]>([]);
-  // "Publish now" vs "Schedule for later" — added 2026-11-15 per Mike:
-  // "there shiuld be a publish now option in any and all scheduling."
-  // Defaults to scheduling (the only option before this) so existing muscle
-  // memory/date-time inputs don't move.
-  const [publishMode, setPublishMode] = useState<"schedule" | "now">("schedule");
-  const [date, setDate] = useState(() => (post.scheduled_for ? post.scheduled_for.slice(0, 10) : ""));
-  const [time, setTime] = useState("09:00");
-  const [facebookPageId, setFacebookPageId] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [refreshing, setRefreshing] = useState(false);
-
-  // Only loads once the box is opened — no point checking connection status
-  // for every post card on a month with 20+ posts in it before the admin
-  // has even looked at scheduling.
-  useEffect(() => {
-    if (!open || connectStatus || connectError) return;
-    getAgentSocialConnectStatus({ data: { agentId } })
-      .then((r) => {
-        setConnectStatus(r);
-        setPlatforms((prev) =>
-          prev.length
-            ? prev
-            : (r.platforms.filter((p) => p === "instagram" || p === "facebook") as UploadPostPlatform[]),
-        );
-        if (r.facebookPages.length === 1) setFacebookPageId(r.facebookPages[0]!.id);
-      })
-      .catch((e) => setConnectError(e instanceof Error ? e.message : String(e)));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, agentId]);
-
-  function togglePlatform(p: UploadPostPlatform) {
-    setPlatforms((prev) => (prev.includes(p) ? prev.filter((x) => x !== p) : [...prev, p]));
-  }
-
-  async function submitSchedule() {
-    if (!platforms.length) {
-      setError("Pick at least one platform.");
-      return;
-    }
-    if (publishMode === "schedule" && !date) {
-      setError("Pick a date to post.");
-      return;
-    }
-    setBusy(true);
-    setError(null);
-    try {
-      const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
-      // Omitting scheduledDate entirely is what makes scheduleAgentPostToSocial
-      // publish right now instead of queuing a scheduled job — see its
-      // comment in marketing.ts.
-      const scheduledDate =
-        publishMode === "schedule" ? new Date(`${date}T${time || "09:00"}:00`).toISOString() : undefined;
-      await scheduleAgentPostToSocial({
-        data: {
-          agentId,
-          postId: post.id,
-          platforms,
-          ...(scheduledDate ? { scheduledDate, timezone } : {}),
-          ...(facebookPageId ? { facebookPageId } : {}),
-        },
-      });
-      setOpen(false);
-      onChanged();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function cancelSchedule() {
-    setBusy(true);
-    setError(null);
-    try {
-      await cancelAgentPostSchedule({ data: { agentId, postId: post.id } });
-      onChanged();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function refreshStatus() {
-    setRefreshing(true);
-    setError(null);
-    try {
-      await refreshAgentPostScheduleStatus({ data: { agentId, postId: post.id } });
-      onChanged();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setRefreshing(false);
-    }
-  }
-
-  // Already scheduled, posted, or confirmed failed by Upload-Post — show
-  // status instead of the schedule form. Gated on `!open` so the "Try again"
-  // button on a failed post (below) can still get back to the open form —
-  // without that, this branch would just return the status box again every
-  // render no matter what setOpen(true) did.
-  if (!open && (existingStatus === "scheduled" || existingStatus === "posted" || existingStatus === "failed")) {
-    return (
-      <div className="mt-3 rounded-2xl border border-border bg-background/40 p-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <p
-              className={`text-xs font-semibold uppercase tracking-wider ${
-                existingStatus === "failed" ? "text-destructive" : "text-muted-foreground"
-              }`}
-            >
-              {existingStatus === "posted" ? "Posted" : existingStatus === "failed" ? "Failed to post" : "Scheduled"} to{" "}
-              {(meta?.upload_post_platforms ?? []).join(" & ") || "social"}
-            </p>
-            {meta?.upload_post_scheduled_for && (
-              <p className="mt-1 text-sm">
-                {new Date(meta.upload_post_scheduled_for).toLocaleString(undefined, {
-                  dateStyle: "medium",
-                  timeStyle: "short",
-                })}
-              </p>
-            )}
-          </div>
-          <div className="flex shrink-0 gap-2">
-            <Button variant="secondary" onClick={refreshStatus} disabled={refreshing || busy}>
-              {refreshing ? "Checking…" : "Refresh status"}
-            </Button>
-            {existingStatus === "scheduled" && (
-              <Button variant="danger" onClick={cancelSchedule} disabled={busy}>
-                {busy ? "Cancelling…" : "Cancel"}
-              </Button>
-            )}
-            {existingStatus === "failed" && (
-              <Button variant="secondary" onClick={() => setOpen(true)} disabled={busy}>
-                Try again
-              </Button>
-            )}
-          </div>
-        </div>
-        {error && <p className="mt-2 text-xs rounded bg-destructive px-1.5 py-0.5 text-white">{error}</p>}
-      </div>
-    );
-  }
-
-  if (!open) {
-    return (
-      <div className="mt-3">
-        <Button variant="secondary" onClick={() => setOpen(true)}>
-          Schedule to Facebook / Instagram
-        </Button>
-      </div>
-    );
-  }
-
-  return (
-    <div className="mt-3 space-y-3 rounded-2xl border border-border bg-background/40 p-4">
-      <div className="flex items-center justify-between">
-        <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-          Schedule to Facebook / Instagram
-        </p>
-        <button
-          onClick={() => setOpen(false)}
-          className="text-xs font-semibold text-muted-foreground hover:text-foreground hover:underline"
-        >
-          Close
-        </button>
-      </div>
-
-      {connectError && (
-        <p className="text-xs rounded bg-destructive px-1.5 py-0.5 text-white">
-          Couldn't check connection status: {connectError}
-        </p>
-      )}
-
-      {!connectStatus && !connectError && <p className="text-sm text-muted-foreground">Checking connection…</p>}
-
-      {connectStatus && !connectStatus.connected && (
-        <p className="text-sm text-muted-foreground">
-          This agent hasn't connected Facebook or Instagram yet.{" "}
-          <Link to="/voice" className="font-semibold text-primary underline">
-            Connect on their My Brand page
-          </Link>{" "}
-          first, then come back here to schedule this post.
-        </p>
-      )}
-
-      {connectStatus && connectStatus.connected && (
-        <>
-          <div className="flex flex-wrap gap-4">
-            {(["instagram", "facebook"] as const).map((p) => (
-              <label key={p} className="flex items-center gap-2 text-sm">
-                <input
-                  type="checkbox"
-                  checked={platforms.includes(p)}
-                  disabled={!connectStatus.platforms.includes(p)}
-                  onChange={() => togglePlatform(p)}
-                />
-                {p === "instagram" ? "Instagram" : "Facebook"}
-                {!connectStatus.platforms.includes(p) && (
-                  <span className="text-xs text-muted-foreground">(not connected)</span>
-                )}
-              </label>
-            ))}
-          </div>
-
-          {platforms.includes("facebook") && connectStatus.facebookPages.length > 1 && (
-            <label className="block text-xs text-muted-foreground">
-              Facebook Page
-              <select
-                value={facebookPageId}
-                onChange={(e) => setFacebookPageId(e.target.value)}
-                className="mt-1 block w-full rounded-xl border border-border bg-glass px-3 py-2 text-sm outline-none"
-              >
-                <option value="">Choose a Page…</option>
-                {connectStatus.facebookPages.map((pg) => (
-                  <option key={pg.id} value={pg.id}>
-                    {pg.name}
-                  </option>
-                ))}
-              </select>
-            </label>
-          )}
-
-          <div className="flex flex-wrap gap-1 rounded-full border border-border bg-glass p-1 w-fit">
-            {(["schedule", "now"] as const).map((pm) => (
-              <button
-                key={pm}
-                onClick={() => setPublishMode(pm)}
-                className={`rounded-full px-3 py-1 text-xs font-semibold transition-colors ${
-                  publishMode === pm ? "bg-secondary text-foreground" : "text-muted-foreground hover:text-foreground"
-                }`}
-              >
-                {pm === "now" ? "Publish now" : "Schedule for later"}
-              </button>
-            ))}
-          </div>
-
-          {publishMode === "schedule" && (
-            <div className="flex flex-wrap gap-3">
-              <label className="text-xs text-muted-foreground">
-                Date
-                <input
-                  type="date"
-                  value={date}
-                  onChange={(e) => setDate(e.target.value)}
-                  className="mt-1 block rounded-xl border border-border bg-glass px-3 py-1.5 text-sm outline-none"
-                />
-              </label>
-              <label className="text-xs text-muted-foreground">
-                Time
-                <input
-                  type="time"
-                  value={time}
-                  onChange={(e) => setTime(e.target.value)}
-                  className="mt-1 block rounded-xl border border-border bg-glass px-3 py-1.5 text-sm outline-none"
-                />
-              </label>
-            </div>
-          )}
-
-          {error && <p className="text-xs rounded bg-destructive px-1.5 py-0.5 text-white">{error}</p>}
-
-          <Button onClick={submitSchedule} disabled={busy}>
-            {busy
-              ? publishMode === "now"
-                ? "Publishing…"
-                : "Scheduling…"
-              : publishMode === "now"
-                ? "Publish now"
-                : "Schedule it"}
-          </Button>
-        </>
-      )}
-    </div>
-  );
-}
-
-// Photos capped at ~2000px on the long edge before upload — invisible for
-// social content (which gets downsized again on posting anyway) but cuts
-// storage 70-90% versus a raw phone photo. Runs entirely client-side via
-// canvas, no library needed.
-// Formats every browser already decodes and displays directly in an <img> —
-// anything else (above all iPhone HEIC/HEIF, but also odd ones like TIFF/BMP)
-// gets normalized to JPEG below so it actually shows up in the Media Library
-// grid regardless of which device or app produced it. Added 2026-11-04 per
-// Mike: "HEIC images do not display in media center... CAN WE CONVERT ALL
-// IMAGES REGARDLESS OF THEIR FILE TYPE TO A PNG OR JPEG. We need all images
-// to display."
-const WEB_SAFE_IMAGE_TYPES = new Set(["image/jpeg", "image/png", "image/webp", "image/gif"]);
-
-async function resizeImage(file: File, maxEdge = 2000, quality = 0.85): Promise<File> {
-  let source: File | Blob = file;
-  // HEIC/HEIF can't be decoded by createImageBitmap in Chrome/Firefox/Edge
-  // (only Safari supports it natively) — exactly why these showed up blank.
-  // Phones and browsers are inconsistent about the MIME type they report for
-  // these (often "", "image/heic", "image/heif", even
-  // "application/octet-stream"), so detect by extension too.
-  const looksHeic = file.type === "image/heic" || file.type === "image/heif" || /\.hei[cf]$/i.test(file.name);
-  // Tracked separately from the createImageBitmap check below (2026-12-01)
-  // so the error message can honestly say which step actually failed.
-  let heicConversionFailed = false;
-  if (looksHeic) {
-    try {
-      const heic2any = (await import("heic2any")).default;
-      const converted = await heic2any({ blob: file, toType: "image/jpeg", quality });
-      source = Array.isArray(converted) ? converted[0]! : converted;
-    } catch {
-      // Conversion failed (corrupt file, decoder hiccup) — fall through to
-      // the normal decode path below; worst case the original HEIC uploads
-      // as-is and the grid's existing "couldn't preview" fallback applies.
-      heicConversionFailed = true;
-    }
-  }
-
-  const bitmap = await createImageBitmap(source).catch(() => null);
-  if (!bitmap) {
-    // CHANGED 2026-12-01 per Mike: "[HEIC photos] are still not showing...
-    // these need to be automatically converted." Root cause of why some
-    // never actually get fixed: this branch used to just hand back
-    // whatever we had — for a HEIC file heic2any couldn't decode, that was
-    // STILL the original, STILL-undecodable file, quietly treated as a
-    // normal, successful return value. The Media Library's own repair
-    // button (fixBrokenThumb) calls this exact function to retry a broken
-    // thumbnail — getting back "success" with the same unreadable bytes it
-    // started with made it clear the "couldn't preview" state and claim the
-    // photo was fixed, right up until the very next page load hit the
-    // identical decode failure again and put the "Fix this photo" button
-    // right back. heic2any genuinely can't decode every HEIC variant (some
-    // newer iPhone formats, burst/depth-data shots) — not something this
-    // app can force through — so the honest thing is to say so instead of
-    // quietly handing back a broken result disguised as a fixed one.
-    // Thrown only for the HEIC case specifically; a non-HEIC file that
-    // still won't decode (an odd TIFF/BMP, say) keeps the old
-    // return-the-original behavior below, unchanged.
-    if (looksHeic) {
-      throw new Error(
-        heicConversionFailed
-          ? "This HEIC photo couldn't be converted automatically — it may be a format heic2any can't read."
-          : "This HEIC photo converted but still couldn't be read as an image.",
-      );
-    }
-    // Still not decodable even after a HEIC conversion attempt — upload
-    // whatever we have rather than losing the file outright.
-    return source === file ? file : new File([source], file.name.replace(/\.\w+$/, ".jpg"), { type: "image/jpeg" });
-  }
-  const scale = Math.min(1, maxEdge / Math.max(bitmap.width, bitmap.height));
-  if (scale === 1 && source === file && WEB_SAFE_IMAGE_TYPES.has(file.type)) return file; // already web-safe and small enough
-  const canvas = document.createElement("canvas");
-  canvas.width = Math.round(bitmap.width * scale);
-  canvas.height = Math.round(bitmap.height * scale);
-  const ctx = canvas.getContext("2d");
-  if (!ctx) return file;
-  ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-  const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/jpeg", quality));
-  if (!blob) return file;
-  return new File([blob], file.name.replace(/\.\w+$/, ".jpg"), { type: "image/jpeg" });
-}
-
-// Overlay looks — started as the 2 Mike flagged from @adley's Reels
-// ("some's just white text over screen, some's black text with a white box
-// so it pops"). WIDENED 2026-12-01 per Mike's "more than 2 looks" ask: added
-// "yellow" (same boxed layout as "box," bright yellow instead of white — the
-// bold caption-card look most short-form apps default to) and "outline"
-// (big white text with a black outline, no background box at all — the
-// "meme text" look). Kept as 4 named presets rather than free color/font
-// pickers, same reasoning as the original 2 — a handful of real choices,
-// not another settings panel.
-type TextOverlayStyle = "white" | "box" | "yellow" | "outline";
-
-// ADDED 2026-12-11 per Mike, off a real posted Instagram photo where a text
-// block's left edge was visibly sliced off: "on photos, everything should
-// automatically be on screen... some of the text is cut off here." Root
-// cause — a text block's wrap width (widthPct, below) was always a flat
-// percentage of the WHOLE photo, with no regard for how close to an edge
-// its own xPct center actually was. A block centered off to one side (the
-// "2+ text boxes" feature's own left/right default spots included — see
-// DEFAULT_TEXT_POSITIONS) could easily be wrapped to a width wider than the
-// actual room between its center and the nearest edge, so roughly half its
-// own box would extend straight past that edge — invisible in the live
-// editor only because its preview frame clips overflow (overflow-hidden on
-// photoBoxRef/videoBoxRef below), never actually fixed, just hidden from
-// view until the real exported image/video showed it for real. This shrinks
-// a block's effective wrap width so it can never reach further than
-// `marginPct` from whichever edge it's actually closest to, however far off
-// center it's dragged — used by BOTH compositeTextOnPhoto's real canvas
-// render below AND the live drag-and-drop preview's own CSS width, so what
-// you see while dragging is what you actually get, not something the
-// preview's own clipping was quietly papering over.
-function safeOverlayWidthPct(xPct: number, widthPct: number, marginPct = 3): number {
-  // Clamped internally (not left to each caller) so this behaves the same
-  // whether it's fed an already-clamped xPct (compositeTextOnPhoto's own
-  // render) or the raw 0-100 a live drag can produce (the preview boxes
-  // below, via dragHandlers) — both end up measured from the same effective
-  // position. CAUGHT BY TESTING 2026-12-11: an earlier version of this
-  // function used a flat `Math.max(10, ...)` floor on the allowed width,
-  // meant only to keep a block from shrinking to an invisible sliver — but
-  // right at xPct 5 or 95 (exactly where entry.xPct/t.xPct/s.xPct already
-  // get clamped to elsewhere in this file) that floor could itself push a
-  // "safe" width back out past the margin it was supposed to enforce. A
-  // quick standalone script checking every xPct from 0-100 against every
-  // real widthPct this app uses caught it before it ever shipped. The floor
-  // here (4) is small enough that, once xPct is clamped to 5-95, the real
-  // formula (half * 2) is mathematically always at or above it on its own
-  // — so this floor can never again override the margin it's meant to
-  // respect, it's just a defensive minimum.
-  const clampedX = Math.min(95, Math.max(5, xPct));
-  const half = Math.min(clampedX, 100 - clampedX) - marginPct;
-  const maxAllowedPct = Math.max(4, half * 2);
-  return Math.min(widthPct, maxAllowedPct);
-}
-
-// Draws simple, bold text onto a photo, entirely client-side via canvas —
-// same no-library approach as resizeImage above. Originally (2026-11-06)
-// this used one fixed safe placement; WIDENED the same day per Mike's
-// Canva-style request ("we need to be able to drag and drop the text...
-// wherever we want on the photo") to a free x/y position the editor's drag
-// UI controls, passed in as xPct/yPct (0-100, where 50/50 is dead center),
-// and again the same day to a caller-controlled fontScale (1 = default
-// size) per Mike: "you could insert the font size and make it larger."
-// WIDENED again 2026-11-07, from a single text string to a LIST of them,
-// per Mike's "combo" Reel builder ask — "you should be able to have 2+
-// text boxes on the screen" applies to photos too now, not just video, so
-// a photo can carry several independently-positioned text entries. Still
-// one flat canvas draw, just looped per entry instead of drawn once.
-async function compositeTextOnPhoto(
-  imageUrl: string,
-  texts: { text: string; xPct: number; yPct: number; fontScale: number; widthPct?: number }[],
-  style: TextOverlayStyle,
-): Promise<Blob> {
-  const img = new Image();
-  img.crossOrigin = "anonymous";
-  await new Promise<void>((resolve, reject) => {
-    img.onload = () => resolve();
-    img.onerror = () => reject(new Error("Couldn't load this photo to add text to it."));
-    img.src = imageUrl;
-  });
-
-  const maxEdge = 1600;
-  const scale = Math.min(1, maxEdge / Math.max(img.naturalWidth, img.naturalHeight));
-  const width = Math.max(1, Math.round(img.naturalWidth * scale));
-  const height = Math.max(1, Math.round(img.naturalHeight * scale));
-  const canvas = document.createElement("canvas");
-  canvas.width = width;
-  canvas.height = height;
-  const ctx = canvas.getContext("2d");
-  if (!ctx) throw new Error("Couldn't prepare this photo for text.");
-  ctx.drawImage(img, 0, 0, width, height);
-
-  for (const entry of texts) {
-    const trimmed = entry.text.trim();
-    if (!trimmed) continue;
-
-    const clampedFontScale = Math.min(3, Math.max(0.4, entry.fontScale || 1));
-    const fontSize = Math.max(22, Math.round(width * 0.065 * clampedFontScale));
-    const lineHeight = fontSize * 1.25;
-    ctx.font = `800 ${fontSize}px system-ui, -apple-system, Arial, sans-serif`;
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    // Only "box"/"yellow" add this background padding around the text, but
-    // it's computed either way (cheap, fontSize-only) so the edge-safety
-    // math below can account for it regardless of style.
-    const padX = fontSize * 0.55;
-    const padY = fontSize * 0.35;
-
-    // Clamped xPct/yPct moved up here (was computed further down, after the
-    // wrap) — FIXED 2026-12-11, see safeOverlayWidthPct's own comment above
-    // for the bug this closes: wrap width now also depends on where this
-    // block's center actually sits, not just its own requested widthPct.
-    const xPctClamped = Math.min(95, Math.max(5, entry.xPct));
-    const centerX = width * (xPctClamped / 100);
-    // Per-entry wrap width, 2026-12-06: this used to be one shared 84%-wide
-    // margin for every text block on the photo; 2026-12-11, also shrunk to
-    // whatever room is actually left between this block's own center and
-    // its nearest edge (accounting for the box background's own padding, if
-    // this style has one), so a block dragged — or auto-placed — off
-    // center can never wrap wide enough to run past that edge.
-    const requestedWidthPct = Math.min(98, Math.max(20, entry.widthPct ?? 84));
-    const safeWidthPct = safeOverlayWidthPct(xPctClamped, requestedWidthPct);
-    const maxLineWidth = Math.max(fontSize * 2, width * (safeWidthPct / 100) - padX * 2);
-
-    // Simple word-wrap to the safe width.
-    const words = trimmed.split(/\s+/).filter(Boolean);
-    const lines: string[] = [];
-    let line = "";
-    for (const word of words) {
-      const test = line ? `${line} ${word}` : word;
-      if (line && ctx.measureText(test).width > maxLineWidth) {
-        lines.push(line);
-        line = word;
-      } else {
-        line = test;
-      }
-    }
-    if (line) lines.push(line);
-    if (!lines.length) lines.push(trimmed);
-
-    const totalTextHeight = lines.length * lineHeight;
-    // Vertical counterpart of the same fix — FIXED 2026-12-11: a tall stack
-    // of wrapped lines centered near the top or bottom of the photo could
-    // still run past that edge even though horizontal overflow is now
-    // covered above. Rather than truncate anything, nudge the block's
-    // center up/down just enough that the whole stack (plus this style's
-    // own box padding, if any) fits between the top and bottom margins —
-    // "automatically on screen" the same way the horizontal fix is, not a
-    // hard cutoff.
-    const marginY = Math.max(fontSize * 0.4, height * 0.03);
-    const halfBlockHeight = totalTextHeight / 2 + (style === "box" || style === "yellow" ? padY : 0);
-    const minCenterY = marginY + halfBlockHeight;
-    const maxCenterY = height - marginY - halfBlockHeight;
-    const rawCenterY = height * (Math.min(95, Math.max(5, entry.yPct)) / 100);
-    const centerY = minCenterY <= maxCenterY ? Math.min(maxCenterY, Math.max(minCenterY, rawCenterY)) : height / 2;
-    const startY = centerY - totalTextHeight / 2 + lineHeight / 2;
-
-    if (style === "box" || style === "yellow") {
-      const maxMeasured = Math.max(...lines.map((l) => ctx.measureText(l).width));
-      const boxW = maxMeasured + padX * 2;
-      const boxH = totalTextHeight + padY * 2;
-      const boxX = centerX - boxW / 2;
-      const boxY = startY - lineHeight / 2 - padY;
-      ctx.fillStyle = style === "yellow" ? "#ffd400" : "rgba(255,255,255,0.95)";
-      if (typeof ctx.roundRect === "function") {
-        ctx.beginPath();
-        ctx.roundRect(boxX, boxY, boxW, boxH, fontSize * 0.2);
-        ctx.fill();
-      } else {
-        ctx.fillRect(boxX, boxY, boxW, boxH);
-      }
-      ctx.fillStyle = "#15171c";
-      lines.forEach((l, i) => ctx.fillText(l, centerX, startY + i * lineHeight));
-    } else if (style === "outline") {
-      ctx.save();
-      ctx.lineWidth = fontSize * 0.16;
-      ctx.strokeStyle = "#000000";
-      ctx.fillStyle = "#ffffff";
-      ctx.lineJoin = "round";
-      lines.forEach((l, i) => {
-        ctx.strokeText(l, centerX, startY + i * lineHeight);
-        ctx.fillText(l, centerX, startY + i * lineHeight);
-      });
-      ctx.restore();
-    } else {
-      ctx.save();
-      ctx.shadowColor = "rgba(0,0,0,0.85)";
-      ctx.shadowBlur = fontSize * 0.14;
-      ctx.shadowOffsetY = fontSize * 0.04;
-      ctx.lineWidth = fontSize * 0.1;
-      ctx.strokeStyle = "rgba(0,0,0,0.55)";
-      ctx.fillStyle = "#ffffff";
-      lines.forEach((l, i) => {
-        ctx.strokeText(l, centerX, startY + i * lineHeight);
-        ctx.fillText(l, centerX, startY + i * lineHeight);
-      });
-      ctx.restore();
-    }
-  }
-
-  const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.9));
-  if (!blob) throw new Error("Couldn't render this photo with text.");
-  return blob;
-}
-
-// Small helper — spreadable pointer handlers that turn a drag anywhere
-// inside `containerRef` into an x/y percentage of that container's box,
-// reported to `onMove`. setPointerCapture means the element keeps getting
-// move events even once the pointer leaves it mid-drag, so no window-level
-// listener bookkeeping/cleanup is needed. Shared by the photo editor's
-// single text handle and the video editor's per-segment handles below.
-function dragHandlers(
-  containerRef: React.RefObject<HTMLDivElement | null>,
-  onMove: (xPct: number, yPct: number) => void,
-) {
-  function toPct(e: React.PointerEvent) {
-    const rect = containerRef.current?.getBoundingClientRect();
-    if (!rect || !rect.width || !rect.height) return null;
-    return {
-      x: Math.min(100, Math.max(0, ((e.clientX - rect.left) / rect.width) * 100)),
-      y: Math.min(100, Math.max(0, ((e.clientY - rect.top) / rect.height) * 100)),
-    };
-  }
-  return {
-    onPointerDown: (e: React.PointerEvent<HTMLDivElement>) => {
-      e.currentTarget.setPointerCapture(e.pointerId);
-      const pct = toPct(e);
-      if (pct) onMove(pct.x, pct.y);
-    },
-    onPointerMove: (e: React.PointerEvent<HTMLDivElement>) => {
-      if (e.buttons !== 1) return;
-      const pct = toPct(e);
-      if (pct) onMove(pct.x, pct.y);
-    },
-  };
-}
-
-// The text block's own corner resize handle — added 2026-12-06 per Mike:
-// "I should be able to... grab the corner of the copy so it would expand
-// vertical or horizontal based upon how I drag it... just from pinching the
-// corner." A text block has no independent "height" to drag (its height is
-// just whatever its wrapped lines add up to) — the one real lever is wrap
-// WIDTH, which is exactly what was missing and exactly what controls
-// "very, very vertical" (narrow width -> text wraps into many short lines ->
-// tall stack) versus wider/shorter. So this is a horizontal-only drag,
-// anchored to the block's own current width rather than an absolute
-// position (unlike dragHandlers above, since the block is centered on its
-// xPct/yPct and growing it needs a delta from wherever it already was, not
-// a fresh absolute spot). e.stopPropagation() keeps this from also
-// triggering the block's own drag-to-reposition handler underneath it.
-function widthResizeHandlers(
-  containerRef: React.RefObject<HTMLDivElement | null>,
-  getWidthPct: () => number,
-  onResize: (widthPct: number) => void,
-) {
-  return {
-    onPointerDown: (e: React.PointerEvent<HTMLDivElement>) => {
-      e.stopPropagation();
-      e.currentTarget.setPointerCapture(e.pointerId);
-    },
-    onPointerMove: (e: React.PointerEvent<HTMLDivElement>) => {
-      e.stopPropagation();
-      if (e.buttons !== 1) return;
-      const rect = containerRef.current?.getBoundingClientRect();
-      if (!rect || !rect.width) return;
-      // FIXED 2026-12-07 per Mike: "drag on the video doesn't work, i see it
-      // now but it doesn't grab it when you click." Reproduced this live:
-      // the old version remembered where the drag started and how wide the
-      // block was then, in two plain variables set only once, in
-      // onPointerDown. But every width change here also saves this block's
-      // new width, which redraws the whole editor — and redrawing calls
-      // this function again from scratch, handing the handle a BRAND NEW
-      // pair of those remembered variables (reset to their defaults)
-      // WHILE THE SAME DRAG WAS STILL HAPPENING. Every move of the mouse
-      // after the very first one was then measured from the wrong, reset
-      // starting point, so the box would barely move, snap to the wrong
-      // size, or appear to not respond at all depending on exactly when
-      // that redraw landed — which matched exactly what Mike was seeing.
-      // The browser's own e.movementX (how far the pointer moved since the
-      // LAST move, not since the drag began) and reading the block's width
-      // fresh each time via getWidthPct() need no remembered starting point
-      // at all, so a redraw mid-drag can no longer throw the math off.
-      const deltaPct = (e.movementX / rect.width) * 100 * 2;
-      onResize(Math.min(98, Math.max(20, Math.round(getWidthPct() + deltaPct))));
-    },
-  };
-}
-
-// Matches TextOverlayStyle's 4 presets (marketing.ts's shotstackTextAsset and
-// this file's compositeTextOnPhoto both mirror the same 4 looks so what's
-// previewed here matches what actually renders).
-type OverlayStyle = "white" | "box" | "yellow" | "outline";
-
-// FIXED 2026-12-07 per Mike: "This photo, the text you see on screen here...
-// was nowhere near this big when I saved it inside of the photo editor. It
-// was way smaller than this." Confirmed and root-caused: this used to be a
-// flat 20px no matter what, regardless of how big the actual photo/video
-// really is or how big this editor happens to be drawing its preview on
-// screen — while the REAL output (compositeTextOnPhoto for photos,
-// shotstackTextAsset in marketing.ts for video, both just fixed to match)
-// sizes its text as a FIXED PERCENTAGE of the real photo/frame's own pixel
-// width (6.5%). A modern phone photo is routinely 3000-4000+ real pixels
-// wide while this editor only ever draws its preview a few hundred CSS
-// pixels wide — so the preview's old flat 20px was a much SMALLER share of
-// the picture than what the real output would end up using, and the
-// finished text came out looking far bigger than expected. Taking in the
-// preview's own actual on-screen width (previewFrameWidthPx, measured live
-// by a ResizeObserver below) and applying that exact same 6.5% ratio to IT
-// instead of a flat number means the text previewed here is always the
-// same PROPORTION of the picture as what actually renders — true for any
-// real photo resolution and at any size this editor happens to be drawn.
-function overlayTextStyle(style: OverlayStyle, fontScale: number, previewFrameWidthPx = 300): React.CSSProperties {
-  const fontSize = `${Math.max(10, Math.round((previewFrameWidthPx || 300) * 0.065 * Math.min(3, Math.max(0.4, fontScale || 1))))}px`;
-  if (style === "box" || style === "yellow") {
-    return {
-      color: "#15171c",
-      background: style === "yellow" ? "#ffd400" : "rgba(255,255,255,0.95)",
-      borderRadius: "6px",
-      padding: "0.25em 0.5em",
-      fontSize,
-    };
-  }
-  if (style === "outline") {
-    return {
-      color: "#fff",
-      WebkitTextStroke: "1.5px #000",
-      textShadow: "0 0 4px rgba(0,0,0,0.5)",
-      fontSize,
-    };
-  }
-  return { color: "#fff", textShadow: "0 2px 6px rgba(0,0,0,0.85)", fontSize };
-}
-
-// A small "–"/"+" font-size control shared by the photo and video editors —
-// added 2026-11-06 per Mike: "the actual text box should be able to...
-// insert the font size and make it larger."
-function FontSizeControl({ value, onChange }: { value: number; onChange: (v: number) => void }) {
-  return (
-    <div className="flex items-center gap-1.5">
-      <span className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">Size</span>
-      <button
-        onClick={() => onChange(Math.max(0.4, Math.round((value - 0.2) * 10) / 10))}
-        className="flex h-6 w-6 items-center justify-center rounded-full border border-border text-xs font-bold transition-colors hover:bg-secondary"
-      >
-        –
-      </button>
-      <span className="w-10 text-center text-[11px] text-muted-foreground">{Math.round(value * 100)}%</span>
-      <button
-        onClick={() => onChange(Math.min(3, Math.round((value + 0.2) * 10) / 10))}
-        className="flex h-6 w-6 items-center justify-center rounded-full border border-border text-xs font-bold transition-colors hover:bg-secondary"
-      >
-        +
-      </button>
-    </div>
-  );
-}
-
-const MAX_TEXTS_PER_CLIP = 5;
-const MIN_SEGMENT_SECONDS = 0.3;
-const MAX_REEL_CLIPS = 8;
-const DEFAULT_PHOTO_DURATION_SEC = 3;
-const MIN_PHOTO_DURATION_SEC = 1;
-const MAX_PHOTO_DURATION_SEC = 15;
-const MIN_CLIP_TRIM_SECONDS = 1;
-
-// A new text block's starting spot cycles through these instead of always
-// landing dead center — per Mike: "each text block created needs to...
-// not overlap in the original. This means you should be able to have 2+
-// text boxes on the screen." Every new block used to default to the exact
-// same xPct/yPct, so two blocks visible at the same moment rendered
-// stacked on top of each other and looked like one box instead of two.
-// Still fully draggable afterward — this just keeps a fresh block from
-// being born invisible under an existing one.
-const DEFAULT_TEXT_POSITIONS = [
-  { x: 50, y: 28 },
-  { x: 50, y: 72 },
-  { x: 28, y: 50 },
-  { x: 72, y: 50 },
-  { x: 50, y: 50 },
-];
-
-type PhotoTextEntry = {
-  id: string;
-  text: string;
-  xPct: number;
-  yPct: number;
-  fontScale: number;
-  // Added 2026-12-06 per Mike: "I should be able to expand or detract, like
-  // grab the corner of the copy so it would expand vertical or horizontal
-  // based upon how I drag it... the copy is very, very vertical." There was
-  // no way to widen a text block's wrap width before this — it was always a
-  // fixed 90% of the frame (see the maxWidth comment this replaces below),
-  // so a long caption on a narrow/portrait photo had little choice but to
-  // wrap into many short, tall-stacking lines. Dragging the new resize
-  // handle (bottom-right corner of the block) changes this instead of
-  // relying on one fixed number — wider means fewer, longer lines; narrower
-  // means more, shorter ones. Optional so an already-saved text block from
-  // before this existed just falls back to that same old 90% default
-  // everywhere this is read (see each reader's own `?? 90`/`?? 84`).
-  widthPct?: number;
-};
-
-type VideoTextSegment = {
-  id: string;
-  text: string;
-  // LOCAL to this clip's own trimmed window — 0 means right at trimStartSec,
-  // not the combined Reel's absolute timeline (submitReelRender in
-  // marketing.ts does that math once it knows where each clip lands).
-  startSec: number;
-  endSec: number;
-  xPct: number;
-  yPct: number;
-  fontScale: number;
-  // See the matching field on PhotoTextEntry above — same drag-to-resize
-  // fix, same reasoning, just for a video clip's text segments instead.
-  widthPct?: number;
-};
-
-// One item in the Reel's sequence — REBUILT 2026-11-07 per Mike's "combo"
-// ask: "we need a way to trim video too... add another video for a
-// reel... start with one video and then have the option to upload a
-// picture or video... this allows us to tell the story." A discriminated
-// union rather than one shape with a pile of optional fields, since a
-// photo clip and a video clip genuinely carry different data (a display
-// duration vs. a source length to trim into) and this keeps the two from
-// ever being mixed up at the type level.
-type ReelClip =
-  | {
-      id: string;
-      kind: "photo";
-      url: string;
-      photoDurationSec: number;
-      // Added 2026-12-11 — a photo clip never tracked its own real pixel
-      // dimensions before, only a video clip did. 0 until probeImageFromUrl
-      // (below) resolves, same "still probing" convention sourceWidthPx/
-      // sourceHeightPx already use on the video variant. See startRender's
-      // own comment for why this needed adding: the render's shared output
-      // canvas used to be based on "the first VIDEO clip's own size, or a
-      // flat 1280x720 fallback if there isn't one" — silently wrong for any
-      // photo-only (or photo-first) Reel, which is the common case.
-      sourceWidthPx: number;
-      sourceHeightPx: number;
-      texts: PhotoTextEntry[];
-    }
-  | {
-      id: string;
-      kind: "video";
-      url: string;
-      // 0 until probeVideoFromUrl (below) resolves — doubles as the
-      // "still probing" flag, since a real video is never 0 seconds long.
-      sourceDurationSec: number;
-      sourceWidthPx: number;
-      sourceHeightPx: number;
-      trimStartSec: number;
-      trimEndSec: number;
-      texts: VideoTextSegment[];
-    };
-
-// Reads a video's real duration and pixel dimensions from its URL alone.
-// Used to probe every video clip added to the Reel — not just whichever
-// one is currently active/visible — so trim bounds and output size are
-// ready before a render needs them.
-function probeVideoFromUrl(url: string): Promise<{ durationSec: number; widthPx: number; heightPx: number }> {
-  return new Promise((resolve) => {
-    const video = document.createElement("video");
-    video.preload = "metadata";
-    video.muted = true;
-    video.onloadedmetadata = () => {
-      resolve({
-        durationSec: video.duration || 0.5,
-        widthPx: video.videoWidth || 0,
-        heightPx: video.videoHeight || 0,
-      });
-    };
-    video.onerror = () => resolve({ durationSec: 0.5, widthPx: 0, heightPx: 0 });
-    video.src = url;
-  });
-}
-
-// The photo half of the same idea (2026-12-11) — reads a photo's real pixel
-// dimensions from its URL alone, the same way probeVideoFromUrl does for
-// video, so a Reel's shared output canvas (see startRender) can be based on
-// whichever clip is actually first, not only a video.
-function probeImageFromUrl(url: string): Promise<{ widthPx: number; heightPx: number }> {
-  return new Promise((resolve) => {
-    const img = new Image();
-    img.onload = () => resolve({ widthPx: img.naturalWidth || 0, heightPx: img.naturalHeight || 0 });
-    img.onerror = () => resolve({ widthPx: 0, heightPx: 0 });
-    img.src = url;
-  });
-}
-
-// The text tool itself — a pencil icon away from any photo or video already
-// attached to a post, email, or Reel in the Content Calendar. REBUILT
-// 2026-11-06 per Mike into a Canva-style drag-and-drop editor, then REBUILT
-// AGAIN 2026-11-07 into a full Reel builder — "we need a way to trim video
-// too. But add another video for a reel. You would start with one video
-// and then have the option to upload a picture of video. Same with all
-// this tool works with combo or photo only or video. This allows us to
-// tell the story." So this edits a SEQUENCE of 1+ clips (any mix of photos
-// and videos), each trimmable (video) or timed (photo), each with its own
-// draggable, independently-timed text — not just whichever single photo or
-// video was clicked on to open it.
-//
-// A single photo with nothing else added still composites instantly and
-// for free, right here in the browser (compositeTextOnPhoto, plain
-// <canvas>) — the one case that doesn't need Shotstack. Everything else
-// (any video, or 2+ clips of any kind) goes through Shotstack
-// (submitReelRender/checkVideoTextRenderStatus/finalizeVideoTextRender,
-// marketing.ts), since this app's hosting (Cloudflare's edge runtime, via
-// Lovable/Nitro) can't run a video encoder itself.
-function TextOverlayEditor({
-  agentId,
-  mediaUrl,
-  mediaType,
-  suggestions,
-  onClose,
-  onReplaced,
-}: {
-  agentId: string;
-  mediaUrl: string;
-  mediaType: "photo" | "video";
-  suggestions: string[];
-  onClose: () => void;
-  // Called once the edited photo/video is saved into the Media Library, so
-  // the caller (PostCard/EmailPhotosPanel/ReelPhotosPanel) can swap whatever
-  // was attached for this new derived file.
-  onReplaced: (result: { id: string; url: string }) => void;
-}) {
-  const [style, setStyle] = useState<OverlayStyle>("white");
-  const [error, setError] = useState<string | null>(null);
-
-  // ---- Background music — added 2026-12-01 per Mike: "we're going to
-  // need music too." An empty musicPrompt means no music, same render as
-  // before this existed. Describing the mood in plain words and letting
-  // Shotstack's own AI generate a brand-new track from it (see
-  // submitReelRender in marketing.ts) means there's no song library to
-  // host or license ourselves — every track is original to that one Reel.
-  const [musicPrompt, setMusicPrompt] = useState("");
-  const [musicVolume, setMusicVolume] = useState(0.5);
-  // ---- Original video audio volume — added 2026-12-02 per Mike: "Need
-  // ability to drown out main video. So there is volume for music slide
-  // above the video. do the same thing but for the original audio. We may
-  // want to keep it we may want to make it mute, but we have the option."
-  // Replaces the previous round's automatic behavior (every video clip's
-  // own audio got hard-muted the instant music was turned on, with no way
-  // to dial it instead) with a plain manual slider, same pattern as the
-  // music volume slider right below it. Defaults to 1 (full) — the same
-  // volume every Reel's original audio has always played at, music or not —
-  // so nothing changes on its own; turning music on no longer silently
-  // mutes anything, it's now a choice made right here.
-  const [videoAudioVolume, setVideoAudioVolume] = useState(1);
-
-  // ---- Music preview — added 2026-12-02 per Mike: "We need to be able to
-  // at least hear the sound what is it doesnt fit? Need to allow sound on
-  // preview also if we want to apply it as background music too." Shotstack
-  // only ever generates the real AI music track as part of an actual
-  // render (there's no separate "just generate the audio" API elsewhere),
-  // so "preview it" here means a real, but small and audio-only, Shotstack
-  // render, rendered as a quick standalone mp3 so it can actually be
-  // listened to before committing to a full video render. musicPreviewUrl
-  // holds the finished preview's playable link; musicPreviewSignature
-  // fingerprints exactly what it was generated from (the prompt and the
-  // volume) so that if either changes after previewing, the stale preview
-  // is never silently shown as current — see musicPreviewStillValid below.
-  // SHORTENED 2026-12-07 per Mike: "it takes way too long for it to
-  // preview... got to be fixed" — this preview used to render at the
-  // Reel's real full length specifically so the exact same file could be
-  // reused verbatim as Finalize's actual background track (what Mike heard
-  // is what he'd get). It's now always a short, fast sample instead — see
-  // generateMusicPreview's own comment — purely for telling moods apart;
-  // Finalize always asks for its own fresh, full-length take from the same
-  // prompt/volume (see startRender), never the literal previewed file.
-  const [musicPreviewUrl, setMusicPreviewUrl] = useState<string | null>(null);
-  const [musicPreviewSignature, setMusicPreviewSignature] = useState<string | null>(null);
-  const [musicPreviewState, setMusicPreviewState] = useState<"idle" | "rendering" | "error">("idle");
-  const [musicPreviewError, setMusicPreviewError] = useState<string | null>(null);
-  const musicPreviewPollRef = useRef<ReturnType<typeof setInterval> | null>(null);
-  // ADDED 2026-12-07 per Mike, after live-testing the Shotstack fix: "I
-  // switched the type of music, and it didn't switch. It stayed on the one
-  // I originally chose... You need to be able to shut down the music and
-  // be able to play a variety of different samples before you come in and
-  // pick one." Two real things were going on here. First, picking a
-  // different mood pill only changes `musicPrompt` — it was never supposed
-  // to auto-preview (each preview is a real, billed Shotstack render, see
-  // the comment below), but the OLD preview's player kept sitting there
-  // looking completely unchanged, with only a small muted-gray caption
-  // underneath explaining it was now stale — easy to miss, and it genuinely
-  // LOOKS like nothing happened. Second, actually hearing several moods
-  // back-to-back meant a real render (several seconds) for every single
-  // one, even flipping back to a mood already previewed a minute ago. This
-  // cache fixes the second part directly: every finished preview is kept
-  // here, keyed by its exact signature (mood/prompt + volume + Reel length,
-  // same fingerprint musicPreviewStillValid already uses), so switching
-  // back to a mood already sampled this session plays it back instantly
-  // instead of re-rendering. The first part is fixed below by no longer
-  // showing the stale player at all once the signature no longer matches.
-  const musicPreviewCacheRef = useRef<Map<string, string>>(new Map());
-
-  useEffect(() => {
-    return () => {
-      if (musicPreviewPollRef.current) clearInterval(musicPreviewPollRef.current);
-    };
-  }, []);
-
-  // ---- The clip sequence --------------------------------------------------
-  // Seeded with whatever the pencil icon was clicked on; "+ Add clip" below
-  // appends more.
-  // Added 2026-12-01 per Mike, re: "Scan my videos" (and the matching photo
-  // scan): the suggested overlay lines were already generated by Claude and
-  // already made it into `suggestions` below — but every clip used to start
-  // with an empty `texts: []`, and nothing anywhere auto-placed them. They
-  // only ever showed up as click-to-add chips further down this editor (see
-  // the `suggestions.map` chip lists), so opening a freshly-scanned video or
-  // photo here always looked untouched, with the suggestions sitting off to
-  // the side doing nothing until someone clicked each one by hand. Mike's
-  // own words: "there are no text suggestions to play over the video. They
-  // should not only be listed below but already placed on the video." A
-  // photo's duration is fixed and known immediately, so for a photo clip
-  // this seeds `texts` straight from `suggestions` right here. A video
-  // clip's real duration isn't known yet at this point (it's probed async,
-  // see the effect right below) — that effect seeds a video's texts once
-  // its duration actually arrives.
-  const initialPhotoTexts: PhotoTextEntry[] =
-    mediaType === "photo"
-      ? suggestions.slice(0, MAX_TEXTS_PER_CLIP).map((text, i) => {
-          const pos = DEFAULT_TEXT_POSITIONS[i % DEFAULT_TEXT_POSITIONS.length] ?? { x: 50, y: 42 };
-          return { id: crypto.randomUUID(), text, xPct: pos.x, yPct: pos.y, fontScale: 1, widthPct: 80 };
-        })
-      : [];
-  const [clips, setClips] = useState<ReelClip[]>(() => [
-    mediaType === "photo"
-      ? {
-          id: crypto.randomUUID(),
-          kind: "photo",
-          url: mediaUrl,
-          photoDurationSec: DEFAULT_PHOTO_DURATION_SEC,
-          sourceWidthPx: 0,
-          sourceHeightPx: 0,
-          texts: initialPhotoTexts,
-        }
-      : {
-          id: crypto.randomUUID(),
-          kind: "video",
-          url: mediaUrl,
-          sourceDurationSec: 0,
-          sourceWidthPx: 0,
-          sourceHeightPx: 0,
-          trimStartSec: 0,
-          trimEndSec: 0,
-          texts: [],
-        },
-  ]);
-  const seedClipId = clips[0]!.id;
-  const [activeClipId, setActiveClipId] = useState<string>(clips[0]!.id);
-  const activeClip = clips.find((c) => c.id === activeClipId) ?? clips[0]!;
-  // Narrowed, stable aliases for the JSX below — sidesteps relying on
-  // TypeScript's narrowing of `activeClip` carrying through every nested
-  // closure (onLoadedMetadata, the .map callbacks, etc.) by just giving
-  // each branch its own already-narrowed constant instead.
-  const photoClip = activeClip.kind === "photo" ? activeClip : null;
-  const videoClip = activeClip.kind === "video" ? activeClip : null;
-
-  // Same per-clip length math `startRender` already uses when it builds
-  // backgroundClips (photo: its own photoDurationSec; video: trimmed
-  // length) — still sent along to generateMusicPreview as a rough hint,
-  // though the server now caps the actual preview render to a short sample
-  // regardless (see its own comment) rather than rendering this full
-  // length.
-  const totalReelDurationSec = clips.reduce(
-    (sum, c) =>
-      sum + (c.kind === "photo" ? c.photoDurationSec : Math.max(MIN_SEGMENT_SECONDS, c.trimEndSec - c.trimStartSec)),
-    0,
-  );
-
-  // CHANGED 2026-12-07 — no longer includes the Reel's total length. That
-  // was only ever part of this fingerprint because a length change used to
-  // mean the previously-rendered preview could no longer be reused verbatim
-  // as the real background track (see the dropped musicPreviewAudioUrl
-  // comment on startRender below) — previews are short samples now, always,
-  // so adding another clip or re-trimming one no longer has any bearing on
-  // whether an already-sampled mood is still good to show/reuse from cache.
-  function musicSignature() {
-    return `${musicPrompt.trim()}|${musicVolume}`;
-  }
-
-  async function previewMusic() {
-    const prompt = musicPrompt.trim();
-    if (!prompt) return;
-    if (musicPreviewPollRef.current) clearInterval(musicPreviewPollRef.current);
-    setMusicPreviewError(null);
-    const signature = musicSignature();
-    // Instant replay for a mood already sampled this session — see the
-    // cache's own comment above for why. Skips the render+poll round trip
-    // entirely, which is exactly what makes flipping between several
-    // already-heard moods feel immediate instead of a ~10 second wait each
-    // time.
-    const cached = musicPreviewCacheRef.current.get(signature);
-    if (cached) {
-      setMusicPreviewUrl(cached);
-      setMusicPreviewSignature(signature);
-      setMusicPreviewState("idle");
-      return;
-    }
-    setMusicPreviewState("rendering");
-    setMusicPreviewUrl(null);
-    try {
-      const { renderId } = await generateMusicPreview({
-        data: { agentId, musicPrompt: prompt, musicVolume, lengthSec: totalReelDurationSec },
-      });
-      musicPreviewPollRef.current = setInterval(async () => {
-        try {
-          const status = await checkVideoTextRenderStatus({ data: { agentId, renderId } });
-          if (status.status === "done" && status.url) {
-            if (musicPreviewPollRef.current) clearInterval(musicPreviewPollRef.current);
-            musicPreviewCacheRef.current.set(signature, status.url);
-            setMusicPreviewUrl(status.url);
-            setMusicPreviewSignature(signature);
-            setMusicPreviewState("idle");
-          } else if (status.status === "failed") {
-            if (musicPreviewPollRef.current) clearInterval(musicPreviewPollRef.current);
-            setMusicPreviewState("error");
-            setMusicPreviewError(status.error ?? "The preview didn't render — try again.");
-          }
-        } catch (e) {
-          if (musicPreviewPollRef.current) clearInterval(musicPreviewPollRef.current);
-          setMusicPreviewState("error");
-          setMusicPreviewError(e instanceof Error ? e.message : String(e));
-        }
-      }, 3000);
-    } catch (e) {
-      setMusicPreviewState("error");
-      setMusicPreviewError(e instanceof Error ? e.message : String(e));
-    }
-  }
-
-  // The cached preview only still applies if nothing it depends on changed
-  // since it was generated — otherwise Finalize generates a fresh take,
-  // same as if nothing had ever been previewed.
-  const musicPreviewStillValid = musicPreviewUrl !== null && musicPreviewSignature === musicSignature();
-
-  // Probes every video clip's real duration/dimensions as soon as it's
-  // added, not just the active one, so a clip further down the filmstrip
-  // still has a correct trim window and output size by the time "Render
-  // Reel" needs it. Converges safely: once a clip's sourceDurationSec is
-  // set it no longer matches the "unprobed" filter, so nothing re-probes
-  // the same clip twice.
-  useEffect(() => {
-    const unprobed = clips.filter(
-      (c): c is Extract<ReelClip, { kind: "video" }> => c.kind === "video" && c.sourceDurationSec === 0,
-    );
-    if (!unprobed.length) return;
-    unprobed.forEach((c) => {
-      probeVideoFromUrl(c.url).then(({ durationSec, widthPx, heightPx }) => {
-        setClips((cur) =>
-          cur.map((x) =>
-            x.id === c.id && x.kind === "video" && x.sourceDurationSec === 0
-              ? {
-                  ...x,
-                  sourceDurationSec: durationSec,
-                  sourceWidthPx: widthPx,
-                  sourceHeightPx: heightPx,
-                  trimEndSec: durationSec,
+                value={writingSamples}
+                onChange={(e) => setWritingSamples(e.target.value)}
+                placeholder={
+                  'Paste a few real examples, one per line or separated by blank lines — e.g.\n"yo just closed on the cutest little bungalow in north park, buyer cried in the kitchen lol"\n"ok not to brag but i found this family their literal dream house in 2 showings"'
                 }
-              : x,
-          ),
-        );
-      });
-    });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [clips]);
-
-  // Photo half of the same probe (2026-12-11) — see probeImageFromUrl and
-  // the ReelClip type comment above for why this needed adding: a photo
-  // clip's own real pixel dimensions, not just a video clip's, are now part
-  // of deciding the Reel's shared output canvas in startRender below.
-  // sourceWidthPx === 0 doubles as "not probed yet" the same way it already
-  // does for video, so this converges the same safe way.
-  useEffect(() => {
-    const unprobed = clips.filter(
-      (c): c is Extract<ReelClip, { kind: "photo" }> => c.kind === "photo" && c.sourceWidthPx === 0,
-    );
-    if (!unprobed.length) return;
-    unprobed.forEach((c) => {
-      probeImageFromUrl(c.url).then(({ widthPx, heightPx }) => {
-        setClips((cur) =>
-          cur.map((x) =>
-            x.id === c.id && x.kind === "photo" && x.sourceWidthPx === 0
-              ? { ...x, sourceWidthPx: widthPx, sourceHeightPx: heightPx }
-              : x,
-          ),
-        );
-      });
-    });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [clips]);
-
-  // Added 2026-12-01, the video half of the fix described above the initial
-  // `clips` state — a video's real duration isn't known until the probe
-  // above resolves, so the suggestions can't be spread across it until
-  // then. Fires once, the moment the ORIGINAL seed clip (never a clip added
-  // later via "+ Add clip", which never had suggestions of its own) first
-  // gets a real duration and still has zero text blocks — spreads up to
-  // MAX_TEXTS_PER_CLIP suggestions evenly across the whole trimmed window,
-  // same look as clicking "+ Add text" that many times in a row, just done
-  // automatically instead of leaving the agent to do it by hand.
-  const videoSuggestionsSeededRef = useRef(false);
-  useEffect(() => {
-    if (mediaType !== "video" || videoSuggestionsSeededRef.current || !suggestions.length) return;
-    const seedClip = clips.find((c) => c.id === seedClipId);
-    if (!seedClip || seedClip.kind !== "video" || seedClip.sourceDurationSec === 0 || seedClip.texts.length > 0) return;
-    videoSuggestionsSeededRef.current = true;
-    const toSeed = suggestions.slice(0, MAX_TEXTS_PER_CLIP);
-    const trimmedDuration = Math.max(MIN_SEGMENT_SECONDS, seedClip.trimEndSec - seedClip.trimStartSec);
-    const slice = trimmedDuration / toSeed.length;
-    setClips((cur) =>
-      cur.map((c) =>
-        c.id === seedClipId && c.kind === "video"
-          ? {
-              ...c,
-              texts: toSeed.map((text, i) => {
-                const pos = DEFAULT_TEXT_POSITIONS[i % DEFAULT_TEXT_POSITIONS.length] ?? { x: 50, y: 42 };
-                const start = i * slice;
-                const end = Math.max(start + MIN_SEGMENT_SECONDS, Math.min(trimmedDuration, start + slice));
-                return {
-                  id: crypto.randomUUID(),
-                  text,
-                  startSec: start,
-                  endSec: end,
-                  xPct: pos.x,
-                  yPct: pos.y,
-                  fontScale: 1,
-                  widthPct: 80,
-                };
-              }),
-            }
-          : c,
-      ),
-    );
-  }, [mediaType, suggestions, clips, seedClipId]);
-
-  function removeClip(id: string) {
-    setClips((cur) => {
-      if (cur.length <= 1) return cur; // always keep at least one clip
-      const next = cur.filter((c) => c.id !== id);
-      if (id === activeClipId) setActiveClipId(next[0]!.id);
-      return next;
-    });
-  }
-
-  // ---- "+ Add clip" library picker ---------------------------------------
-  const [pickerOpen, setPickerOpen] = useState(false);
-  const [pickerOptions, setPickerOptions] = useState<MediaRow[] | null>(null);
-  const [pickerError, setPickerError] = useState<string | null>(null);
-
-  async function openPicker() {
-    setPickerOpen(true);
-    setPickerError(null);
-    try {
-      setPickerOptions(await listMarketingMedia({ data: { agentId, status: "available" } }));
-    } catch (e) {
-      setPickerError(e instanceof Error ? e.message : String(e));
-    }
-  }
-
-  function addClipFromLibrary(m: MediaRow) {
-    if (!m.url || clips.length >= MAX_REEL_CLIPS) return;
-    const newClip: ReelClip =
-      m.media_type === "photo"
-        ? {
-            id: crypto.randomUUID(),
-            kind: "photo",
-            url: m.url,
-            photoDurationSec: DEFAULT_PHOTO_DURATION_SEC,
-            sourceWidthPx: 0,
-            sourceHeightPx: 0,
-            texts: [],
-          }
-        : {
-            id: crypto.randomUUID(),
-            kind: "video",
-            url: m.url,
-            sourceDurationSec: 0,
-            sourceWidthPx: 0,
-            sourceHeightPx: 0,
-            trimStartSec: 0,
-            trimEndSec: 0,
-            texts: [],
-          };
-    setClips((cur) => [...cur, newClip]);
-    setActiveClipId(newClip.id);
-    setPickerOpen(false);
-  }
-
-  // ---- Photo text entries (drag position only — no time range needed, a
-  // photo clip just shows for its whole photoDurationSec) ------------------
-  const photoBoxRef = useRef<HTMLDivElement>(null);
-
-  function addPhotoText() {
-    if (activeClip.kind !== "photo" || activeClip.texts.length >= MAX_TEXTS_PER_CLIP) return;
-    const pos = DEFAULT_TEXT_POSITIONS[activeClip.texts.length % DEFAULT_TEXT_POSITIONS.length] ?? { x: 50, y: 42 };
-    const clipId = activeClip.id;
-    const nextIdx = activeClip.texts.length;
-    setClips((cur) =>
-      cur.map((c) =>
-        c.id === clipId && c.kind === "photo"
-          ? {
-              ...c,
-              texts: [
-                ...c.texts,
-                {
-                  id: crypto.randomUUID(),
-                  text: suggestions[nextIdx] ?? "",
-                  xPct: pos.x,
-                  yPct: pos.y,
-                  fontScale: 1,
-                  widthPct: 80,
-                },
-              ],
-            }
-          : c,
-      ),
-    );
-  }
-
-  function updatePhotoText(clipId: string, textId: string, patch: Partial<PhotoTextEntry>) {
-    setClips((cur) =>
-      cur.map((c) =>
-        c.id === clipId && c.kind === "photo"
-          ? { ...c, texts: c.texts.map((t) => (t.id === textId ? { ...t, ...patch } : t)) }
-          : c,
-      ),
-    );
-  }
-
-  function removePhotoText(clipId: string, textId: string) {
-    setClips((cur) =>
-      cur.map((c) =>
-        c.id === clipId && c.kind === "photo" ? { ...c, texts: c.texts.filter((t) => t.id !== textId) } : c,
-      ),
-    );
-  }
-
-  // ---- Video text segments + trim -----------------------------------------
-  const videoRef = useRef<HTMLVideoElement>(null);
-  const videoBoxRef = useRef<HTMLDivElement>(null);
-
-  // ADDED 2026-12-07 alongside the overlayTextStyle fix above — measures
-  // whichever preview box (photo or video) is actually on screen right now,
-  // in real CSS pixels, so the text overlay's font size can be computed as
-  // a percentage of THIS, not a flat guess. Starts at a reasonable 300
-  // before the very first real measurement lands (ResizeObserver reports
-  // asynchronously), and re-measures on every resize and every time the
-  // active clip changes (switching to a differently-shaped photo/video
-  // changes how wide this box actually renders).
-  const [previewFrameWidthPx, setPreviewFrameWidthPx] = useState(300);
-  useEffect(() => {
-    const el = activeClip.kind === "photo" ? photoBoxRef.current : videoBoxRef.current;
-    if (!el) return;
-    const measure = () => setPreviewFrameWidthPx(el.getBoundingClientRect().width || 300);
-    measure();
-    const ro = new ResizeObserver(measure);
-    ro.observe(el);
-    return () => ro.disconnect();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeClipId, activeClip.kind]);
-  const timelineRef = useRef<HTMLDivElement>(null);
-  const trimRef = useRef<HTMLDivElement>(null);
-  const [currentTime, setCurrentTime] = useState(0);
-  // Drag state for the text timeline and the trim bar below — refs, not
-  // state, so they survive the re-renders every drag update triggers
-  // (each updateVideoSegment/applyTrim call re-renders and recreates the
-  // pointer handlers' closures; a ref keeps the drag's original anchor
-  // point stable across that, which is what keeps a fast drag from
-  // drifting or jittering).
-  const dragRef = useRef<{
-    clipId: string;
-    id: string;
-    pointerStartX: number;
-    startSec: number;
-    endSec: number;
-    mode: "move" | "start" | "end";
-  } | null>(null);
-  const trimDragRef = useRef<{
-    clipId: string;
-    pointerStartX: number;
-    trimStartSec: number;
-    trimEndSec: number;
-    mode: "start" | "end";
-  } | null>(null);
-
-  // Jump the visible <video> to wherever the newly-active clip's trim
-  // window starts, so switching clips in the filmstrip always previews
-  // from the right spot instead of wherever the last clip happened to
-  // leave off.
-  useEffect(() => {
-    if (activeClip.kind === "video" && videoRef.current) {
-      videoRef.current.currentTime = activeClip.trimStartSec;
-      setCurrentTime(activeClip.trimStartSec);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeClipId]);
-
-  // FIXED 2026-12-07 per Mike: "When I turn off all sound on the original
-  // video, on the dial there, it should also go off... The sound is coming
-  // through." The ORIGINAL VIDEO AUDIO slider (videoAudioVolume) was only
-  // ever being sent to the real render (startRender below) — it never
-  // touched the actual <video> element sitting right here in the preview,
-  // so dragging it to 0 correctly silenced the finished video but did
-  // nothing for what you hear hitting play on this screen, which reads as
-  // the mute not working at all. This keeps the live preview's own volume
-  // in lockstep with that slider — and re-applies it whenever the preview
-  // switches to a different clip too, since swapping clips swaps in a
-  // whole new <video> element (one per clip, via its key prop) that would
-  // otherwise quietly reset back to full volume on its own.
-  useEffect(() => {
-    if (videoRef.current) videoRef.current.volume = videoAudioVolume;
-  }, [videoAudioVolume, activeClipId]);
-
-  // ---- "Preview full Reel" — added 2026-12-01 per Mike's "see it before
-  // you render" ask. A single clip already previews live (the drag canvas
-  // IS the real photo/video, with text already overlaid on top of it) —
-  // this is specifically for a multi-clip Reel, where normally only
-  // whichever clip is currently active is visible at all. Plays straight
-  // through the filmstrip in order — switches the active clip, plays its
-  // video (or just waits out a photo's own display length), then advances
-  // — so what you see here is the same sequence/timing Shotstack will
-  // render, just assembled live in the browser instead of actually
-  // rendering. Doesn't touch Shotstack or cost anything to run.
-  const [previewPlaying, setPreviewPlaying] = useState(false);
-  const previewTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const previewStoppedRef = useRef(false);
-
-  function stopFullPreview() {
-    previewStoppedRef.current = true;
-    if (previewTimerRef.current) clearTimeout(previewTimerRef.current);
-    videoRef.current?.pause();
-    setPreviewPlaying(false);
-  }
-
-  function playFullPreview() {
-    previewStoppedRef.current = false;
-    setPreviewPlaying(true);
-    const playFrom = (idx: number) => {
-      if (previewStoppedRef.current) return;
-      if (idx >= clips.length) {
-        setPreviewPlaying(false);
-        return;
-      }
-      const c = clips[idx]!;
-      setActiveClipId(c.id);
-      const durationMs =
-        c.kind === "photo"
-          ? c.photoDurationSec * 1000
-          : Math.max(MIN_SEGMENT_SECONDS, c.trimEndSec - c.trimStartSec) * 1000;
-      if (c.kind === "video") {
-        // The activeClipId effect above already seeks to trimStartSec on
-        // the next render — give it a tick to land before hitting play, or
-        // a fast clip switch can start playing from wherever the <video>
-        // element happened to be left.
-        requestAnimationFrame(() => {
-          if (previewStoppedRef.current || !videoRef.current) return;
-          videoRef.current.currentTime = c.trimStartSec;
-          void videoRef.current.play().catch(() => {});
-        });
-      }
-      previewTimerRef.current = setTimeout(() => playFrom(idx + 1), durationMs);
-    };
-    playFrom(0);
-  }
-
-  useEffect(() => {
-    return () => {
-      previewStoppedRef.current = true;
-      if (previewTimerRef.current) clearTimeout(previewTimerRef.current);
-    };
-  }, []);
-
-  // ---- "Rescan all clips" — added 2026-12-07 directly per Mike's
-  // complaint #4: "no ability to rescan when you add another image to the
-  // reel." addClipFromLibrary above starts every new clip with texts: []
-  // and had no AI captioning path of its own at all until now — this is
-  // that path, but for the WHOLE sequence at once (every clip's frames, in
-  // order, one Claude call — see captionReelSequence in marketing.ts) so
-  // the on-screen text across every clip reads as one connected idea
-  // instead of leaving earlier clips frozen at whatever they were scanned
-  // with alone. A clip that already has text keeps its position/timing
-  // exactly where Mike dragged or trimmed it — only that first block's
-  // wording is replaced; a clip with no text yet gets a brand-new default
-  // block in the same shape addPhotoText/addVideoSegment already create.
-  const [rescanBusy, setRescanBusy] = useState(false);
-  const [rescanError, setRescanError] = useState<string | null>(null);
-
-  async function rescanAllClips() {
-    setRescanBusy(true);
-    setRescanError(null);
-    try {
-      const frameSets = await Promise.all(
-        clips.map((c) => (c.kind === "photo" ? imageUrlToFrame(c.url).then((f) => [f]) : extractVideoFrames(c.url, 5))),
-      );
-      const { overlays } = await captionReelSequence({
-        data: { agentId, clips: frameSets.map((frames) => ({ frames })) },
-      });
-      setClips((cur) =>
-        cur.map((c, i) => {
-          const line = overlays[i];
-          if (!line) return c;
-          const pos = DEFAULT_TEXT_POSITIONS[0] ?? { x: 50, y: 42 };
-          if (c.kind === "photo") {
-            if (c.texts.length > 0) {
-              const [first, ...rest] = c.texts;
-              return { ...c, texts: [{ ...first!, text: line }, ...rest] };
-            }
-            return {
-              ...c,
-              texts: [{ id: crypto.randomUUID(), text: line, xPct: pos.x, yPct: pos.y, fontScale: 1, widthPct: 80 }],
-            };
-          }
-          if (c.texts.length > 0) {
-            const [first, ...rest] = c.texts;
-            return { ...c, texts: [{ ...first!, text: line }, ...rest] };
-          }
-          const trimmedDuration = Math.max(MIN_SEGMENT_SECONDS, c.trimEndSec - c.trimStartSec);
-          return {
-            ...c,
-            texts: [
-              {
-                id: crypto.randomUUID(),
-                text: line,
-                startSec: 0,
-                endSec: Math.max(MIN_SEGMENT_SECONDS, Math.min(trimmedDuration, 3)),
-                xPct: pos.x,
-                yPct: pos.y,
-                fontScale: 1,
-                widthPct: 80,
-              },
-            ],
-          };
-        }),
-      );
-    } catch (e) {
-      setRescanError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setRescanBusy(false);
-    }
-  }
-
-  function addVideoSegment() {
-    if (activeClip.kind !== "video" || activeClip.texts.length >= MAX_TEXTS_PER_CLIP) return;
-    const clip = activeClip;
-    const trimmedDuration = Math.max(MIN_SEGMENT_SECONDS, clip.trimEndSec - clip.trimStartSec);
-    if (trimmedDuration <= 0) return;
-    // Starts wherever the video is right now, relative to this clip's own
-    // trim window — "you just want to add a new text block at that second
-    // as the video plays" per Mike.
-    const playheadAbs = videoRef.current?.currentTime ?? currentTime;
-    const playheadLocal = Math.max(0, playheadAbs - clip.trimStartSec);
-    const start = Math.min(playheadLocal, Math.max(0, trimmedDuration - MIN_SEGMENT_SECONDS));
-    const end = Math.max(start + MIN_SEGMENT_SECONDS, Math.min(trimmedDuration, start + 3));
-    const pos = DEFAULT_TEXT_POSITIONS[clip.texts.length % DEFAULT_TEXT_POSITIONS.length] ?? { x: 50, y: 42 };
-    const nextIdx = clip.texts.length;
-    setClips((cur) =>
-      cur.map((c) =>
-        c.id === clip.id && c.kind === "video"
-          ? {
-              ...c,
-              texts: [
-                ...c.texts,
-                {
-                  id: crypto.randomUUID(),
-                  text: suggestions[nextIdx] ?? "",
-                  startSec: start,
-                  endSec: end,
-                  xPct: pos.x,
-                  yPct: pos.y,
-                  fontScale: 1,
-                  widthPct: 80,
-                },
-              ],
-            }
-          : c,
-      ),
-    );
-  }
-
-  function updateVideoSegment(clipId: string, segId: string, patch: Partial<VideoTextSegment>) {
-    setClips((cur) =>
-      cur.map((c) =>
-        c.id === clipId && c.kind === "video"
-          ? { ...c, texts: c.texts.map((t) => (t.id === segId ? { ...t, ...patch } : t)) }
-          : c,
-      ),
-    );
-  }
-
-  function removeVideoSegment(clipId: string, segId: string) {
-    setClips((cur) =>
-      cur.map((c) =>
-        c.id === clipId && c.kind === "video" ? { ...c, texts: c.texts.filter((t) => t.id !== segId) } : c,
-      ),
-    );
-  }
-
-  // Shared by the timeline bar's move-the-whole-block drag and its two
-  // resize handles, bounded to this clip's own TRIMMED duration.
-  function segmentDragHandlers(
-    clip: Extract<ReelClip, { kind: "video" }>,
-    seg: VideoTextSegment,
-    mode: "move" | "start" | "end",
-  ) {
-    const trimmedDuration = Math.max(MIN_SEGMENT_SECONDS, clip.trimEndSec - clip.trimStartSec);
-    return {
-      onPointerDown: (e: React.PointerEvent<HTMLDivElement>) => {
-        e.stopPropagation();
-        e.currentTarget.setPointerCapture(e.pointerId);
-        dragRef.current = {
-          clipId: clip.id,
-          id: seg.id,
-          pointerStartX: e.clientX,
-          startSec: seg.startSec,
-          endSec: seg.endSec,
-          mode,
-        };
-      },
-      onPointerMove: (e: React.PointerEvent<HTMLDivElement>) => {
-        const drag = dragRef.current;
-        if (!drag || drag.id !== seg.id || e.buttons !== 1) return;
-        const width = timelineRef.current?.getBoundingClientRect().width;
-        if (!width) return;
-        const deltaSec = ((e.clientX - drag.pointerStartX) / width) * trimmedDuration;
-        if (drag.mode === "move") {
-          const length = drag.endSec - drag.startSec;
-          const newStart = Math.min(trimmedDuration - length, Math.max(0, drag.startSec + deltaSec));
-          updateVideoSegment(drag.clipId, drag.id, { startSec: newStart, endSec: newStart + length });
-        } else if (drag.mode === "start") {
-          const newStart = Math.min(drag.endSec - MIN_SEGMENT_SECONDS, Math.max(0, drag.startSec + deltaSec));
-          updateVideoSegment(drag.clipId, drag.id, { startSec: newStart });
-        } else {
-          const newEnd = Math.max(
-            drag.startSec + MIN_SEGMENT_SECONDS,
-            Math.min(trimmedDuration, drag.endSec + deltaSec),
-          );
-          updateVideoSegment(drag.clipId, drag.id, { endSec: newEnd });
-        }
-      },
-      onPointerUp: (e: React.PointerEvent<HTMLDivElement>) => {
-        e.currentTarget.releasePointerCapture(e.pointerId);
-        dragRef.current = null;
-      },
-    };
-  }
-
-  function applyTrim(clipId: string, trimStartSec: number, trimEndSec: number) {
-    const newLength = Math.max(MIN_SEGMENT_SECONDS, trimEndSec - trimStartSec);
-    setClips((cur) =>
-      cur.map((c) => {
-        if (c.id !== clipId || c.kind !== "video") return c;
-        // Clamp every text block to the new, possibly-shorter window — same
-        // offsets-from-trim-start meaning as before, just capped so a block
-        // can't end up pointing past where the clip now ends.
-        const texts = c.texts.map((t) => {
-          const endSec = Math.min(t.endSec, newLength);
-          const startSec = Math.min(t.startSec, Math.max(0, endSec - MIN_SEGMENT_SECONDS));
-          return { ...t, startSec, endSec };
-        });
-        return { ...c, trimStartSec, trimEndSec, texts };
-      }),
-    );
-  }
-
-  // The trim bar's two edge handles — same ref-anchored drag pattern as
-  // segmentDragHandlers, but bounded by the clip's FULL source duration
-  // rather than its already-trimmed window, since this is what SETS that
-  // window.
-  function trimDragHandlers(clip: Extract<ReelClip, { kind: "video" }>, mode: "start" | "end") {
-    return {
-      onPointerDown: (e: React.PointerEvent<HTMLDivElement>) => {
-        e.stopPropagation();
-        e.currentTarget.setPointerCapture(e.pointerId);
-        trimDragRef.current = {
-          clipId: clip.id,
-          pointerStartX: e.clientX,
-          trimStartSec: clip.trimStartSec,
-          trimEndSec: clip.trimEndSec,
-          mode,
-        };
-      },
-      onPointerMove: (e: React.PointerEvent<HTMLDivElement>) => {
-        const drag = trimDragRef.current;
-        if (!drag || drag.clipId !== clip.id || e.buttons !== 1) return;
-        const width = trimRef.current?.getBoundingClientRect().width;
-        if (!width || !clip.sourceDurationSec) return;
-        const deltaSec = ((e.clientX - drag.pointerStartX) / width) * clip.sourceDurationSec;
-        if (drag.mode === "start") {
-          const newStart = Math.min(drag.trimEndSec - MIN_CLIP_TRIM_SECONDS, Math.max(0, drag.trimStartSec + deltaSec));
-          applyTrim(clip.id, newStart, clip.trimEndSec);
-          // Added 2026-11-07 per Mike: the preview used to just sit wherever
-          // it already was while dragging a trim handle, so the actual cut
-          // point — and where any text block would land inside it — only
-          // showed up after rendering. Seeking the player live to whichever
-          // edge is being dragged means what's on screen while dragging IS
-          // the new in/out point, the same way the player already seeks on
-          // the Canva-style text timeline below.
-          if (videoRef.current) videoRef.current.currentTime = newStart;
-        } else {
-          const newEnd = Math.max(
-            drag.trimStartSec + MIN_CLIP_TRIM_SECONDS,
-            Math.min(clip.sourceDurationSec, drag.trimEndSec + deltaSec),
-          );
-          applyTrim(clip.id, clip.trimStartSec, newEnd);
-          if (videoRef.current) videoRef.current.currentTime = Math.max(0, newEnd - 0.05);
-        }
-      },
-      onPointerUp: (e: React.PointerEvent<HTMLDivElement>) => {
-        e.currentTarget.releasePointerCapture(e.pointerId);
-        trimDragRef.current = null;
-      },
-    };
-  }
-
-  // ---- Save (free, instant, client-side) or Render (Shotstack) -----------
-  const [busy, setBusy] = useState(false);
-  const [renderState, setRenderState] = useState<"idle" | "submitting" | "rendering" | "error">("idle");
-  const [renderStatusLabel, setRenderStatusLabel] = useState("");
-  const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
-
-  useEffect(() => {
-    return () => {
-      if (pollRef.current) clearInterval(pollRef.current);
-    };
-  }, []);
-
-  // The ONE case that still skips Shotstack entirely — exactly one clip,
-  // it's a photo, and there's no music. Everything else (any video, 2+
-  // clips, or music on top of a single photo) needs a real render — added
-  // the music condition 2026-12-01, since the free client-side canvas path
-  // has no concept of audio at all.
-  const isSinglePhotoOnly = clips.length === 1 && clips[0]!.kind === "photo" && !musicPrompt.trim();
-
-  async function saveSinglePhoto() {
-    const clip = clips[0];
-    if (!clip || clip.kind !== "photo") return;
-    setBusy(true);
-    setError(null);
-    try {
-      const blob = await compositeTextOnPhoto(clip.url, clip.texts, style);
-      const file = new File([blob], "text-overlay.jpg", { type: "image/jpeg" });
-      const { path, token } = await createMediaUploadUrl({ data: { agentId, fileName: file.name } });
-      const { error: uploadErr } = await supabase.storage.from("media").uploadToSignedUrl(path, token, file);
-      if (uploadErr) throw uploadErr;
-      const caption = clip.texts
-        .map((t) => t.text.trim())
-        .filter(Boolean)
-        .join(" / ");
-      const result = await finalizeMediaUpload({
-        data: { agentId, storagePath: path, mediaType: "photo", caption },
-      });
-      const { data: pub } = supabase.storage.from("media").getPublicUrl(path);
-      onReplaced({ id: result.id, url: pub.publicUrl });
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function startRender() {
-    setError(null);
-    if (clips.some((c) => c.kind === "video" && c.sourceDurationSec === 0)) {
-      setError("Still reading one of the videos — give it a second and try again.");
-      return;
-    }
-    // Added 2026-12-11 alongside the output-size fix below — a photo clip
-    // now gets probed for its own real dimensions too (see probeImageFromUrl
-    // above), and that probe is what decides the shared output canvas for a
-    // photo-first Reel, so this has to wait on it the same way the video
-    // check just above always has.
-    if (clips.some((c) => c.kind === "photo" && c.sourceWidthPx === 0)) {
-      setError("Still reading one of the photos — give it a second and try again.");
-      return;
-    }
-    if (!clips.some((c) => c.texts.length > 0)) {
-      setError("Add at least one text block first.");
-      return;
-    }
-    setRenderState("submitting");
-    setRenderStatusLabel("Sending to the renderer…");
-    try {
-      // FIXED 2026-12-11 per Mike: "the text is still appearing a little
-      // bit larger in the final render than it is on the actual preview...
-      // anything in the video needs to display within the video." Root
-      // cause: this used to follow the first VIDEO clip's own native
-      // dimensions ONLY — a photo-only Reel has no video clip at all, so it
-      // silently fell through to shotstackOutputSize's own flat 1280x720
-      // LANDSCAPE default, no matter what shape the actual photos were
-      // (almost always a vertical phone photo for this app's clients). That
-      // mismatched both the crop (every clip renders with fit: "crop" to
-      // whatever this output size is, per clip in submitReelRender) AND the
-      // burned-in text size (shotstackTextAsset sizes font as a percentage
-      // of THIS width, same 6.5% ratio the editor's own preview already
-      // uses against each clip's OWN on-screen width) against what the
-      // on-screen preview showed while editing, since the preview always
-      // measures whichever clip is actually active, not this one shared
-      // value. Now follows the FIRST clip overall, of either kind, since
-      // that's also the one the person sees first and most often while
-      // editing — photo or video, each now probes its own real pixel size
-      // (see probeImageFromUrl/probeVideoFromUrl above) before this ever
-      // runs, thanks to the two guard checks just above. Falls back to a
-      // standard vertical Reel shape (1080x1920) rather than landscape if
-      // the first clip's own probe somehow still came back empty, since
-      // every real client Reel here is a vertical short-form video, never
-      // landscape.
-      const first = clips[0];
-      const outputWidthPx = first?.sourceWidthPx || 1080;
-      const outputHeightPx = first?.sourceHeightPx || 1920;
-
-      const { renderId } = await submitReelRender({
-        data: {
-          agentId,
-          style,
-          outputWidthPx,
-          outputHeightPx,
-          musicPrompt: musicPrompt.trim() || undefined,
-          musicVolume,
-          videoAudioVolume,
-          // CHANGED 2026-12-07 — used to send musicPreviewAudioUrl here so
-          // Finalize could reuse the exact previewed take verbatim. Previews
-          // are short samples now (see generateMusicPreview's own comment),
-          // so Finalize always asks for its own fresh, full-length take from
-          // this same musicPrompt/musicVolume instead — the preview is for
-          // choosing a mood, not for being the literal file that renders.
-          clips: clips.map((c) =>
-            c.kind === "photo"
-              ? {
-                  kind: "photo" as const,
-                  url: c.url,
-                  lengthSec: c.photoDurationSec,
-                  texts: c.texts.map((t) => ({
-                    text: t.text.trim(),
-                    xPct: t.xPct,
-                    yPct: t.yPct,
-                    fontScale: t.fontScale,
-                    // 2026-12-06: threads the corner-drag width through to the
-                    // actual Shotstack render, not just the live preview.
-                    widthPct: t.widthPct,
-                  })),
-                }
-              : {
-                  kind: "video" as const,
-                  url: c.url,
-                  trimStartSec: c.trimStartSec,
-                  trimEndSec: c.trimEndSec,
-                  texts: c.texts.map((t) => ({
-                    text: t.text.trim(),
-                    startSec: t.startSec,
-                    endSec: t.endSec,
-                    xPct: t.xPct,
-                    yPct: t.yPct,
-                    fontScale: t.fontScale,
-                    widthPct: t.widthPct,
-                  })),
-                },
-          ),
-        },
-      });
-      setRenderState("rendering");
-      setRenderStatusLabel("Rendering — this usually takes under a minute…");
-      pollRef.current = setInterval(async () => {
-        try {
-          const status = await checkVideoTextRenderStatus({ data: { agentId, renderId } });
-          if (status.status === "done" && status.url) {
-            if (pollRef.current) clearInterval(pollRef.current);
-            setRenderStatusLabel("Saving to your Media Library…");
-            const caption = clips
-              .flatMap((c) => c.texts.map((t) => t.text.trim()))
-              .filter(Boolean)
-              .join(" / ");
-            const result = await finalizeVideoTextRender({ data: { agentId, outputUrl: status.url, caption } });
-            setRenderState("idle");
-            onReplaced({ id: result.id, url: result.url });
-          } else if (status.status === "failed") {
-            if (pollRef.current) clearInterval(pollRef.current);
-            setRenderState("error");
-            setError(status.error ?? "The render failed on Shotstack's end.");
-          } else {
-            setRenderStatusLabel(`Rendering (${status.status})…`);
-          }
-        } catch (e) {
-          if (pollRef.current) clearInterval(pollRef.current);
-          setRenderState("error");
-          setError(e instanceof Error ? e.message : String(e));
-        }
-      }, 3000);
-    } catch (e) {
-      setRenderState("error");
-      setError(e instanceof Error ? e.message : String(e));
-    }
-  }
-
-  const rendering = renderState === "submitting" || renderState === "rendering";
-
-  return (
-    <Dialog open onOpenChange={(open) => !open && onClose()}>
-      <DialogContent className="max-h-[90vh] w-[95vw] max-w-3xl overflow-y-auto">
-        <DialogHeader>
-          <DialogTitle>{clips.length > 1 ? "Build this Reel" : `Add text to this ${mediaType}`}</DialogTitle>
-        </DialogHeader>
-
-        {/* Added 2026-12-01 per Mike's "animated text" ask — a quick pop-in
-            instead of text just appearing flat. Applied to the live preview
-            divs below (both the photo canvas and the video frame); the
-            actual Shotstack render gets its own matching fade (see
-            submitReelRender's transition: {in:"fade",out:"fade"} in
-            marketing.ts) so what previews here and what renders look like
-            the same idea, even though a CSS pop and Shotstack's own fade
-            aren't pixel-identical. */}
-        <style>{`
-          @keyframes ymdTextPop {
-            0% { opacity: 0; transform: translate(-50%, -50%) scale(0.85); }
-            60% { opacity: 1; transform: translate(-50%, -50%) scale(1.05); }
-            100% { opacity: 1; transform: translate(-50%, -50%) scale(1); }
-          }
-        `}</style>
-
-        {/* Filmstrip — one clip at a time is edited below; click a
-            thumbnail to switch. Start with one photo or video, then add
-            more of either to tell a longer story in one Reel. */}
-        <div className="mt-1 flex items-center gap-2 overflow-x-auto pb-1">
-          {clips.map((c, i) => (
-            <button
-              key={c.id}
-              onClick={() => setActiveClipId(c.id)}
-              className={`group relative h-14 w-14 shrink-0 overflow-hidden rounded-lg border-2 transition-colors ${
-                c.id === activeClipId ? "border-primary" : "border-border hover:border-primary/50"
-              }`}
-              title={`Clip ${i + 1}`}
-            >
-              {c.kind === "photo" ? (
-                <img src={c.url} alt="" className="h-full w-full object-cover" />
-              ) : (
-                <video src={c.url} className="h-full w-full object-cover" muted />
-              )}
-              <span className="absolute bottom-0.5 left-0.5 rounded bg-background/80 px-1 text-[9px] font-semibold">
-                {i + 1}
-              </span>
-              {clips.length > 1 && (
-                <span
-                  role="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    removeClip(c.id);
-                  }}
-                  className="absolute right-0.5 top-0.5 flex h-4 w-4 items-center justify-center rounded-full bg-background/90 text-[10px] font-bold text-destructive opacity-0 transition-opacity group-hover:opacity-100"
-                >
-                  ×
-                </span>
-              )}
-            </button>
-          ))}
-          {clips.length < MAX_REEL_CLIPS && (
-            <button
-              onClick={openPicker}
-              className="flex h-14 w-14 shrink-0 flex-col items-center justify-center gap-0.5 rounded-lg border border-dashed border-border text-[10px] font-semibold text-muted-foreground transition-colors hover:border-primary hover:text-primary"
-            >
-              <span className="text-base leading-none">+</span>
-              Add clip
-            </button>
-          )}
-        </div>
-
-        {/* Added 2026-12-01 — see the comment above playFullPreview. Only
-            shown once there's actually a sequence to play through; a
-            single clip already previews live without this. */}
-        {clips.length > 1 && (
-          <button
-            onClick={() => (previewPlaying ? stopFullPreview() : playFullPreview())}
-            className={`mt-2 flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors ${
-              previewPlaying
-                ? "border-destructive text-destructive hover:bg-destructive/10"
-                : "border-primary text-primary hover:bg-primary/10"
-            }`}
-          >
-            {previewPlaying ? "■ Stop preview" : "▶ Preview full Reel"}
-          </button>
-        )}
-
-        {/* Added 2026-12-07 per Mike's complaint #4 — see the comment above
-            rescanAllClips. Same "only matters once there's a sequence"
-            gating as the preview button right above. */}
-        {clips.length > 1 && (
-          <button
-            onClick={() => void rescanAllClips()}
-            disabled={rescanBusy}
-            className="mt-2 flex items-center gap-1.5 rounded-full border border-primary px-3 py-1.5 text-xs font-semibold text-primary transition-colors hover:bg-primary/10 disabled:opacity-50"
-          >
-            {rescanBusy ? "Rescanning…" : "🔄 Rescan all clips"}
-          </button>
-        )}
-        {rescanError && (
-          // White-on-red per Mike's explicit complaint: "All text when
-          // there's an error message needs to be in white, not red. You can
-          // barely read what it says." — same fix applied to every other
-          // error message in this file this round (red text with no
-          // background was nearly unreadable; now every error shows as
-          // white text on a solid red pill instead).
-          <p className="mt-1 rounded-md bg-destructive px-2 py-1 text-xs font-medium text-white">{rescanError}</p>
-        )}
-
-        {pickerOpen && (
-          <div className="mt-2 rounded-xl border border-border bg-background/60 p-3">
-            <div className="mb-2 flex items-center justify-between">
-              <span className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-                Add a photo or video from your Media Library
-              </span>
-              <button
-                onClick={() => setPickerOpen(false)}
-                className="text-[11px] text-muted-foreground hover:underline"
-              >
-                Close
-              </button>
-            </div>
-            {pickerOptions === null && !pickerError && <p className="text-xs text-muted-foreground">Loading…</p>}
-            {pickerError && <p className="text-xs rounded bg-destructive px-1.5 py-0.5 text-white">{pickerError}</p>}
-            {pickerOptions !== null && pickerOptions.length === 0 && (
-              <p className="text-xs text-muted-foreground">No available media in your Library yet.</p>
-            )}
-            {pickerOptions !== null && pickerOptions.length > 0 && (
-              <div className="grid grid-cols-4 gap-2 sm:grid-cols-6">
-                {pickerOptions.map((m) =>
-                  m.url ? (
-                    <button
-                      key={m.id}
-                      onClick={() => addClipFromLibrary(m)}
-                      className="overflow-hidden rounded-lg border border-border transition-colors hover:border-primary"
-                    >
-                      {m.media_type === "video" ? (
-                        m.thumbnail_url ? (
-                          <img src={m.thumbnail_url} alt="" className="aspect-square w-full object-cover" />
-                        ) : (
-                          <video
-                            src={m.url}
-                            className="aspect-square w-full object-cover"
-                            muted
-                            playsInline
-                            preload="metadata"
-                          />
-                        )
-                      ) : (
-                        <img src={m.url} alt="" className="aspect-square w-full object-cover" />
-                      )}
-                    </button>
-                  ) : null,
-                )}
-              </div>
-            )}
-          </div>
-        )}
-
-        {/* WIDENED 2026-12-01 per Mike's "more than 2 looks" ask — from 2
-            hardcoded buttons to 4 presets in one list, each previewing its
-            own actual look right on the pill instead of a plain label, so
-            picking a style doesn't require already knowing what "outline"
-            means. */}
-        <div className="mt-3 flex flex-wrap items-center gap-2">
-          <span className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">Style</span>
-          {(
-            [
-              { id: "white", label: "White" },
-              { id: "box", label: "White box" },
-              { id: "yellow", label: "Yellow box" },
-              { id: "outline", label: "Outline" },
-            ] as { id: OverlayStyle; label: string }[]
-          ).map((opt) => (
-            <button
-              key={opt.id}
-              onClick={() => setStyle(opt.id)}
-              className={`flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs transition-colors ${
-                style === opt.id ? "border-primary bg-primary/10 text-primary" : "border-border text-muted-foreground"
-              }`}
-            >
-              <span className="flex h-5 items-center rounded bg-neutral-800 px-1.5">
-                <span className="text-[10px] font-extrabold leading-none" style={overlayTextStyle(opt.id, 1)}>
-                  Aa
-                </span>
-              </span>
-              {opt.label}
-            </button>
-          ))}
-        </div>
-
-        {/* Added 2026-12-01 per Mike: "we're going to need music too."
-            Describe the vibe in plain words (or tap a quick preset) and
-            Shotstack generates a brand-new AI track from it when you hit
-            Render — nothing to preview separately here, since the track
-            doesn't exist yet until the render actually runs. Leave it
-            blank for no music, same as every Reel before this existed. */}
-        <div className="mt-3 rounded-xl border border-border bg-background/40 p-2.5">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-              Background music (optional)
-            </span>
-            {musicPrompt.trim() && (
-              <button
-                onClick={() => setMusicPrompt("")}
-                className="text-[11px] font-semibold text-muted-foreground hover:text-destructive hover:underline"
-              >
-                Remove
-              </button>
-            )}
-          </div>
-          <div className="mt-1.5 flex flex-wrap gap-1.5">
-            {/* WIDENED 2026-12-02 per Mike: "Are there more options for music
-                too?" — went from 4 presets to a broader spread of moods;
-                the free-text box above still takes anything typed in, these
-                are just one-tap starting points covering more of the range
-                a Reel might actually call for. */}
-            {[
-              "Upbeat & modern",
-              "Warm & inspiring",
-              "Fun & playful",
-              "Calm & elegant",
-              "Chill & lo-fi",
-              "Epic & cinematic",
-              "Cozy & acoustic",
-              "High energy & hype",
-              "Moody & dramatic",
-              "Nostalgic & sentimental",
-              "Corporate & clean",
-              "Holiday & festive",
-            ].map((preset) => (
-              <button
-                key={preset}
-                onClick={() => setMusicPrompt(preset)}
-                className={`rounded-full border px-2.5 py-0.5 text-[11px] transition-colors ${
-                  musicPrompt === preset
-                    ? "border-primary bg-primary/10 text-primary"
-                    : "border-border bg-glass text-muted-foreground hover:text-foreground"
-                }`}
-              >
-                {preset}
-              </button>
-            ))}
-          </div>
-          <input
-            value={musicPrompt}
-            onChange={(e) => setMusicPrompt(e.target.value)}
-            placeholder="Describe the music, e.g. upbeat and modern…"
-            className="mt-1.5 w-full rounded-lg border border-border bg-glass px-2 py-1.5 text-sm outline-none"
-          />
-          {musicPrompt.trim() && (
-            <div className="mt-2 flex items-center gap-2">
-              <span className="text-[11px] text-muted-foreground">Volume</span>
-              <input
-                type="range"
-                min={0}
-                max={1}
-                step={0.05}
-                value={musicVolume}
-                onChange={(e) => setMusicVolume(Number(e.target.value))}
-                className="h-1.5 flex-1 accent-primary"
+                rows={8}
+                className="mt-3 w-full resize-y rounded-2xl border border-border bg-background/60 px-4 py-3 text-sm outline-none ring-ring transition focus:ring-2"
               />
-              <span className="w-9 text-right text-[11px] text-muted-foreground">{Math.round(musicVolume * 100)}%</span>
+              <div className="mt-3 flex items-center gap-3">
+                <button
+                  onClick={handleSaveWritingSamples}
+                  disabled={writingSamplesSaving}
+                  className="rounded-xl bg-primary px-4 py-2 text-xs font-semibold text-primary-foreground shadow-lg shadow-primary/30 transition-transform hover:-translate-y-0.5 disabled:opacity-60"
+                >
+                  {writingSamplesSaving ? "Saving…" : "Save writing samples"}
+                </button>
+                {writingSamplesStatus && <p className="text-xs text-muted-foreground">{writingSamplesStatus}</p>}
+              </div>
             </div>
-          )}
-          {/* Added 2026-12-02, then upgraded same day per Mike's follow-up:
-              "We need to be able to at least hear the sound what is it
-              doesnt fit?" — a real "Preview music" button: it runs a small,
-              real, audio-only Shotstack render and plays the result right
-              here. CHANGED 2026-12-07 per Mike: "it takes way too long for
-              it to preview... got to be fixed" — this used to render at the
-              Reel's full real length so it could be reused verbatim as the
-              actual background track; now it's always a short, fast sample
-              (see generateMusicPreview's own comment) purely for telling
-              moods apart, and Finalize generates its own fresh full-length
-              take from the same prompt/volume — see startRender. Each
-              preview is still a real (now small and quick) Shotstack
-              render, so it's a deliberate button click, never automatic. */}
-          {musicPrompt.trim() && (
-            <div className="mt-2">
-              <button
-                onClick={previewMusic}
-                disabled={musicPreviewState === "rendering"}
-                className="rounded-lg border border-border bg-glass px-2.5 py-1 text-[11px] font-medium text-foreground transition-colors hover:bg-background/60 disabled:opacity-60"
-              >
-                {musicPreviewState === "rendering" ? "Generating preview…" : "▶ Preview this music"}
-              </button>
-              {musicPreviewState === "error" && (
-                <p className="mt-1 text-[11px] rounded bg-destructive px-1.5 py-0.5 text-white">{musicPreviewError}</p>
-              )}
-              {/* CHANGED 2026-12-07 per Mike: "I switched the type of
-                  music, and it didn't switch. It stayed on the one I
-                  originally chose." This used to show the player for ANY
-                  musicPreviewUrl, stale or not, with just a small caption
-                  explaining it was outdated — which reads exactly like "it
-                  didn't switch" even though it technically had (the app
-                  correctly knew it was stale; it just kept showing the old
-                  one anyway). Now the player for a STALE preview (a
-                  different mood/volume/length than what's currently picked)
-                  doesn't show at all — switching moods visibly clears what
-                  you're looking at, same instinct as Mike's "shut down the
-                  music" ask, and the button + a clear prompt to preview the
-                  new pick is all that's left. musicPreviewCacheRef above
-                  means that re-click is instant for anything already heard
-                  this session. */}
-              {musicPreviewStillValid && musicPreviewState !== "rendering" && (
-                <div className="mt-1.5">
-                  <audio controls src={musicPreviewUrl ?? ""} className="h-8 w-full max-w-xs" />
-                  <p className="mt-1 text-[11px] text-muted-foreground">
-                    Like this mood? Finalize Video will generate its own full-length take in this same style.
-                  </p>
-                </div>
-              )}
-              {!musicPreviewStillValid && musicPreviewUrl && musicPreviewState !== "rendering" && (
-                <p className="mt-1.5 text-[11px] text-muted-foreground">
-                  You picked something different — click "Preview this music" to hear it.
-                </p>
-              )}
-              <p className="mt-1 text-[11px] text-muted-foreground">
-                Each preview is a short real render, so it takes a little while — same as the finished video.
+
+            {/* Content Branding Strategy (2026-10-22) — per Mike: "once somebody
+            is finished with the interview... I want to add a section...
+            called their content branding strategy. This section will just
+            have a document that I can upload inside of here that'll also
+            play into their voice DNA profile." Also live independent of
+            interview stage. UPDATED 2026-11-05 — Mike asked whether this
+            could "connect to" an agent's own existing custom GPT or Claude
+            project directly; neither OpenAI nor Anthropic expose an API for
+            a third party to read someone else's account that way, so this
+            is the real answer instead: paste or upload whatever you already
+            gave your GPT/Claude (its instructions, its knowledge files)
+            right here. Now auto-extracts .docx and .pdf client side too
+            (mammoth/pdf.js), not just .txt/.md, since a brand kit or a
+            custom GPT's knowledge file is almost always one of those — see
+            handleContentStrategyFile. Also doubles as where Mike uploads a
+            brand kit/content strategy HE builds for an agent himself — the
+            admin "Change agent" picker above switches this whole page to
+            any agent, Content Branding Strategy included, same as Business
+            Info already does. Once saved, this gets woven into every
+            content-generation prompt built from this agent's Voice DNA (see
+            withContentBrandingStrategy in marketing.ts). */}
+            <div className="mb-5 rounded-3xl border border-border bg-glass p-6 backdrop-blur-2xl">
+              <h2 className="font-display text-lg font-semibold">Content Branding Strategy</h2>
+              <p className="mt-1 text-sm text-muted-foreground">
+                Optional — a content/brand strategy doc for this agent (recurring series ideas, content pillars, tone
+                notes). Already built a custom GPT or a Claude project for this agent's brand voice? Paste its
+                instructions here, or upload the file(s) you gave it — this is where that goes. Upload a file or paste
+                below; it gets factored in alongside their Voice DNA every time we write for them.
               </p>
-            </div>
-          )}
-        </div>
-
-        {/* Added 2026-12-02 per Mike: a manual volume slider for the
-            CLIP'S OWN original audio, right under the music controls above
-            — see the videoAudioVolume state comment for why this replaces
-            last round's automatic mute-when-music-is-on behavior. Shown any
-            time at least one clip in this Reel is a video (a photo-only
-            Reel has no original audio to speak of) — not gated behind
-            music being on, since turning the original audio down or off is
-            useful on its own (e.g. noisy wind on the mic) even with no
-            music at all. */}
-        {clips.some((c) => c.kind === "video") && (
-          <div className="mt-2 rounded-xl border border-border bg-background/40 p-2.5">
-            <span className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-              Original video audio
-            </span>
-            <div className="mt-1.5 flex items-center gap-2">
-              <input
-                type="range"
-                min={0}
-                max={1}
-                step={0.05}
-                value={videoAudioVolume}
-                onChange={(e) => setVideoAudioVolume(Number(e.target.value))}
-                className="h-1.5 flex-1 accent-primary"
-              />
-              <span className="w-9 text-right text-[11px] text-muted-foreground">
-                {Math.round(videoAudioVolume * 100)}%
-              </span>
-            </div>
-            <p className="mt-1 text-[11px] text-muted-foreground">
-              {videoAudioVolume === 0
-                ? "Muted — only your background music (if any) will play."
-                : "Drag to 0 to mute the clip's own sound, e.g. when adding music over it."}
-            </p>
-          </div>
-        )}
-
-        {photoClip ? (
-          <>
-            {/* FIXED 2026-12-06 per Mike's screenshot: text dragged "into
-                the frame" visually overflowed outside the actual photo for
-                a vertical image, because this box used to stay full-width
-                even when the image itself (max-h-[50vh], preserving its own
-                aspect ratio) rendered narrower than that, leaving a gray
-                dead-zone strip on either side that was still part of THIS
-                div — every text block's left/top % was being measured
-                against that wider box, not the visible picture. w-fit makes
-                this div hug the image's own rendered box exactly (no more
-                dead zone to land in), so left/top % now always lines up
-                with what's actually visible, for any photo's aspect ratio —
-                portrait, landscape, or square — not just a hardcoded shape. */}
-            <div
-              ref={photoBoxRef}
-              className="relative mx-auto mt-3 w-fit max-w-full touch-none select-none overflow-hidden rounded-lg bg-muted"
-            >
-              <img src={photoClip.url} alt="" className="block max-h-[50vh] w-auto max-w-full" draggable={false} />
-              {photoClip.texts.map((t) => (
-                <div
-                  key={t.id}
-                  {...dragHandlers(photoBoxRef, (x, y) => updatePhotoText(photoClip.id, t.id, { xPct: x, yPct: y }))}
-                  className="absolute cursor-grab px-4 text-center active:cursor-grabbing"
-                  style={{
-                    left: `${t.xPct}%`,
-                    top: `${t.yPct}%`,
-                    // WIDTH-CAPPED 2026-12-02 per Mike, off a vertical/portrait
-                    // clip screenshot where a long line of text visibly spilled
-                    // out past both edges of the video in this preview. Root
-                    // cause: this box has always sized itself to fit its own
-                    // text (shrink-to-fit, no wrapping) regardless of how
-                    // narrow the actual photo/video frame is on screen — on a
-                    // wide landscape clip a long caption usually still fits, so
-                    // this never showed up before, but a portrait phone clip
-                    // is much narrower, so the exact same text now runs well
-                    // past its left/right edges. This isn't really a
-                    // horizontal-vs-vertical detection gap — the real render
-                    // (shotstackTextAsset in marketing.ts) already sizes its
-                    // own text box to 90% of the TRUE output frame width,
-                    // whatever that clip's actual shape is — it's that this
-                    // on-screen preview never matched that. 90% here mirrors
-                    // that exact same number, with wrapping (already had
-                    // whitespace-pre-wrap) so the preview now wraps and stays
-                    // inside the frame the same way the finished video does.
-                    // NOW DRAGGABLE 2026-12-06 per Mike: "grab the corner of
-                    // the copy so it would expand vertical or horizontal
-                    // based upon how I drag it... just from pinching the
-                    // corner." t.widthPct is the live, per-block value the
-                    // handle below drags; ?? 90 keeps any text block saved
-                    // before this feature existed looking exactly as it did.
-                    // CHANGED 2026-12-07 from maxWidth to a real width,
-                    // alongside the widthResizeHandlers fix above — maxWidth
-                    // only caps how wide this box is ALLOWED to get; the
-                    // browser still shrinks it to whatever this text needs
-                    // on its own, based on how much room is left between
-                    // this block's left edge and the picture's own right
-                    // edge (not its visual, re-centered position) — so for
-                    // any block placed at or right of center, that room ran
-                    // out fast and widening the drag handle had no visible
-                    // effect, exactly as Mike described. A real width has no
-                    // such "how much room is left" guesswork — it's simply
-                    // this percentage of the picture, however this block is
-                    // centered. CLAMPED 2026-12-11 (safeOverlayWidthPct,
-                    // see its own comment above) so a block dragged near an
-                    // edge visibly wraps narrower right here in the editor,
-                    // matching what compositeTextOnPhoto actually renders,
-                    // instead of silently relying on this frame's own
-                    // overflow-hidden to hide a box that's really still too
-                    // wide for where it's sitting.
-                    width: `${safeOverlayWidthPct(t.xPct, t.widthPct ?? 90)}%`,
-                    transform: "translate(-50%, -50%)",
-                    animation: "ymdTextPop 0.35s ease-out",
-                  }}
-                >
-                  <span
-                    className="whitespace-pre-wrap break-words text-lg font-extrabold leading-tight"
-                    style={overlayTextStyle(style, t.fontScale, previewFrameWidthPx)}
-                  >
-                    {t.text || "Drag me"}
-                  </span>
-                  <div
-                    {...widthResizeHandlers(
-                      photoBoxRef,
-                      () => t.widthPct ?? 80,
-                      (widthPct) => updatePhotoText(photoClip.id, t.id, { widthPct }),
-                    )}
-                    className="absolute -right-1 -bottom-1 h-4 w-4 cursor-ew-resize rounded-full border-2 border-white bg-primary shadow"
-                    title="Drag to widen or narrow this text"
-                  />
-                </div>
-              ))}
-            </div>
-            <p className="mt-1 text-[11px] text-muted-foreground">
-              Drag each text box to position it. Drag the small dot on its corner to make it wider or narrower.
-            </p>
-
-            {clips.length > 1 && (
-              <div className="mt-2 flex items-center gap-2 text-xs text-muted-foreground">
-                <span>Show this photo for</span>
+              <label className="mt-3 inline-block cursor-pointer rounded-full border border-border bg-glass px-3 py-1.5 text-xs font-semibold transition-colors hover:bg-secondary">
+                Upload a .txt/.md/.docx/.pdf file
                 <input
-                  type="number"
-                  min={MIN_PHOTO_DURATION_SEC}
-                  max={MAX_PHOTO_DURATION_SEC}
-                  step={0.5}
-                  value={photoClip.photoDurationSec}
-                  onChange={(e) =>
-                    setClips((cur) =>
-                      cur.map((c) =>
-                        c.id === photoClip.id && c.kind === "photo"
-                          ? {
-                              ...c,
-                              photoDurationSec: Math.min(
-                                MAX_PHOTO_DURATION_SEC,
-                                Math.max(MIN_PHOTO_DURATION_SEC, Number(e.target.value) || DEFAULT_PHOTO_DURATION_SEC),
-                              ),
-                            }
-                          : c,
-                      ),
-                    )
-                  }
-                  className="w-16 rounded-md border border-border bg-glass px-1.5 py-0.5"
+                  type="file"
+                  accept=".txt,.md,.docx,.pdf,text/plain,text/markdown,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                  className="hidden"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    e.target.value = "";
+                    if (file) handleContentStrategyFile(file);
+                  }}
                 />
-                <span>seconds</span>
+              </label>
+              <div className="mt-3 flex justify-end">
+                <MicButton value={contentStrategy} onChange={setContentStrategy} />
               </div>
-            )}
-
-            <div className="mt-3 space-y-2">
-              {photoClip.texts.map((t, i) => (
-                <div key={t.id} className="rounded-xl border border-border bg-background/40 p-2.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-                      Text {i + 1}
-                    </span>
-                    <div className="flex items-center gap-2">
-                      <FontSizeControl
-                        value={t.fontScale}
-                        onChange={(v) => updatePhotoText(photoClip.id, t.id, { fontScale: v })}
-                      />
-                      <button
-                        onClick={() => removePhotoText(photoClip.id, t.id)}
-                        className="text-[11px] font-semibold text-destructive hover:underline"
-                      >
-                        Remove
-                      </button>
-                    </div>
-                  </div>
-                  {suggestions.length > 0 && (
-                    <div className="mt-1.5 flex flex-wrap gap-1.5">
-                      {suggestions.map((sug, si) => (
-                        <button
-                          key={si}
-                          onClick={() => updatePhotoText(photoClip.id, t.id, { text: sug })}
-                          className={`rounded-full border px-2.5 py-0.5 text-[11px] transition-colors ${
-                            t.text === sug
-                              ? "border-primary bg-primary/10 text-primary"
-                              : "border-border bg-glass text-muted-foreground hover:text-foreground"
-                          }`}
-                        >
-                          {sug}
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                  <AutoResizeTextarea
-                    value={t.text}
-                    onChange={(v) => updatePhotoText(photoClip.id, t.id, { text: v })}
-                    minHeightPx={36}
-                    placeholder="Text for this photo…"
-                    className="mt-1.5 w-full rounded-lg border border-border bg-glass px-2 py-1.5 text-sm outline-none"
-                  />
-                </div>
-              ))}
-            </div>
-
-            <div className="mt-2">
-              <button
-                onClick={addPhotoText}
-                disabled={photoClip.texts.length >= MAX_TEXTS_PER_CLIP}
-                className="rounded-full border border-border px-3 py-1.5 text-xs font-semibold transition-colors hover:bg-secondary disabled:opacity-50"
-              >
-                + Add text ({photoClip.texts.length}/{MAX_TEXTS_PER_CLIP})
-              </button>
-            </div>
-
-            {rendering && <p className="mt-3 text-sm font-semibold text-primary">{renderStatusLabel}</p>}
-
-            <div className="mt-3 flex items-center gap-2">
-              {isSinglePhotoOnly ? (
-                <Button onClick={saveSinglePhoto} disabled={busy || !clips[0]?.texts.length}>
-                  {busy ? "Saving…" : "Save to Media Library"}
-                </Button>
-              ) : (
-                <Button onClick={startRender} disabled={rendering}>
-                  {rendering ? "Rendering…" : "Finalize Video"}
-                </Button>
-              )}
-              <Button variant="secondary" onClick={onClose} disabled={busy || rendering}>
-                Cancel
-              </Button>
-            </div>
-          </>
-        ) : videoClip ? (
-          <>
-            {/* FIXED 2026-12-06 per Mike's screenshot ("the text is still
-                way outside the vertical" / "text is only got to appear
-                within the video frame"): this box used to stay full-width
-                even for a vertical phone video, which renders narrower than
-                that inside max-h-[50vh] (preserving its own aspect ratio) —
-                leaving a gray dead-zone strip on either side that was still
-                part of THIS div. Every text block's left/top % (and the
-                drag math in dragHandlers, which measures this same div) was
-                being measured against that wider box, not the visible
-                video — so a block dragged to look centered in the picture
-                could land outside it once rendered. w-fit makes this div
-                hug the video's own rendered box exactly, for whatever its
-                real aspect ratio is (vertical, square, or landscape), so
-                on-screen position always matches the actual frame — which
-                is also what the real render (Shotstack, against the
-                video's real pixel size) already used underneath. */}
-            <div
-              ref={videoBoxRef}
-              className="relative mx-auto mt-3 w-fit max-w-full touch-none select-none overflow-hidden rounded-lg bg-muted"
-            >
-              <video
-                key={videoClip.id}
-                ref={videoRef}
-                src={videoClip.url}
-                controls
-                className="block max-h-[50vh] w-auto max-w-full"
-                onLoadedMetadata={(e) => {
-                  e.currentTarget.currentTime = videoClip.trimStartSec;
-                }}
-                onTimeUpdate={(e) => {
-                  const t = e.currentTarget.currentTime;
-                  // Loop within the trim window during preview playback,
-                  // rather than playing on into the part that won't
-                  // actually be in the rendered Reel.
-                  if (videoClip.trimEndSec > 0 && t >= videoClip.trimEndSec) {
-                    e.currentTarget.currentTime = videoClip.trimStartSec;
-                    e.currentTarget.pause();
-                  }
-                  setCurrentTime(t);
-                }}
+              <textarea
+                value={contentStrategy}
+                onChange={(e) => setContentStrategy(e.target.value)}
+                placeholder="Paste or upload this agent's content branding strategy here…"
+                rows={8}
+                className="mt-3 w-full resize-y rounded-2xl border border-border bg-background/60 px-4 py-3 text-sm outline-none ring-ring transition focus:ring-2"
               />
-              {videoClip.texts.map((s, i) => {
-                // Only the block(s) whose time range covers right now are
-                // shown on the frame — this is the fix for Mike's "the text
-                // doesn't disappear when that end time happens" bug: before,
-                // every block's handle rendered unconditionally regardless
-                // of playback position.
-                const localTime = currentTime - videoClip.trimStartSec;
-                if (localTime < s.startSec || localTime >= s.endSec) return null;
-                return (
-                  <div
-                    key={s.id}
-                    {...dragHandlers(videoBoxRef, (x, y) =>
-                      updateVideoSegment(videoClip.id, s.id, { xPct: x, yPct: y }),
-                    )}
-                    className="pointer-events-auto absolute cursor-grab px-3 text-center active:cursor-grabbing"
-                    style={{
-                      left: `${s.xPct}%`,
-                      top: `${s.yPct}%`,
-                      // See the matching width comment on the photo
-                      // preview above — same fix, same reason (this is the
-                      // clip shown in Mike's screenshot). CHANGED 2026-12-07
-                      // from maxWidth to a real width, same as the photo
-                      // block — maxWidth alone let the browser shrink this
-                      // box down to whatever the text needed based on room
-                      // left to the frame's edge, not its visual re-centered
-                      // spot, so the drag handle had no visible effect for
-                      // any block at or right of center.
-                      // Draggable via s.widthPct since 2026-12-06 — same
-                      // corner-drag feature as the photo block above.
-                      // CLAMPED 2026-12-11 — see safeOverlayWidthPct above.
-                      width: `${safeOverlayWidthPct(s.xPct, s.widthPct ?? 90)}%`,
-                      transform: "translate(-50%, -50%)",
-                      animation: "ymdTextPop 0.35s ease-out",
-                    }}
-                    title={`Text block ${i + 1}`}
-                  >
-                    <span
-                      className="whitespace-pre-wrap break-words text-base font-extrabold leading-tight"
-                      style={overlayTextStyle(style, s.fontScale, previewFrameWidthPx)}
-                    >
-                      {s.text || "Drag me"}
-                    </span>
-                    <div
-                      {...widthResizeHandlers(
-                        videoBoxRef,
-                        () => s.widthPct ?? 80,
-                        (widthPct) => updateVideoSegment(videoClip.id, s.id, { widthPct }),
-                      )}
-                      className="pointer-events-auto absolute -right-1 -bottom-1 h-4 w-4 cursor-ew-resize rounded-full border-2 border-white bg-primary shadow"
-                      title="Drag to widen or narrow this text"
+              <div className="mt-3 flex items-center gap-3">
+                <button
+                  onClick={handleSaveContentStrategy}
+                  disabled={contentStrategySaving}
+                  className="rounded-xl bg-primary px-4 py-2 text-xs font-semibold text-primary-foreground shadow-lg shadow-primary/30 transition-transform hover:-translate-y-0.5 disabled:opacity-60"
+                >
+                  {contentStrategySaving ? "Saving…" : "Save content strategy"}
+                </button>
+                {contentStrategyStatus && <p className="text-xs text-muted-foreground">{contentStrategyStatus}</p>}
+              </div>
+            </div>
+
+            {/* Social Media Handles (2026-11-13) — per Mike: "we should also
+            plug in their social media handles, anywhere else where you
+            could pull public information on them, so that you can write a
+            bio." We asked Mike whether to actually scrape these live;
+            getting no clear answer, we went with the safer default he
+            pointed us toward ("you know what my goals are") — these are
+            reference text only, fed into the bio prompt below, never
+            fetched or scraped. Scraping Instagram/Facebook/LinkedIn/
+            Zillow/Trulia is fragile and likely against each platform's
+            ToS, and none of them offer a public API for this. */}
+            <div className="mb-5 rounded-3xl border border-border bg-glass p-6 backdrop-blur-2xl">
+              <h2 className="font-display text-lg font-semibold">Social Media Handles</h2>
+              <p className="mt-1 text-sm text-muted-foreground">
+                Optional — your usernames/profile links. We use these as reference when writing your bios below (never
+                scraped or fetched automatically), and weave the relevant ones in naturally.
+              </p>
+              <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
+                {(
+                  [
+                    { key: "instagram" as const, label: "Instagram", placeholder: "@yourname" },
+                    { key: "facebook" as const, label: "Facebook", placeholder: "facebook.com/yourname" },
+                    { key: "linkedin" as const, label: "LinkedIn", placeholder: "linkedin.com/in/yourname" },
+                    { key: "youtube" as const, label: "YouTube", placeholder: "youtube.com/@yourname" },
+                    { key: "tiktok" as const, label: "TikTok", placeholder: "@yourname" },
+                    { key: "zillow" as const, label: "Zillow profile", placeholder: "zillow.com/profile/yourname" },
+                    { key: "trulia" as const, label: "Trulia profile", placeholder: "trulia.com/profile/yourname" },
+                  ] satisfies { key: keyof AgentSocialHandles; label: string; placeholder: string }[]
+                ).map((field) => (
+                  <label key={field.key} className="block">
+                    <span className="text-xs font-medium text-muted-foreground">{field.label}</span>
+                    <input
+                      value={socialHandles[field.key]}
+                      onChange={(e) => setSocialHandles((s) => ({ ...s, [field.key]: e.target.value }))}
+                      placeholder={field.placeholder}
+                      className="mt-1 w-full rounded-xl border border-border bg-background/60 px-3 py-2 text-sm outline-none ring-ring transition focus:ring-2"
                     />
-                  </div>
-                );
-              })}
+                  </label>
+                ))}
+              </div>
+              <div className="mt-4 flex items-center gap-3">
+                <button
+                  onClick={handleSaveSocialHandles}
+                  disabled={socialHandlesSaving}
+                  className="rounded-xl bg-primary px-4 py-2 text-xs font-semibold text-primary-foreground shadow-lg shadow-primary/30 transition-transform hover:-translate-y-0.5 disabled:opacity-60"
+                >
+                  {socialHandlesSaving ? "Saving…" : "Save handles"}
+                </button>
+                {socialHandlesStatus && <p className="text-xs text-muted-foreground">{socialHandlesStatus}</p>}
+              </div>
             </div>
 
-            {videoClip.sourceDurationSec === 0 ? (
-              <p className="mt-1 text-[11px] text-muted-foreground">Reading this video…</p>
-            ) : (
-              <>
-                {/* Trim bar — spans the FULL source video; drag either edge
-                    to cut the clip down to just the part that's used. */}
-                <p className="mt-2 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-                  Trim this clip ({(videoClip.trimEndSec - videoClip.trimStartSec).toFixed(1)}s of{" "}
-                  {videoClip.sourceDurationSec.toFixed(1)}s)
+            {/* Connect Facebook & Instagram (2026-11-15) — Phase 1 of scheduling
+            content directly to Meta, per Mike: "All we want to do is be
+            able to schedule our content with the photos directly into
+            Meta, Instagram, and Facebook... I don't want to deal with a
+            lot of the dev right now." Goes through Upload-Post rather than
+            a Meta app of our own — see claude/upload-post-scheduling-
+            scoping.md for why. This card only connects the account; actual
+            scheduling of a post happens from the Content Calendar once an
+            agent is connected here. */}
+            <div className="mb-5 rounded-3xl border border-border bg-glass p-6 backdrop-blur-2xl">
+              <h2 className="font-display text-lg font-semibold">Connect Facebook &amp; Instagram</h2>
+              <p className="mt-1 text-sm text-muted-foreground">
+                Connect your real Facebook Page and Instagram Business/Creator account once, so posts from the Content
+                Calendar can be scheduled straight to them. This opens a secure page hosted by our scheduling provider —
+                your login never passes through this app.
+              </p>
+
+              {connectStatusError && (
+                <p className="mt-3 text-xs text-destructive">
+                  {connectStatusError}
+                  {connectStatusError.includes("UPLOAD_POST_API_KEY") ? null : (
+                    <>
+                      {" "}
+                      <button onClick={loadConnectStatus} className="underline hover:text-foreground">
+                        Try again
+                      </button>
+                    </>
+                  )}
                 </p>
-                {/* WIDENED 2026-12-01 per Mike's "bigger/easier trim
-                    handles, especially on a phone" ask — the track itself
-                    is taller (h-6 -> h-10) and each handle is twice as wide
-                    (w-3/12px -> w-6/24px) with a small grip mark so it
-                    reads as something to grab, not just a stripe at the
-                    edge of the colored range. */}
-                <div ref={trimRef} className="relative mt-1 h-10 w-full touch-none select-none rounded-md bg-border/60">
-                  <div
-                    className="absolute top-0 h-full rounded-md bg-primary/30"
-                    style={{
-                      left: `${(videoClip.trimStartSec / videoClip.sourceDurationSec) * 100}%`,
-                      width: `${((videoClip.trimEndSec - videoClip.trimStartSec) / videoClip.sourceDurationSec) * 100}%`,
-                    }}
-                  />
-                  <div
-                    {...trimDragHandlers(videoClip, "start")}
-                    className="absolute top-0 flex h-full w-6 cursor-ew-resize items-center justify-center rounded-l-md bg-primary"
-                    style={{ left: `${(videoClip.trimStartSec / videoClip.sourceDurationSec) * 100}%` }}
-                  >
-                    <span className="h-4 w-[3px] rounded-full bg-primary-foreground/70" />
-                  </div>
-                  <div
-                    {...trimDragHandlers(videoClip, "end")}
-                    className="absolute top-0 flex h-full w-6 cursor-ew-resize items-center justify-center rounded-r-md bg-primary"
-                    style={{ left: `calc(${(videoClip.trimEndSec / videoClip.sourceDurationSec) * 100}% - 24px)` }}
-                  >
-                    <span className="h-4 w-[3px] rounded-full bg-primary-foreground/70" />
-                  </div>
+              )}
+
+              {!connectStatusError && (
+                <div className="mt-3 flex flex-wrap items-center gap-2">
+                  {(["facebook", "instagram"] as const).map((platform) => {
+                    const isConnected = Boolean(connectStatus?.platforms.includes(platform));
+                    return (
+                      <span
+                        key={platform}
+                        className={`rounded-full px-3 py-1 text-xs font-semibold ${
+                          isConnected ? "bg-primary/15 text-primary" : "bg-muted text-muted-foreground"
+                        }`}
+                      >
+                        {platform === "facebook" ? "Facebook" : "Instagram"} —{" "}
+                        {isConnected ? "Connected" : "Not connected"}
+                      </span>
+                    );
+                  })}
+                  {connectStatus && connectStatus.platforms.includes("facebook") && (
+                    <span className="text-xs text-muted-foreground">
+                      {connectStatus.facebookPages.length > 1
+                        ? `${connectStatus.facebookPages.length} Pages available — pick one when scheduling`
+                        : connectStatus.facebookPages.length === 1
+                          ? `Page: ${connectStatus.facebookPages[0]?.name}`
+                          : null}
+                    </span>
+                  )}
                 </div>
+              )}
 
-                <p className="mt-2 text-[11px] text-muted-foreground">
-                  Play or scrub to a block's time range to see and drag it into position.
-                </p>
+              <div className="mt-4 flex items-center gap-3">
+                <button
+                  onClick={handleConnectSocial}
+                  disabled={connecting}
+                  className="rounded-xl bg-primary px-4 py-2 text-xs font-semibold text-primary-foreground shadow-lg shadow-primary/30 transition-transform hover:-translate-y-0.5 disabled:opacity-60"
+                >
+                  {connecting
+                    ? "Opening…"
+                    : connectStatus?.connected
+                      ? "Reconnect / manage accounts"
+                      : "Connect Facebook & Instagram"}
+                </button>
+                <button
+                  onClick={loadConnectStatus}
+                  className="text-xs font-medium text-muted-foreground underline hover:text-foreground"
+                >
+                  Refresh status
+                </button>
+              </div>
+            </div>
 
-                {/* Canva-style visual timeline for THIS clip's trimmed
-                    length — drag a block to move it, or its edges to
-                    resize it, instead of typing start/end seconds. */}
-                <div className="mt-2">
-                  <div ref={timelineRef} className="relative h-1.5 w-full rounded-full bg-border">
-                    <div
-                      className="absolute top-1/2 z-20 h-3 w-[2px] -translate-y-1/2 rounded-full bg-foreground"
-                      style={{
-                        left: `${Math.min(
-                          100,
-                          Math.max(
-                            0,
-                            ((currentTime - videoClip.trimStartSec) /
-                              Math.max(MIN_SEGMENT_SECONDS, videoClip.trimEndSec - videoClip.trimStartSec)) *
-                              100,
-                          ),
-                        )}%`,
+            {/* Content Tone (2026-11-24) — per Mike: "refer to the MY Brand
+            page where we have Brand Writer give 4 options of the tone of
+            posts... follow the same pattern here to choose their tone...
+            so that's determined for their content." Same pill-selector
+            pattern as Brand Bio Writer's Tone picker just below, but this
+            one persists immediately (see handleSetContentTone) and drives
+            scanned-photo captions specifically — Scan My Media Library,
+            not the bios below. */}
+            <div className="mb-5 rounded-3xl border border-border bg-glass p-6 backdrop-blur-2xl">
+              <h2 className="font-display text-lg font-semibold">Content Tone</h2>
+              <p className="mt-1 text-sm text-muted-foreground">
+                Sets the default personality for captions written from your scanned photos — pick whichever feels like
+                you.
+              </p>
+              <div className="mt-4 flex flex-wrap items-center gap-2">
+                <div className="flex flex-wrap gap-1 rounded-full border border-border bg-glass p-1 backdrop-blur-xl w-fit">
+                  {(["professional", "personable", "funny", "relatable"] as const satisfies BrandBioTone[]).map((t) => (
+                    <button
+                      key={t}
+                      onClick={() => handleSetContentTone(t)}
+                      className={`rounded-full px-4 py-1.5 text-sm font-medium capitalize transition-colors ${
+                        contentTone === t
+                          ? "bg-secondary text-foreground"
+                          : "text-muted-foreground hover:text-foreground"
+                      }`}
+                    >
+                      {t}
+                    </button>
+                  ))}
+                </div>
+                {contentToneSaving && <span className="text-xs text-muted-foreground">Saving…</span>}
+              </div>
+            </div>
+
+            {/* Brand Bio Writer (2026-11-13) — per Mike: "we need to create a
+            done-for-you bio section that can be created just based on what
+            they've already created in that section... this should be no
+            different than I'm just typing in Claude. I need you to write a
+            bio based upon who I am... maybe we can rate it by, like, how do
+            you want to be — professional, personable, funny, relatable."
+            Pulls Voice DNA + Business Info + Content Branding Strategy +
+            the handles above into one prompt (see buildBrandBioPrompt in
+            voice-dna.ts) and returns 5 platform-specific variants in one
+            call. */}
+            <div className="mb-5 rounded-3xl border border-border bg-glass p-6 backdrop-blur-2xl">
+              <h2 className="font-display text-lg font-semibold">Brand Bio Writer</h2>
+              <p className="mt-1 text-sm text-muted-foreground">
+                Done-for-you bios for everywhere you need one — Instagram, Facebook, LinkedIn, your Zillow/Trulia
+                profile, and your website or YouTube About section — written from your Voice DNA, business info, and
+                handles above.
+              </p>
+              <div className="mt-4">
+                <span className="text-xs font-medium text-muted-foreground">Tone</span>
+                <div className="mt-1.5 flex flex-wrap gap-1 rounded-full border border-border bg-glass p-1 backdrop-blur-xl w-fit">
+                  {(["professional", "personable", "funny", "relatable"] as const satisfies BrandBioTone[]).map((t) => (
+                    <button
+                      key={t}
+                      onClick={() => setBioTone(t)}
+                      className={`rounded-full px-4 py-1.5 text-sm font-medium capitalize transition-colors ${
+                        bioTone === t ? "bg-secondary text-foreground" : "text-muted-foreground hover:text-foreground"
+                      }`}
+                    >
+                      {t}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <label className="mt-4 block">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-medium text-muted-foreground">
+                    Anything else we should know? (optional)
+                  </span>
+                  <MicButton value={bioExtraNotes} onChange={setBioExtraNotes} />
+                </div>
+                <textarea
+                  value={bioExtraNotes}
+                  onChange={(e) => setBioExtraNotes(e.target.value)}
+                  placeholder="Hobbies, background, family, what makes you different — anything you want woven in."
+                  rows={3}
+                  className="mt-1 w-full resize-y rounded-2xl border border-border bg-background/60 px-4 py-3 text-sm outline-none ring-ring transition focus:ring-2"
+                />
+              </label>
+              <div className="mt-4 flex items-center gap-3">
+                <button
+                  onClick={handleGenerateBios}
+                  disabled={bioGenerating}
+                  className="rounded-xl bg-primary px-4 py-2 text-xs font-semibold text-primary-foreground shadow-lg shadow-primary/30 transition-transform hover:-translate-y-0.5 disabled:opacity-60"
+                >
+                  {bioGenerating ? "Writing your bios…" : bioResult ? "Regenerate bios" : "Write my bios"}
+                </button>
+                {bioError && <p className="text-xs text-destructive">{bioError}</p>}
+              </div>
+              {bioResult && (
+                <div className="mt-5 space-y-4">
+                  {(
+                    [
+                      { key: "instagram" as const, label: "Instagram bio", counter: true },
+                      { key: "facebook" as const, label: "Facebook intro" },
+                      { key: "linkedin" as const, label: "LinkedIn about" },
+                      // Profession (2026-12-02) — this tile's label used to
+                      // always say "Realtor profile (Zillow / Trulia)," even
+                      // for an attorney or lender. Those platforms are real
+                      // estate-only, so a non-realtor now just sees
+                      // "Professional profile" instead of a wrong platform
+                      // name — see isRealEstateProfession in marketing.ts.
+                      {
+                        key: "realtorProfile" as const,
+                        label: isRealEstateProfession(profession)
+                          ? "Realtor profile (Zillow / Trulia)"
+                          : "Professional profile",
+                      },
+                      { key: "websiteAbout" as const, label: "Website / YouTube about" },
+                    ] satisfies { key: keyof BrandBioResult; label: string; counter?: boolean }[]
+                  ).map((variant) => {
+                    const text = bioResult[variant.key];
+                    return (
+                      <div key={variant.key} className="rounded-2xl border border-border bg-background/40 p-4">
+                        <div className="flex items-center justify-between gap-3">
+                          <p className="text-sm font-semibold">{variant.label}</p>
+                          <button
+                            onClick={() => copyBioText(variant.key, text)}
+                            className="shrink-0 rounded-full border border-border bg-glass px-3 py-1 text-xs font-semibold transition-colors hover:bg-secondary"
+                          >
+                            {bioCopiedKey === variant.key ? "Copied!" : "Copy"}
+                          </button>
+                        </div>
+                        <p className="mt-2 whitespace-pre-wrap text-sm text-muted-foreground">{text}</p>
+                        {variant.counter && (
+                          <p className="mt-1.5 text-[11px] text-muted-foreground">{text.length} / 150 characters</p>
+                        )}
+                        {/* Per-bio feedback — REWORKED 2026-11-24 into a real
+                        chat thread, per Mike: "The user experience for the
+                        feedback tool should be no different than it is in
+                        Claude." Was a single textarea -> regenerateBrandBio
+                        -> swap; now a visible back-and-forth, scoped to just
+                        this one variant — see sendBioFeedbackMessage in
+                        voice-dna.ts. */}
+                        <div className="mt-3 border-t border-border pt-3">
+                          {bioFeedbackOpen[variant.key] ? (
+                            <div>
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-xs font-medium text-muted-foreground">
+                                  Chat with the AI about this one
+                                </span>
+                                {(bioFeedbackMessages[variant.key]?.length ?? 0) > 0 && (
+                                  <button
+                                    onClick={() => clearBioFeedback(variant.key)}
+                                    className="text-xs font-medium text-muted-foreground underline transition-colors hover:text-foreground"
+                                  >
+                                    {bioClearArmed === variant.key ? "Click again to clear" : "Clear thread"}
+                                  </button>
+                                )}
+                              </div>
+                              {(bioFeedbackMessages[variant.key]?.length ?? 0) > 0 && (
+                                <div className="mt-2 max-h-64 space-y-2 overflow-y-auto rounded-xl border border-border bg-background/60 p-2.5">
+                                  {(bioFeedbackMessages[variant.key] ?? []).map((m) => (
+                                    <div
+                                      key={m.id}
+                                      className={`flex ${m.role === "assistant" ? "justify-start" : "justify-end"}`}
+                                    >
+                                      <div
+                                        className={`max-w-[85%] whitespace-pre-wrap rounded-xl px-3 py-2 text-sm ${
+                                          m.role === "assistant"
+                                            ? "border border-border bg-glass"
+                                            : "bg-primary text-primary-foreground"
+                                        }`}
+                                      >
+                                        {m.content}
+                                      </div>
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
+                              <div className="mt-2 flex items-center justify-between gap-2">
+                                <span className="text-xs font-medium text-muted-foreground">What should change?</span>
+                                <MicButton
+                                  value={bioFeedbackText[variant.key] ?? ""}
+                                  onChange={(v) => setBioFeedbackText((prev) => ({ ...prev, [variant.key]: v }))}
+                                />
+                              </div>
+                              <textarea
+                                value={bioFeedbackText[variant.key] ?? ""}
+                                onChange={(e) =>
+                                  setBioFeedbackText((prev) => ({ ...prev, [variant.key]: e.target.value }))
+                                }
+                                onKeyDown={(e) => {
+                                  if (e.key === "Enter" && !e.shiftKey) {
+                                    e.preventDefault();
+                                    sendBioFeedback(variant.key);
+                                  }
+                                }}
+                                placeholder="e.g. make it shorter, drop the joke, lead with how long I've been in the area (keep talking to refine it further)"
+                                rows={2}
+                                className="mt-1 w-full resize-y rounded-xl border border-border bg-background/60 px-3 py-2 text-sm outline-none ring-ring transition focus:ring-2"
+                              />
+                              <div className="mt-2 flex items-center gap-2">
+                                <button
+                                  onClick={() => sendBioFeedback(variant.key)}
+                                  disabled={
+                                    bioRewriting === variant.key || !(bioFeedbackText[variant.key] ?? "").trim()
+                                  }
+                                  className="rounded-lg bg-primary px-3 py-1.5 text-xs font-semibold text-primary-foreground shadow shadow-primary/30 transition-transform hover:-translate-y-0.5 disabled:opacity-60"
+                                >
+                                  {bioRewriting === variant.key ? "Sending…" : "Send"}
+                                </button>
+                                <button
+                                  onClick={() => {
+                                    setBioFeedbackOpen((prev) => ({ ...prev, [variant.key]: false }));
+                                    setBioRewriteError((prev) => ({ ...prev, [variant.key]: undefined }));
+                                  }}
+                                  className="rounded-lg px-3 py-1.5 text-xs font-medium text-muted-foreground hover:text-foreground"
+                                >
+                                  Close
+                                </button>
+                              </div>
+                              {bioRewriteError[variant.key] && (
+                                <p className="mt-1.5 text-xs text-destructive">{bioRewriteError[variant.key]}</p>
+                              )}
+                            </div>
+                          ) : (
+                            <button
+                              onClick={() => openBioFeedback(variant.key)}
+                              className="text-xs font-semibold text-muted-foreground transition-colors hover:text-foreground"
+                            >
+                              Add feedback / rewrite this one
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {/* Branding Graphics v2 — real AI image generation (2026-11-13).
+            Mike's original ask: "take the headshot they uploaded and the
+            logo and be able to create really nice-looking YouTube headers,
+            Facebook covers... a couple different versions." The first pass
+            at this drew shapes on a <canvas> by hand; his reaction to that
+            ("worst cover photo ever... use all your resources... pretend
+            you are a graphic designer") is why this now calls an actual
+            image-generation model (OpenAI's gpt-image-1 — the model behind
+            image generation in ChatGPT, which he pointed at directly)
+            server-side with a real art-directed prompt, instead of drawing
+            shapes ourselves — see generateBrandGraphicAI in voice-dna.ts.
+            Needs an OPENAI_API_KEY secret added in Lovable Cloud →
+            Secrets (same setup as the existing ANTHROPIC_API_KEY) — the
+            error below says so plainly if it's missing. */}
+            <div className="mb-5 rounded-3xl border border-border bg-glass p-6 backdrop-blur-2xl">
+              <h2 className="font-display text-lg font-semibold">Branding Graphics</h2>
+              <p className="mt-1 text-sm text-muted-foreground">
+                A YouTube channel banner and a Facebook cover, designed by AI from your headshot, logo, brand color, and
+                (if you've scanned it) your website. Pick a style, adjust your tagline, and generate — download either
+                one as a PNG. Each generation takes a real image-generation model a little while, so this can take up to
+                a minute.
+              </p>
+              {!headshotUrl && (
+                <p className="mt-3 text-xs text-destructive">Upload a headshot in the section above first.</p>
+              )}
+              <div className="mt-4">
+                <span className="text-xs font-medium text-muted-foreground">Style</span>
+                <div className="mt-1.5 flex flex-wrap gap-1 rounded-full border border-border bg-glass p-1 backdrop-blur-xl w-fit">
+                  {(
+                    [
+                      "bold-split",
+                      "photo-backdrop",
+                      "centered-minimal",
+                      "cutout-spotlight",
+                    ] as const satisfies BrandGraphicTemplate[]
+                  ).map((t) => (
+                    <button
+                      key={t}
+                      onClick={() => setGraphicTemplate(t)}
+                      className={`rounded-full px-4 py-1.5 text-sm font-medium transition-colors ${
+                        graphicTemplate === t
+                          ? "bg-secondary text-foreground"
+                          : "text-muted-foreground hover:text-foreground"
+                      }`}
+                    >
+                      {t === "bold-split"
+                        ? "Bold editorial"
+                        : t === "photo-backdrop"
+                          ? "Photo backdrop"
+                          : t === "centered-minimal"
+                            ? "Clean minimal"
+                            : "Cutout spotlight"}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <label className="mt-4 block">
+                <span className="text-xs font-medium text-muted-foreground">Tagline</span>
+                <input
+                  value={graphicTagline ?? ""}
+                  onChange={(e) => setGraphicTagline(e.target.value)}
+                  placeholder="Real Estate Agent — Austin, TX"
+                  className="mt-1 w-full rounded-xl border border-border bg-background/60 px-3 py-2 text-sm outline-none ring-ring transition focus:ring-2"
+                />
+              </label>
+              {/* Background photo (2026-11-13) — optional, only shows up once
+              Scan My Website (above, in Business Info) has actually found
+              photos. For the Photo Backdrop style this becomes the actual
+              background; for the other 2 styles it's used only as color/
+              mood inspiration. Picking "None" (the default when nothing's
+              been scanned) still produces a full designed graphic from
+              just headshot + logo, per Mike's "only thing you should
+              need." */}
+              {/* Background photo picker — widened 2026-11-16 per Mike:
+              "add files for the user. For example, I might want to switch
+              out the photo or something in the background." Previously
+              only showed up once Scan My Website found photos; now always
+              visible so an agent with no website (or who just wants a
+              different photo entirely) can upload their own via the
+              "Upload your own" tile — see handleUploadCustomBackground and
+              the customBackground upload kind in voice-dna.ts. */}
+              <div className="mt-4">
+                <span className="text-xs font-medium text-muted-foreground">Background photo</span>
+                <div className="mt-1.5 flex flex-wrap gap-2">
+                  <button
+                    onClick={() => setSelectedBackgroundImage(null)}
+                    className={`grid h-14 w-20 shrink-0 place-items-center rounded-lg border text-[10px] font-medium transition-colors ${
+                      selectedBackgroundImage === null
+                        ? "border-primary bg-secondary text-foreground"
+                        : "border-border bg-background/40 text-muted-foreground hover:bg-secondary"
+                    }`}
+                  >
+                    None
+                  </button>
+                  {[...(websiteScan?.images ?? []), ...customBackgrounds].map((url) => (
+                    <button
+                      key={url}
+                      onClick={() => setSelectedBackgroundImage(url)}
+                      className={`h-14 w-20 shrink-0 overflow-hidden rounded-lg border-2 transition-colors ${
+                        selectedBackgroundImage === url ? "border-primary" : "border-transparent hover:border-border"
+                      }`}
+                    >
+                      <img src={url} alt="" className="size-full object-cover" />
+                    </button>
+                  ))}
+                  <label
+                    className={`grid h-14 w-20 shrink-0 cursor-pointer place-items-center rounded-lg border border-dashed border-border bg-background/40 text-center text-[10px] font-medium text-muted-foreground transition-colors hover:bg-secondary ${
+                      uploadingCustomBackground ? "opacity-60" : ""
+                    }`}
+                  >
+                    {uploadingCustomBackground ? "Uploading…" : "+ Upload your own"}
+                    <input
+                      type="file"
+                      accept="image/*"
+                      className="hidden"
+                      disabled={uploadingCustomBackground}
+                      onChange={(e) => {
+                        const file = e.target.files?.[0];
+                        e.target.value = "";
+                        if (file) void handleUploadCustomBackground(file);
                       }}
                     />
-                  </div>
-                  <div className="relative mt-1.5" style={{ height: `${Math.max(1, videoClip.texts.length) * 30}px` }}>
-                    {videoClip.texts.map((s, i) => {
-                      const trimmedDuration = Math.max(
-                        MIN_SEGMENT_SECONDS,
-                        videoClip.trimEndSec - videoClip.trimStartSec,
-                      );
-                      const leftPct = (s.startSec / trimmedDuration) * 100;
-                      const widthPct = ((s.endSec - s.startSec) / trimmedDuration) * 100;
-                      return (
-                        <div
-                          key={s.id}
-                          className="absolute flex touch-none select-none items-stretch overflow-hidden rounded-md border border-primary/50 bg-primary/15 text-[11px] font-semibold text-primary"
-                          style={{
-                            left: `${leftPct}%`,
-                            width: `${Math.max(3, widthPct)}%`,
-                            top: `${i * 30}px`,
-                            height: "24px",
-                          }}
-                          title={`${s.startSec.toFixed(1)}s – ${s.endSec.toFixed(1)}s`}
-                        >
-                          <div
-                            {...segmentDragHandlers(videoClip, s, "start")}
-                            className="w-3 shrink-0 cursor-ew-resize bg-primary/50"
-                          />
-                          <div
-                            {...segmentDragHandlers(videoClip, s, "move")}
-                            className="flex-1 cursor-grab truncate px-1.5 leading-[24px] active:cursor-grabbing"
-                          >
-                            {s.text || "Drag me"}
-                          </div>
-                          <div
-                            {...segmentDragHandlers(videoClip, s, "end")}
-                            className="w-3 shrink-0 cursor-ew-resize bg-primary/50"
-                          />
-                        </div>
-                      );
-                    })}
-                  </div>
+                  </label>
                 </div>
-
-                <div className="mt-3 space-y-2">
-                  {videoClip.texts.map((s, i) => (
-                    <div key={s.id} className="rounded-xl border border-border bg-background/40 p-2.5">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-                          Text block {i + 1} · {s.startSec.toFixed(1)}s–{s.endSec.toFixed(1)}s
-                        </span>
-                        <div className="flex items-center gap-2">
-                          <FontSizeControl
-                            value={s.fontScale}
-                            onChange={(v) => updateVideoSegment(videoClip.id, s.id, { fontScale: v })}
-                          />
+                <p className="mt-1.5 text-[11px] text-muted-foreground">
+                  From your website, or upload your own — used as the full background for Photo backdrop, or just
+                  color/mood inspiration for the other styles.
+                </p>
+              </div>
+              {/* Header photo picker (2026-12-04) — per Mike: "the picture of
+              the person on the header. right now we can only change
+              background photo." Mirrors the Background photo picker above,
+              but swaps which photo of the agent is used as the main subject
+              (default: their one main headshot) — useful for the Cutout
+              spotlight style, which looks best with a half/full-body photo
+              rather than the close-up headshot. Never touches the agent's
+              actual headshot slot. See handleUploadHeaderPhoto and the
+              headerPhoto upload kind in voice-dna.ts. */}
+              <div className="mt-4">
+                <span className="text-xs font-medium text-muted-foreground">Header photo</span>
+                <div className="mt-1.5 flex flex-wrap gap-2">
+                  <button
+                    onClick={() => setSelectedHeaderPhoto(null)}
+                    className={`grid h-14 w-20 shrink-0 place-items-center rounded-lg border text-[10px] font-medium transition-colors ${
+                      selectedHeaderPhoto === null
+                        ? "border-primary bg-secondary text-foreground"
+                        : "border-border bg-background/40 text-muted-foreground hover:bg-secondary"
+                    }`}
+                  >
+                    Main headshot
+                  </button>
+                  {headerPhotos.map((url) => (
+                    <button
+                      key={url}
+                      onClick={() => setSelectedHeaderPhoto(url)}
+                      className={`h-14 w-20 shrink-0 overflow-hidden rounded-lg border-2 transition-colors ${
+                        selectedHeaderPhoto === url ? "border-primary" : "border-transparent hover:border-border"
+                      }`}
+                    >
+                      <img src={url} alt="" className="size-full object-cover" />
+                    </button>
+                  ))}
+                  <label
+                    className={`grid h-14 w-20 shrink-0 cursor-pointer place-items-center rounded-lg border border-dashed border-border bg-background/40 text-center text-[10px] font-medium text-muted-foreground transition-colors hover:bg-secondary ${
+                      uploadingHeaderPhoto ? "opacity-60" : ""
+                    }`}
+                  >
+                    {uploadingHeaderPhoto ? "Uploading…" : "+ Upload your own"}
+                    <input
+                      type="file"
+                      accept="image/*"
+                      className="hidden"
+                      disabled={uploadingHeaderPhoto}
+                      onChange={(e) => {
+                        const file = e.target.files?.[0];
+                        e.target.value = "";
+                        if (file) void handleUploadHeaderPhoto(file);
+                      }}
+                    />
+                  </label>
+                </div>
+                <p className="mt-1.5 text-[11px] text-muted-foreground">
+                  Which photo of you is used as the main picture on the banner. Defaults to your main headshot above —
+                  upload a different one (like a half or full-body shot) if you want to use something else, especially
+                  for Cutout spotlight.
+                </p>
+              </div>
+              <div className="mt-4 flex items-center gap-3">
+                <button
+                  onClick={() => handleGenerateGraphics()}
+                  disabled={graphicGenerating || !headshotUrl}
+                  className="rounded-xl bg-primary px-4 py-2 text-xs font-semibold text-primary-foreground shadow-lg shadow-primary/30 transition-transform hover:-translate-y-0.5 disabled:opacity-60"
+                >
+                  {graphicGenerating ? "Designing your graphics…" : "Generate graphics"}
+                </button>
+                {graphicError && <p className="text-xs text-destructive">{graphicError}</p>}
+              </div>
+              {(graphicPreviews.youtube || graphicPreviews.facebook) && (
+                <div className="mt-5 grid grid-cols-1 gap-4 sm:grid-cols-2">
+                  {(
+                    [
+                      { key: "youtube" as const, label: "YouTube banner" },
+                      { key: "facebook" as const, label: "Facebook cover" },
+                    ] satisfies { key: BrandGraphicFormat; label: string }[]
+                  ).map((item) => {
+                    const url = graphicPreviews[item.key];
+                    if (!url) return null;
+                    return (
+                      <div key={item.key} className="rounded-2xl border border-border bg-background/40 p-4">
+                        <p className="text-sm font-semibold">{item.label}</p>
+                        <button
+                          onClick={() => setGraphicPreviewOpen(item.key)}
+                          className="mt-2 block w-full overflow-hidden rounded-xl border border-border bg-muted"
+                          title="Click to preview full size"
+                        >
+                          <img src={url} alt={item.label} className="w-full object-cover" />
+                        </button>
+                        <div className="mt-3 flex gap-2">
                           <button
-                            onClick={() => removeVideoSegment(videoClip.id, s.id)}
-                            className="text-[11px] font-semibold text-destructive hover:underline"
+                            onClick={() => setGraphicPreviewOpen(item.key)}
+                            className="rounded-full border border-border bg-glass px-3 py-1.5 text-xs font-semibold transition-colors hover:bg-secondary"
                           >
-                            Remove
+                            Preview
+                          </button>
+                          <button
+                            onClick={() => downloadGraphic(item.key)}
+                            className="rounded-full border border-border bg-glass px-3 py-1.5 text-xs font-semibold transition-colors hover:bg-secondary"
+                          >
+                            Download
                           </button>
                         </div>
                       </div>
-                      {suggestions.length > 0 && (
-                        <div className="mt-1.5 flex flex-wrap gap-1.5">
-                          {suggestions.map((sug, si) => (
-                            <button
-                              key={si}
-                              onClick={() => updateVideoSegment(videoClip.id, s.id, { text: sug })}
-                              className={`rounded-full border px-2.5 py-0.5 text-[11px] transition-colors ${
-                                s.text === sug
-                                  ? "border-primary bg-primary/10 text-primary"
-                                  : "border-border bg-glass text-muted-foreground hover:text-foreground"
-                              }`}
-                            >
-                              {sug}
-                            </button>
-                          ))}
-                        </div>
-                      )}
-                      <AutoResizeTextarea
-                        value={s.text}
-                        onChange={(v) => updateVideoSegment(videoClip.id, s.id, { text: v })}
-                        minHeightPx={36}
-                        placeholder="Text for this block…"
-                        className="mt-1.5 w-full rounded-lg border border-border bg-glass px-2 py-1.5 text-sm outline-none"
-                      />
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
-
-                <div className="mt-2">
-                  <button
-                    onClick={addVideoSegment}
-                    disabled={videoClip.texts.length >= MAX_TEXTS_PER_CLIP}
-                    className="rounded-full border border-border px-3 py-1.5 text-xs font-semibold transition-colors hover:bg-secondary disabled:opacity-50"
-                  >
-                    + Add text block ({videoClip.texts.length}/{MAX_TEXTS_PER_CLIP})
-                  </button>
-                </div>
-              </>
-            )}
-
-            {rendering && <p className="mt-3 text-sm font-semibold text-primary">{renderStatusLabel}</p>}
-
-            <div className="mt-3 flex items-center gap-2">
-              <Button onClick={startRender} disabled={rendering}>
-                {rendering ? "Rendering…" : "Finalize Video"}
-              </Button>
-              <Button variant="secondary" onClick={onClose} disabled={rendering}>
-                Cancel
-              </Button>
-            </div>
-          </>
-        ) : null}
-
-        {/* FIXED 2026-12-06 per Mike's screenshot: "make error message
-            appear in white, not red, you cannot read it" — this dialog's
-            dark navy background made the usual red error text (readable
-            everywhere else in the app) too low-contrast to read here. */}
-        {error && (
-          <p className="mt-2 rounded-lg bg-destructive/20 px-2.5 py-2 text-xs font-medium text-white">{error}</p>
-        )}
-      </DialogContent>
-    </Dialog>
-  );
-}
-
-// Short-form video only — reads duration client-side before spending any
-// upload bandwidth on something too long to be usable content anyway.
-function getVideoDuration(file: File): Promise<number> {
-  return new Promise((resolve) => {
-    const video = document.createElement("video");
-    video.preload = "metadata";
-    video.onloadedmetadata = () => {
-      URL.revokeObjectURL(video.src);
-      resolve(video.duration);
-    };
-    video.onerror = () => resolve(0);
-    video.src = URL.createObjectURL(file);
-  });
-}
-
-const MAX_VIDEO_SECONDS = 120;
-
-// Generic timeout wrapper for a network call — same pattern already proven
-// on the public media-upload page (media-upload.$token.tsx), brought over
-// 2026-12-06 for the admin Media tab's own upload box below. One slow/stuck
-// step on a flaky mobile connection used to be able to hang forever with no
-// feedback; now it fails that one step after `ms` so the batch keeps moving
-// and the person sees an honest "skipped" count instead of a frozen screen.
-function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error(`${label} timed out`)), ms);
-    promise.then(
-      (v) => {
-        clearTimeout(timer);
-        resolve(v);
-      },
-      (e) => {
-        clearTimeout(timer);
-        reject(e);
-      },
-    );
-  });
-}
-
-// Runs `worker` over `items` with at most `limit` in flight at once — same
-// pattern already proven on the public media-upload page. Replaces the admin
-// Media tab's old fully-sequential for-loop below (2026-12-06, per Mike's
-// mobile upload test: uploads ran one file at a time, each needing 3 full
-// round trips before the next file even started, directly measured at
-// ~16-20s for two tiny files). Not a single Promise.all either — that would
-// fire every file at once, rough on a mobile connection and on Storage.
-async function runWithConcurrency<T>(items: T[], limit: number, worker: (item: T, index: number) => Promise<void>) {
-  let next = 0;
-  async function runOne() {
-    while (next < items.length) {
-      const index = next++;
-      await worker(items[index]!, index);
-    }
-  }
-  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, runOne));
-}
-
-const MEDIA_UPLOAD_CONCURRENCY = 3;
-const MEDIA_STEP_TIMEOUT_MS = 30_000;
-
-// Captures one real static frame of a video, client-side, at upload time —
-// added 2026-12-06 per Mike's mobile test: "on mobile, I can't see the
-// thumbnail of the videos either." Root cause was that every video tile in
-// this app relied entirely on the browser's own first-frame rendering, which
-// is inconsistent (often blank) especially on phones. Doing the capture once
-// here, on whatever device the video is originally uploaded from, means it
-// only ever needs to succeed once — every viewer afterward sees this same
-// real picture even if THEIR device can't decode that exact video file.
-// Best-effort: returns null (never throws) on any failure, so a video that
-// can't be captured just falls back to today's existing <video> behavior —
-// no regression, strictly additive.
-async function captureVideoThumbnail(file: File): Promise<Blob | null> {
-  const url = URL.createObjectURL(file);
-  try {
-    const video = document.createElement("video");
-    video.muted = true;
-    video.playsInline = true;
-    video.preload = "auto";
-    video.src = url;
-    await new Promise<void>((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error("timed out loading video")), 8_000);
-      video.onloadeddata = () => {
-        clearTimeout(timer);
-        resolve();
-      };
-      video.onerror = () => {
-        clearTimeout(timer);
-        reject(new Error("couldn't load this video"));
-      };
-    });
-    const duration = video.duration || 0;
-    const seekTo = Number.isFinite(duration) && duration > 0 ? Math.min(0.5, duration / 4) : 0;
-    await new Promise<void>((resolve) => {
-      const onSeeked = () => {
-        video.removeEventListener("seeked", onSeeked);
-        resolve();
-      };
-      video.addEventListener("seeked", onSeeked);
-      video.currentTime = seekTo;
-      // Some browsers never fire "seeked" for a freshly loaded video sitting
-      // at currentTime 0 — fall back after a short wait rather than hanging.
-      setTimeout(resolve, 2_000);
-    });
-    const width = video.videoWidth || 720;
-    const height = video.videoHeight || 1280;
-    const canvas = document.createElement("canvas");
-    canvas.width = width;
-    canvas.height = height;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return null;
-    ctx.drawImage(video, 0, 0, width, height);
-    const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.8));
-    return blob;
-  } catch {
-    return null;
-  } finally {
-    URL.revokeObjectURL(url);
-  }
-}
-
-// Added 2026-09-21 per Mike: "photos in all libraries should be
-// downloadable." A plain <a href> works for a same-origin file (Media
-// Library items, on Supabase Storage) but the browser's `download`
-// attribute is unreliable cross-origin, so this fetches the file as a blob
-// and saves it directly — the same reliable pattern regardless of source.
-// Falls back to just opening the URL in a new tab if the fetch itself fails
-// (e.g. a host that blocks cross-origin reads even though it serves the
-// file fine to a normal link click — Google Drive's own uc?export=download
-// endpoint, for one, doesn't allow that kind of fetch from a browser, but it
-// already forces a real download on a plain click, so the fallback covers
-// it correctly either way).
-// Added 2026-11-07 per Mike, after a rendered Reel downloaded as a raw
-// storage UUID ("a6494f30-...-text-overlay.mp4"): the filename offered to
-// the browser should read like the post it came from, not the random
-// storage path. Keeps the real extension off the url (so a rendered .mp4
-// still downloads as .mp4, not .jpg), slugifies the post's title, and
-// takes an optional suffix for posts with more than one photo so they
-// don't all collide on the exact same filename.
-function filenameFromTitle(title: string | null | undefined, url: string, suffix?: string): string {
-  const extMatch = url.match(/\.([a-zA-Z0-9]{2,5})(?:[?#]|$)/);
-  const ext = (extMatch?.[1] ?? "jpg").toLowerCase();
-  const slug = (title ?? "")
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 60);
-  const base = slug || "download";
-  return suffix ? `${base}-${suffix}.${ext}` : `${base}.${ext}`;
-}
-
-async function downloadRemoteFile(url: string, filename: string) {
-  try {
-    const res = await fetch(url);
-    if (!res.ok) throw new Error(`${res.status}`);
-    const blob = await res.blob();
-    const objectUrl = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = objectUrl;
-    link.download = filename;
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-    URL.revokeObjectURL(objectUrl);
-  } catch {
-    window.open(url, "_blank", "noreferrer");
-  }
-}
-
-// Admin-only card on the Media tab that surfaces the public upload link for
-// FIXED (2026-09-28) — per Mike, on the Media tab right after switching to
-// an agent: "I put in this agent's Google Drive folder and it's saying that
-// we do not have the right permissions. There's a bug because I have the
-// right permissions." What he actually saw ("Unauthorized: No authorization
-// header provided" on both the Public upload link card AND the media grid
-// below it, at the same time) has nothing to do with Google Drive or his
-// permissions — that's the literal error the app's own auth middleware
-// throws when a server call goes out with no session token attached at all.
-// Root cause: every server-function call attaches the current Supabase
-// session's access token client-side (see auth-attacher.ts — generated,
-// not something we hand-edit), by calling `supabase.auth.getSession()` at
-// the moment the call fires. These two particular calls both fire the
-// instant this tab mounts (a plain `useEffect` with no gate), which is
-// exactly the moment right after switching agents/tabs when that in-memory
-// session can be mid-refresh and briefly returns nothing — a timing race,
-// not a real permissions problem, and not specific to Drive at all (Drive
-// access itself runs through a totally separate server-side Google API key,
-// see setAgentDriveFolder below). Mitigated by retrying once, after a short
-// pause, specifically when a call fails with that exact "no session yet"
-// error — long enough for the background refresh to finish — before ever
-// showing an error to Mike. If it still fails twice in a row, that's a real
-// problem worth seeing, so the error still surfaces as before.
-async function withAuthRetry<T>(call: () => Promise<T>): Promise<T> {
-  try {
-    return await call();
-  } catch (e) {
-    const message = e instanceof Error ? e.message : String(e);
-    if (!message.includes("No authorization header provided")) throw e;
-    await new Promise((resolve) => setTimeout(resolve, 700));
-    return call();
-  }
-}
-
-// Anyone with this link can open a simple upload page for and add photos to
-// this agent — added 2026-09-20 per Mike: "I want to create a simple link I
-// can send them that will open up directly into the Media folder no
-// differently than how we share a google drive link... upload photos to
-// that media library without logging in." Getting the link lazily creates a
-// token the first time (getMediaUploadLink), so nothing changes for an
-// agent whose link has never been requested. Regenerating issues a brand
-// new token and immediately breaks whatever link was shared before — the
-// equivalent of un-sharing a Drive folder.
-function PublicUploadLinkCard({ agentId }: { agentId: string }) {
-  const [token, setToken] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [copied, setCopied] = useState(false);
-
-  useEffect(() => {
-    setToken(null);
-    setError(null);
-    withAuthRetry(() => getMediaUploadLink({ data: { agentId } }))
-      .then((r) => setToken(r.token))
-      .catch((e) => setError(e instanceof Error ? e.message : String(e)));
-  }, [agentId]);
-
-  const link = token && typeof window !== "undefined" ? `${window.location.origin}/media-upload/${token}` : null;
-
-  async function copyLink() {
-    if (!link) return;
-    try {
-      await navigator.clipboard.writeText(link);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
-    } catch {
-      setError("Couldn't copy automatically — select and copy the link text instead.");
-    }
-  }
-
-  async function regenerate() {
-    setBusy(true);
-    setError(null);
-    setCopied(false);
-    try {
-      const r = await regenerateMediaUploadLink({ data: { agentId } });
-      setToken(r.token);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  return (
-    <Card>
-      <h3 className="font-display text-sm font-semibold">Public upload link</h3>
-      <p className="mt-1 text-xs text-muted-foreground">
-        Anyone with this link can open a simple upload page for this agent and add photos or videos straight into this
-        Media library — no login needed, same idea as sharing a Google Drive upload link. They can only upload; they
-        can't see, download, or delete anything already here.
-      </p>
-      {error && <p className="mt-2 text-xs rounded bg-destructive px-1.5 py-0.5 text-white">{error}</p>}
-      {link && (
-        <div className="mt-3 flex flex-wrap items-center gap-2">
-          <input
-            readOnly
-            value={link}
-            onFocus={(e) => e.currentTarget.select()}
-            className="min-w-0 flex-1 rounded-full border border-border bg-muted px-4 py-2 text-xs text-foreground"
-          />
-          <Button variant="secondary" onClick={copyLink}>
-            {copied ? "Copied ✓" : "Copy link"}
-          </Button>
-          <Button variant="secondary" onClick={regenerate} disabled={busy}>
-            {busy ? "Regenerating…" : "Regenerate link"}
-          </Button>
-        </div>
-      )}
-      {!link && !error && <p className="mt-2 text-xs text-muted-foreground">Loading…</p>}
-    </Card>
-  );
-}
-
-// Admin-only card on the Posts tab, same pattern as PublicUploadLinkCard
-// just above — added 2026-09-22 per Mike: "it is not sending the file for
-// the agent to review... this must be a public facing link that does not
-// require login." "Send to Agent" now emails this same link automatically,
-// but this card lets an admin copy/regenerate it directly (e.g. to text it
-// instead, or revoke one that leaked) without waiting on GoHighLevel.
-function PublicReviewLinkCard({ agentId }: { agentId: string }) {
-  const [token, setToken] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [copied, setCopied] = useState(false);
-
-  useEffect(() => {
-    setToken(null);
-    setError(null);
-    getReviewLink({ data: { agentId } })
-      .then((r) => setToken(r.token))
-      .catch((e) => setError(e instanceof Error ? e.message : String(e)));
-  }, [agentId]);
-
-  const link = token && typeof window !== "undefined" ? `${window.location.origin}/review/${token}` : null;
-
-  async function copyLink() {
-    if (!link) return;
-    try {
-      await navigator.clipboard.writeText(link);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
-    } catch {
-      setError("Couldn't copy automatically — select and copy the link text instead.");
-    }
-  }
-
-  async function regenerate() {
-    setBusy(true);
-    setError(null);
-    setCopied(false);
-    try {
-      const r = await regenerateReviewLink({ data: { agentId } });
-      setToken(r.token);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  return (
-    <Card>
-      <h3 className="font-display text-sm font-semibold">Public review link</h3>
-      <p className="mt-1 text-xs text-muted-foreground">
-        Anyone with this link can review and Approve/Flag this agent's own content — no login needed. "Send to Agent"
-        emails this same link automatically; use this to copy it directly (e.g. to text it) or regenerate it if it's
-        been shared somewhere it shouldn't have been.
-      </p>
-      {error && <p className="mt-2 text-xs rounded bg-destructive px-1.5 py-0.5 text-white">{error}</p>}
-      {link && (
-        <div className="mt-3 flex flex-wrap items-center gap-2">
-          <input
-            readOnly
-            value={link}
-            onFocus={(e) => e.currentTarget.select()}
-            className="min-w-0 flex-1 rounded-full border border-border bg-muted px-4 py-2 text-xs text-foreground"
-          />
-          <Button variant="secondary" onClick={copyLink}>
-            {copied ? "Copied ✓" : "Copy link"}
-          </Button>
-          <Button variant="secondary" onClick={regenerate} disabled={busy}>
-            {busy ? "Regenerating…" : "Regenerate link"}
-          </Button>
-        </div>
-      )}
-      {!link && !error && <p className="mt-2 text-xs text-muted-foreground">Loading…</p>}
-    </Card>
-  );
-}
-
-export function MediaTab({ agentId, isAdmin }: { agentId: string; isAdmin: boolean }) {
-  const [status, setStatus] = useState<"available" | "used">("available");
-  const [media, setMedia] = useState<MediaRow[] | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [uploading, setUploading] = useState(false);
-  // Added 2026-12-06 per Mike's mobile upload test — replaces the old static
-  // "Uploading…" text, which gave no sign of progress on a slow connection.
-  const [uploadProgress, setUploadProgress] = useState<{ done: number; total: number } | null>(null);
-  const [uploadNote, setUploadNote] = useState<string | null>(null);
-  const [busyId, setBusyId] = useState<string | null>(null);
-  // Added 2026-09-30 — same fix as the post/email pickers' Library grid: a
-  // plain <img> with no onError just renders blank for a photo the browser
-  // can't decode (almost always an iPhone HEIC upload), even though it's a
-  // perfectly real, working photo underneath.
-  const [failedThumbs, setFailedThumbs] = useState<Set<string>>(new Set());
-  // Added 2026-12-01: which broken photos' auto/manual fix attempt came
-  // back with resizeImage's new honest "genuinely can't decode this" error
-  // (see that function's own comment) rather than succeeding. These get a
-  // different, final-sounding message below instead of a "Fix this photo"
-  // button that would just fail the exact same way every time it's clicked
-  // — heic2any can't parse every HEIC variant, and retrying the same photo
-  // the same way was never going to produce a different result.
-  const [unconvertibleIds, setUnconvertibleIds] = useState<Set<string>>(new Set());
-  // Added 2026-11-04 alongside the HEIC upload fix — lets an already-broken
-  // existing photo (uploaded before that fix existed) be repaired in place
-  // instead of needing to be deleted and re-uploaded by hand. WIDENED
-  // 2026-11-23 per Mike, off a screenshot of several stuck HEIC thumbnails:
-  // "I thought we already fixed this? They need to automatically be
-  // converted." The repair itself (fixBrokenThumb below) already worked —
-  // it just only ever ran when someone clicked the button per photo, which
-  // doesn't scale to a library full of old iPhone uploads. Now runs by
-  // itself (see the <img onError> below) the instant a broken thumbnail is
-  // ever seen; fixingIds is a Set (not a single id) so several can be
-  // auto-repairing at once instead of the UI only tracking the last one.
-  const [fixingIds, setFixingIds] = useState<Set<string>>(new Set());
-  // Tracks which ids have already had an automatic attempt THIS mount, so a
-  // photo whose auto-fix itself fails (e.g. a CORS hiccup downloading the
-  // original) doesn't get retried in a loop on every re-render — the
-  // "Fix this photo" button stays as a manual retry for that case.
-  const autoFixedRef = useRef<Set<string>>(new Set());
-  const fileInputRef = useRef<HTMLInputElement>(null);
-
-  function reload() {
-    setMedia(null);
-    setError(null);
-    withAuthRetry(() => listMarketingMedia({ data: { agentId, status } }))
-      .then((m) => setMedia(m))
-      .catch((e) => setError(e instanceof Error ? e.message : String(e)));
-  }
-
-  useEffect(() => {
-    reload();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [agentId, status]);
-
-  // REWRITTEN 2026-12-06 per Mike's mobile upload test ("it's very hard to
-  // upload them when I hit the upload button. They like just don't show
-  // up... the upload speed is very slow too"). This used to be a strictly
-  // sequential for-loop — each file waiting on the full 3-round-trip chain
-  // of the file before it, directly measured at ~16-20s for two tiny files.
-  // Now runs with bounded concurrency (same proven pattern as the public
-  // media-upload page), times out a stuck step instead of hanging forever,
-  // shows real progress instead of a static "Uploading…", and captures a
-  // real video thumbnail at upload time (see captureVideoThumbnail above).
-  async function handleFiles(fileList: FileList | null) {
-    if (!fileList || !fileList.length) return;
-    const files = Array.from(fileList);
-    setUploading(true);
-    setUploadNote(null);
-    setUploadProgress({ done: 0, total: files.length });
-    let uploaded = 0;
-    let skipped = 0;
-
-    await runWithConcurrency(files, MEDIA_UPLOAD_CONCURRENCY, async (file) => {
-      try {
-        const isVideo = file.type.startsWith("video/");
-        const mediaType: "photo" | "video" = isVideo ? "video" : "photo";
-
-        if (isVideo) {
-          const duration = await getVideoDuration(file);
-          if (duration > MAX_VIDEO_SECONDS) {
-            skipped++;
-            return;
-          }
-        }
-
-        // 2026-12-01: resizeImage now throws instead of silently handing
-        // back a still-undecodable HEIC file (see its own comment) — that's
-        // the right call for the Media Library's repair button, which
-        // needs to tell a real, permanent failure apart from success. The
-        // upload here shouldn't drop the photo entirely just because
-        // heic2any couldn't convert it, though — it still uploads fine as
-        // the original file, same as before this change, so falling back
-        // to the unconverted original on that one specific error keeps
-        // today's "something always gets uploaded" behavior unchanged.
-        const toUpload = isVideo ? file : await resizeImage(file).catch(() => file);
-        const { path, token } = await withTimeout(
-          createMediaUploadUrl({ data: { agentId, fileName: toUpload.name } }),
-          MEDIA_STEP_TIMEOUT_MS,
-          "Getting an upload slot",
-        );
-        const { error: uploadErr } = await withTimeout(
-          supabase.storage.from("media").uploadToSignedUrl(path, token, toUpload),
-          MEDIA_STEP_TIMEOUT_MS,
-          "Uploading the file",
-        );
-        if (uploadErr) throw uploadErr;
-
-        // Best-effort real thumbnail capture for videos — never blocks or
-        // fails the upload itself if it can't produce one.
-        let thumbnailStoragePath: string | null = null;
-        if (isVideo) {
-          const thumbBlob = await captureVideoThumbnail(file);
-          if (thumbBlob) {
-            try {
-              const thumbFile = new File([thumbBlob], `${toUpload.name.replace(/\.\w+$/, "")}-thumb.jpg`, {
-                type: "image/jpeg",
-              });
-              const { path: thumbPath, token: thumbToken } = await withTimeout(
-                createMediaUploadUrl({ data: { agentId, fileName: thumbFile.name } }),
-                MEDIA_STEP_TIMEOUT_MS,
-                "Getting a thumbnail upload slot",
-              );
-              const { error: thumbUploadErr } = await withTimeout(
-                supabase.storage.from("media").uploadToSignedUrl(thumbPath, thumbToken, thumbFile),
-                MEDIA_STEP_TIMEOUT_MS,
-                "Uploading the thumbnail",
-              );
-              if (!thumbUploadErr) thumbnailStoragePath = thumbPath;
-            } catch {
-              // Best-effort — the video still uploads fine with no thumbnail.
-            }
-          }
-        }
-
-        await withTimeout(
-          finalizeMediaUpload({ data: { agentId, storagePath: path, mediaType, thumbnailStoragePath } }),
-          MEDIA_STEP_TIMEOUT_MS,
-          "Saving the upload",
-        );
-        uploaded++;
-      } catch (e) {
-        skipped++;
-        // eslint-disable-next-line no-console
-        console.error("Media upload failed:", e);
-      } finally {
-        setUploadProgress((cur) => (cur ? { done: cur.done + 1, total: cur.total } : cur));
-      }
-    });
-
-    setUploading(false);
-    setUploadProgress(null);
-    if (fileInputRef.current) fileInputRef.current.value = "";
-    setUploadNote(
-      skipped > 0
-        ? `Uploaded ${uploaded}, skipped ${skipped} (a video over ${MAX_VIDEO_SECONDS}s, a slow connection, or a file that failed).`
-        : `Uploaded ${uploaded} file${uploaded === 1 ? "" : "s"}.`,
-    );
-    if (status === "available") reload();
-  }
-
-  async function markUsed(id: string) {
-    setBusyId(id);
-    try {
-      await markMediaUsed({ data: { agentId, mediaIds: [id] } });
-      reload();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setBusyId(null);
-    }
-  }
-
-  // Added 2026-09-21 per Mike: "photos and videos should be able to be moved
-  // back to active folder form used folder." Mirrors markUsed above.
-  async function restoreToAvailable(id: string) {
-    setBusyId(id);
-    try {
-      await restoreMediaToAvailable({ data: { agentId, mediaId: id } });
-      reload();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setBusyId(null);
-    }
-  }
-
-  async function remove(id: string) {
-    setBusyId(id);
-    try {
-      await deleteMarketingMedia({ data: { agentId, mediaId: id } });
-      reload();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setBusyId(null);
-    }
-  }
-
-  // Repairs an already-broken photo already sitting in the grid (uploaded
-  // before the HEIC fix above existed) — downloads the original bytes,
-  // converts them client-side the same way a fresh upload now would, then
-  // points the existing row at the converted file via replaceMediaFile so
-  // its tags/status aren't lost the way a delete-and-re-upload would lose
-  // them.
-  async function fixBrokenThumb(m: MediaRow) {
-    if (!m.url) return;
-    setFixingIds((s) => new Set(s).add(m.id));
-    setError(null);
-    setUnconvertibleIds((s) => {
-      if (!s.has(m.id)) return s;
-      const next = new Set(s);
-      next.delete(m.id);
-      return next;
-    });
-    try {
-      const res = await fetch(m.url);
-      if (!res.ok) throw new Error("Couldn't download the original file to convert it.");
-      const original = await res.blob();
-      const originalName = m.url.split("/").pop() || "photo";
-      const file = new File([original], originalName, { type: original.type || "image/heic" });
-      const fixed = await resizeImage(file);
-      const { path, token } = await createMediaUploadUrl({ data: { agentId, fileName: fixed.name } });
-      const { error: uploadErr } = await supabase.storage.from("media").uploadToSignedUrl(path, token, fixed);
-      if (uploadErr) throw uploadErr;
-      await replaceMediaFile({ data: { agentId, mediaId: m.id, storagePath: path } });
-      setFailedThumbs((s) => {
-        const next = new Set(s);
-        next.delete(m.id);
-        return next;
-      });
-      reload();
-    } catch (e) {
-      const message = e instanceof Error ? e.message : String(e);
-      // Added 2026-12-01 — these two exact messages are the ones
-      // resizeImage throws when it genuinely cannot decode a HEIC file,
-      // not a transient problem (a network hiccup downloading the
-      // original, say) worth a plain "Fix this photo" retry button.
-      if (message.includes("couldn't be converted automatically") || message.includes("still couldn't be read")) {
-        setUnconvertibleIds((s) => new Set(s).add(m.id));
-      } else {
-        setError(message);
-      }
-    } finally {
-      setFixingIds((s) => {
-        const next = new Set(s);
-        next.delete(m.id);
-        return next;
-      });
-    }
-  }
-
-  // Fires the instant a thumbnail is first seen to be broken — see the
-  // onError handler below — rather than waiting for a manual click.
-  function handleBrokenThumb(m: MediaRow) {
-    setFailedThumbs((s) => new Set(s).add(m.id));
-    if (autoFixedRef.current.has(m.id)) return;
-    autoFixedRef.current.add(m.id);
-    fixBrokenThumb(m);
-  }
-
-  // Tag chips (and the matching setMediaTags call) removed 2026-11-15 per
-  // Mike, off a screenshot of the grid: "remove the tags from the view
-  // here. I dont see any use for them do you? Lets remove, but add an edit
-  // button so the user can make notes if they want." Replaced below with
-  // free-text notes, hidden by default behind a "Details" expand — see
-  // toggleDetails/saveNotes. The `tags` column and assignSuggestedMedia's
-  // category matching in marketing.ts are untouched (this is a UI change,
-  // not a schema/matching change) — new and existing untagged items just
-  // match on their fallback "neutral" bucket same as always.
-  //
-  // Only one card's Details panel is open at a time — simpler than tracking
-  // a per-card draft, and matches how the rest of this app opens one editor
-  // at a time rather than several at once.
-  const [expandedId, setExpandedId] = useState<string | null>(null);
-  const [notesDraft, setNotesDraft] = useState("");
-  const [savingNotes, setSavingNotes] = useState(false);
-
-  function toggleDetails(item: MediaRow) {
-    if (expandedId === item.id) {
-      setExpandedId(null);
-      return;
-    }
-    setExpandedId(item.id);
-    setNotesDraft(item.notes ?? "");
-  }
-
-  // Looked up fresh server-side by captionPhotoInVoice/captionVideoFramesInVoice
-  // every time this item gets (re)scanned — see marketing.ts — so this save
-  // alone is enough to make a note "count" toward future captions, no
-  // separate wiring needed here.
-  async function saveNotes(item: MediaRow) {
-    setSavingNotes(true);
-    setError(null);
-    try {
-      await setMediaNotes({ data: { agentId, mediaId: item.id, notes: notesDraft } });
-      const saved = notesDraft.trim() || null;
-      setMedia((prev) => (prev ? prev.map((m) => (m.id === item.id ? { ...m, notes: saved } : m)) : prev));
-      setExpandedId(null);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setSavingNotes(false);
-    }
-  }
-
-  return (
-    <div className="space-y-4">
-      <Card>
-        <h3 className="font-display text-sm font-semibold">Upload photos or short-form video</h3>
-        <p className="mt-1 text-xs text-muted-foreground">
-          Uploaded here, these are used for this agent's content the same way Drive photos are — once something's used
-          in a piece of content, mark it used below and it drops out of the active pool so it doesn't get suggested
-          again. This is separate from this agent's Google Drive folder — Drive photos still work exactly as they do
-          today, they just won't show up in this grid unless they're also uploaded here.
-        </p>
-        <div className="mt-3 flex flex-wrap items-center gap-3">
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept="image/*,video/*"
-            multiple
-            onChange={(e) => handleFiles(e.target.files)}
-            disabled={uploading}
-            className="text-sm text-muted-foreground file:mr-3 file:rounded-full file:border-0 file:bg-primary file:px-4 file:py-2 file:text-sm file:font-semibold file:text-primary-foreground"
-          />
-        </div>
-        {/* Real progress banner (2026-12-06), replacing a static "Uploading…"
-            that gave no sign anything was happening on a slow connection —
-            per Mike's mobile test, same fix already proven on the public
-            upload-link page below. */}
-        {uploading && uploadProgress && (
-          <div className="mt-3 rounded-2xl border border-primary/40 bg-primary/10 p-3">
-            <p className="text-xs font-semibold text-foreground">
-              Uploading… {uploadProgress.done} of {uploadProgress.total} done
-            </p>
-            <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-muted">
-              <div
-                className="h-full rounded-full bg-primary transition-all"
-                style={{
-                  width: `${uploadProgress.total ? Math.round((uploadProgress.done / uploadProgress.total) * 100) : 0}%`,
-                }}
-              />
-            </div>
-          </div>
-        )}
-        {uploadNote && <p className="mt-2 text-xs text-muted-foreground">{uploadNote}</p>}
-      </Card>
-
-      {isAdmin && <PublicUploadLinkCard agentId={agentId} />}
-
-      <div className="flex flex-wrap gap-1 rounded-full border border-border bg-glass p-1 backdrop-blur-xl w-fit">
-        {(["available", "used"] as const).map((s) => (
-          <button
-            key={s}
-            onClick={() => setStatus(s)}
-            className={`rounded-full px-4 py-1.5 text-sm font-medium transition-colors ${
-              status === s ? "bg-secondary text-foreground" : "text-muted-foreground hover:text-foreground"
-            }`}
-          >
-            {s === "available" ? "Available" : "Used"}
-          </button>
-        ))}
-      </div>
-
-      {error && (
-        <Card>
-          <p className="text-sm rounded bg-destructive px-1.5 py-0.5 text-white">{error}</p>
-        </Card>
-      )}
-
-      {!error && media === null && (
-        <Card>
-          <p className="text-sm text-muted-foreground">Loading…</p>
-        </Card>
-      )}
-
-      {!error && media !== null && media.length === 0 && (
-        <Card>
-          <p className="text-sm text-muted-foreground">
-            {status === "available"
-              ? "Nothing uploaded natively for this agent yet — use the upload box above, or keep managing their Google Drive folder the way you do today."
-              : "Nothing marked used yet."}
-          </p>
-        </Card>
-      )}
-
-      {!error && media !== null && media.length > 0 && (
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
-          {media.map((m) => (
-            <div key={m.id} className="overflow-hidden rounded-2xl border border-border bg-glass">
-              {m.media_type === "video" ? (
-                m.url && (
-                  // poster added 2026-12-06 per Mike's mobile test ("can't
-                  // see the thumbnail of the videos") — see
-                  // captureVideoThumbnail's comment. Falls back to the
-                  // browser's own first-frame rendering for a video
-                  // uploaded before this existed (thumbnail_url null).
-                  <video
-                    src={m.url}
-                    controls
-                    poster={m.thumbnail_url ?? undefined}
-                    preload="metadata"
-                    playsInline
-                    className="aspect-square w-full object-cover"
-                  />
-                )
-              ) : m.url && !failedThumbs.has(m.id) ? (
-                <img
-                  src={m.url}
-                  alt={m.caption ?? ""}
-                  className="aspect-square w-full object-cover"
-                  onError={() => handleBrokenThumb(m)}
-                />
-              ) : (
-                <div className="flex aspect-square w-full flex-col items-center justify-center gap-1 bg-muted p-2 text-center text-[10px] text-muted-foreground">
-                  {fixingIds.has(m.id) ? (
-                    <span>Converting this photo…</span>
-                  ) : unconvertibleIds.has(m.id) ? (
-                    // Added 2026-12-01 — see resizeImage/fixBrokenThumb's own
-                    // comments. This is a real, final answer, not a transient
-                    // hiccup, so there's no "Fix this photo" retry here —
-                    // clicking it would just fail the exact same way again.
-                    <span>
-                      Couldn't convert this iPhone photo automatically. Open it on your phone, export/share it as a
-                      JPEG, then re-upload it here.
-                    </span>
-                  ) : (
+              )}
+              {/* Added 2026-12-04 per Mike — full-size lightbox for whichever
+                  banner/cover was just clicked, rendered at its real
+                  dimensions (scaled to fit the dialog) rather than the
+                  cropped-down thumbnail above, so it can actually be
+                  checked (text legibility, cropping, whether it fits the
+                  platform) before downloading. */}
+              <Dialog open={graphicPreviewOpen !== null} onOpenChange={(open) => !open && setGraphicPreviewOpen(null)}>
+                <DialogContent className="max-w-4xl">
+                  {graphicPreviewOpen && graphicPreviews[graphicPreviewOpen] && (
                     <>
-                      <span>Couldn't preview this photo (likely an iPhone HEIC file)</span>
+                      <DialogHeader>
+                        <DialogTitle>
+                          {graphicPreviewOpen === "youtube" ? "YouTube banner" : "Facebook cover"} —{" "}
+                          {BRAND_GRAPHIC_SIZES[graphicPreviewOpen].width}×
+                          {BRAND_GRAPHIC_SIZES[graphicPreviewOpen].height}
+                        </DialogTitle>
+                      </DialogHeader>
+                      <div className="overflow-hidden rounded-xl border border-border bg-muted">
+                        <img
+                          src={graphicPreviews[graphicPreviewOpen]}
+                          alt={graphicPreviewOpen === "youtube" ? "YouTube banner" : "Facebook cover"}
+                          className="w-full"
+                        />
+                      </div>
                       <button
-                        onClick={() => fixBrokenThumb(m)}
-                        className="mt-1 rounded-full border border-border bg-background px-2 py-1 text-[10px] font-semibold text-foreground transition-colors hover:bg-secondary"
+                        onClick={() => downloadGraphic(graphicPreviewOpen)}
+                        className="mt-1 self-start rounded-full bg-primary px-4 py-2 text-xs font-semibold text-primary-foreground"
                       >
-                        Fix this photo
+                        Download
                       </button>
                     </>
                   )}
-                </div>
-              )}
-              <div className="flex items-center justify-between gap-1 px-2 pt-2">
-                <span className="rounded-full bg-muted px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
-                  {m.media_type}
-                </span>
-                <span className="rounded-full bg-muted px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
-                  {m.source === "upload" ? "Uploaded" : "Drive"}
-                </span>
-              </div>
-              {/* Notes — replaces the tag chips 2026-11-15 per Mike. Hidden
-                  by default on both desktop and mobile (per his note on the
-                  same request: "Those notes are not available unless you
-                  click to enlarge") — this "Details" link is the enlarge
-                  step; the textarea only renders once it's clicked. */}
-              <div className="px-2 pt-2">
-                {/* WIDENED 2026-12-01 per Mike: "make that button much
-                    bigger." This used to be an 11px underlined text link —
-                    same idea, just sized and styled as a real button now,
-                    matching the Mark used/Download/Delete row below it. */}
-                <button
-                  onClick={() => toggleDetails(m)}
-                  className="w-full rounded-xl border border-border bg-glass px-3 py-2 text-sm font-semibold transition-colors hover:bg-secondary"
-                >
-                  {expandedId === m.id ? "Hide details" : m.notes ? "Details" : "Add notes"}
-                </button>
-                {expandedId === m.id && (
-                  <div className="mt-2 space-y-2 rounded-xl border border-border bg-background/40 p-2">
+                </DialogContent>
+              </Dialog>
+              {/* Refine/re-prompt (2026-11-16) — per Mike: "you need the
+              ability to reprompt it... I might want to switch out the
+              photo or something in the background... It's not giving me
+              any options." Edits the current design in place instead of
+              starting over — see handleRefineGraphics. Only shows once
+              there's a design to edit. */}
+              {(graphicMasterUrl || ytBackgroundUrl) && (
+                <div className="mt-5 rounded-2xl border border-border bg-background/40 p-4">
+                  <p className="text-sm font-semibold">Want to change something?</p>
+                  <p className="mt-1 text-xs text-muted-foreground">
+                    Describe just the change — the rest of the design stays as-is. e.g. "swap the background for a beach
+                    instead of Chicago" or "make the tagline smaller."
+                  </p>
+                  <div className="mt-2 flex items-start gap-2">
                     <textarea
-                      value={notesDraft}
-                      onChange={(e) => setNotesDraft(e.target.value)}
-                      placeholder='e.g. "Me and my aunt Sue"'
+                      value={graphicRefineNote}
+                      onChange={(e) => setGraphicRefineNote(e.target.value)}
+                      placeholder="What should change?"
                       rows={2}
-                      maxLength={500}
-                      className="w-full resize-none rounded-lg border border-border bg-glass px-2 py-1.5 text-xs outline-none"
+                      className="w-full resize-y rounded-xl border border-border bg-background/60 px-3 py-2 text-sm outline-none ring-ring transition focus:ring-2"
                     />
-                    {/* Added 2026-12-01 per Mike: "once clicked we need to
-                        add voice to it as well so people can talk in the
-                        context of the photo." Same MicButton already used
-                        for the chat composer and the feedback box — dictates
-                        straight into notesDraft, same as typing. */}
-                    <MicButton value={notesDraft} onChange={setNotesDraft} />
-                    <div className="flex items-center gap-2">
-                      <button
-                        onClick={() => saveNotes(m)}
-                        disabled={savingNotes}
-                        className="rounded-full bg-primary px-3 py-1 text-[11px] font-semibold text-primary-foreground disabled:opacity-50"
-                      >
-                        {savingNotes ? "Saving…" : "Save"}
-                      </button>
-                      <button
-                        onClick={() => setExpandedId(null)}
-                        className="text-[11px] font-medium text-muted-foreground hover:text-foreground"
-                      >
-                        Cancel
-                      </button>
-                    </div>
+                    <MicButton value={graphicRefineNote} onChange={setGraphicRefineNote} />
                   </div>
-                )}
-              </div>
-              <div className="flex flex-wrap gap-1 p-2">
-                {status === "available" ? (
                   <button
-                    onClick={() => markUsed(m.id)}
-                    disabled={busyId === m.id}
-                    className="flex-1 rounded-full border border-border px-2 py-1 text-[11px] font-semibold transition-colors hover:bg-secondary disabled:opacity-50"
+                    onClick={handleRefineGraphics}
+                    disabled={graphicRefining || graphicGenerating}
+                    className="mt-2 rounded-xl bg-primary px-4 py-2 text-xs font-semibold text-primary-foreground shadow-lg shadow-primary/30 transition-transform hover:-translate-y-0.5 disabled:opacity-60"
                   >
-                    Mark used
+                    {graphicRefining ? "Applying your change…" : "Apply this change"}
                   </button>
-                ) : (
-                  <button
-                    onClick={() => restoreToAvailable(m.id)}
-                    disabled={busyId === m.id}
-                    className="flex-1 rounded-full border border-border px-2 py-1 text-[11px] font-semibold transition-colors hover:bg-secondary disabled:opacity-50"
-                    title={m.used_at ? `Used ${new Date(m.used_at).toLocaleDateString()}` : "Used"}
-                  >
-                    Move to active
-                  </button>
-                )}
-                {/* The text tool lives in the Content Calendar now, not here
-                    (2026-11-06, per Mike: "take it out of the media
-                    library... it should be done right inside the content
-                    calendar") — attach a photo/video to a post, email, or
-                    Reel first, then use the pencil icon there. */}
-                {m.url && (
-                  <button
-                    onClick={() => downloadRemoteFile(m.url!, m.url!.split("/").pop() || `${m.id}`)}
-                    className="rounded-full border border-border px-2 py-1 text-[11px] font-semibold transition-colors hover:bg-secondary"
-                  >
-                    ⬇ Download
-                  </button>
-                )}
-                <button
-                  onClick={() => remove(m.id)}
-                  disabled={busyId === m.id}
-                  className="rounded-full border border-destructive/40 px-2 py-1 text-[11px] font-semibold text-destructive transition-colors hover:bg-destructive/10 disabled:opacity-50"
-                >
-                  Delete
-                </button>
-              </div>
-            </div>
-          ))}
-        </div>
-      )}
-    </div>
-  );
-}
-
-// Live, read-only view of an agent's actual Google Drive folder — mainly for
-// agents on YMD's video services who still send long-form footage through
-// Drive. Nothing here ever writes back to Drive; their existing Drive
-// workflow (upload, the "used" subfolder move) is completely untouched.
-function DriveTab({ agentId, agentEmail, isAdmin }: { agentId: string; agentEmail: string | null; isAdmin: boolean }) {
-  const [data, setData] = useState<{ folderId: string | null; files: DriveFile[] } | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [folderInput, setFolderInput] = useState("");
-  const [saving, setSaving] = useState(false);
-  // Added 2026-09-18 per Mike's report that a folder "still does not appear
-  // for the agent" after he believed he'd already connected one — there was
-  // no confirmation at all when Save actually succeeded, so there was no way
-  // to tell "it didn't save" from "it saved, but for a different agent than
-  // I meant to." This makes success (and exactly which agent it applied to)
-  // unmissable, the same instinct as the Approve-All confirmation text.
-  const [saveNote, setSaveNote] = useState<string | null>(null);
-  const [removing, setRemoving] = useState(false);
-  // Added 2026-09-21 per Mike: "google drive folder Used needs to show" —
-  // mirrors MediaTab's Available/Used toggle exactly, so both photo sources
-  // work the same way. See listAgentDriveMedia in marketing.ts for what
-  // "used" means here (a real "used" subfolder's contents, plus anything
-  // this app itself has marked used — there's no real Drive write access to
-  // physically move a file, see the comment there).
-  const [status, setStatus] = useState<"available" | "used">("available");
-  const [busyId, setBusyId] = useState<string | null>(null);
-
-  function reload() {
-    setData(null);
-    setError(null);
-    listAgentDriveMedia({ data: { agentId, status } })
-      .then((d) => setData(d))
-      .catch((e) => setError(e instanceof Error ? e.message : String(e)));
-  }
-
-  useEffect(() => {
-    reload();
-    setSaveNote(null);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [agentId, status]);
-
-  async function markUsed(fileId: string) {
-    setBusyId(fileId);
-    try {
-      await markDriveFileUsed({ data: { agentId, driveFileId: fileId } });
-      reload();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setBusyId(null);
-    }
-  }
-
-  async function restoreToActive(fileId: string) {
-    setBusyId(fileId);
-    try {
-      await restoreDriveFileToActive({ data: { agentId, driveFileId: fileId } });
-      reload();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setBusyId(null);
-    }
-  }
-
-  async function saveFolder() {
-    setSaving(true);
-    setError(null);
-    setSaveNote(null);
-    try {
-      await setAgentDriveFolder({ data: { agentId, driveFolderId: folderInput } });
-      setSaveNote(`Saved — this agent's Drive folder is now ${folderInput.trim()}.`);
-      setFolderInput("");
-      reload();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  // "we need a way to remove [a connected folder]" (2026-09-18) — Save was
-  // previously the only control here and it's disabled on an empty input,
-  // so there was actually no way to clear a folder ID from this screen at
-  // all before this. Clears agents.drive_folder_id back to null.
-  async function removeFolder() {
-    setRemoving(true);
-    setError(null);
-    setSaveNote(null);
-    try {
-      await setAgentDriveFolder({ data: { agentId, driveFolderId: "" } });
-      setSaveNote("Removed — this agent's Drive connection is cleared.");
-      reload();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setRemoving(false);
-    }
-  }
-
-  return (
-    <div className="space-y-4">
-      <Card>
-        <h3 className="font-display text-sm font-semibold">This agent's Google Drive folder</h3>
-        <p className="mt-1 text-xs text-muted-foreground">
-          A live, read-only view of what's actually in their Drive folder right now — mainly useful for agents on our
-          video services who still send long-form footage through Drive. This never writes anything back to Drive;
-          uploading and marking things used still happens exactly as it does today, over there, untouched.
-        </p>
-        {/* Cross-check for admin (2026-09-18) — per Mike's report that a
-            Drive folder connection "still" isn't reaching the client-facing
-            view even after being set here. The save/read code both target
-            this exact agentId (confirmed correct), so if this still happens
-            after a Save, the most likely explanation is two agent records
-            sharing the same display name — admin saving onto one while the
-            agent's real login resolves to the other. Showing the email of
-            the record actually being edited, right here, lets that be ruled
-            in or out at a glance instead of guessing. */}
-        {isAdmin && agentEmail && (
-          <p className="mt-1 text-xs text-muted-foreground">
-            Editing the Drive connection for: <span className="font-semibold">{agentEmail}</span> — double check this is
-            the account they actually log in with if the folder still isn't showing up on their side after saving.
-          </p>
-        )}
-        {isAdmin && (
-          <>
-            <div className="mt-3 flex flex-wrap items-center gap-2">
-              <input
-                value={folderInput}
-                onChange={(e) => setFolderInput(e.target.value)}
-                placeholder={data?.folderId ? `Currently: ${data.folderId}` : "Paste this agent's Drive folder ID"}
-                className="min-w-[220px] flex-1 rounded-xl border border-border bg-glass px-3 py-1.5 text-sm outline-none"
-              />
-              <Button onClick={saveFolder} disabled={saving || !folderInput.trim()}>
-                {saving ? "Saving…" : "Save folder ID"}
-              </Button>
-              {data?.folderId && (
-                <Button variant="danger" onClick={removeFolder} disabled={removing}>
-                  {removing ? "Removing…" : "Remove connection"}
-                </Button>
-              )}
-            </div>
-            {saveNote && <p className="mt-2 text-xs text-muted-foreground">{saveNote}</p>}
-          </>
-        )}
-      </Card>
-
-      {data?.folderId && (
-        <div className="flex flex-wrap gap-1 rounded-full border border-border bg-glass p-1 backdrop-blur-xl w-fit">
-          {(["available", "used"] as const).map((s) => (
-            <button
-              key={s}
-              onClick={() => setStatus(s)}
-              className={`rounded-full px-4 py-1.5 text-sm font-medium transition-colors ${
-                status === s ? "bg-secondary text-foreground" : "text-muted-foreground hover:text-foreground"
-              }`}
-            >
-              {s === "available" ? "Available" : "Used"}
-            </button>
-          ))}
-        </div>
-      )}
-
-      {error && (
-        <Card>
-          <p className="text-sm rounded bg-destructive px-1.5 py-0.5 text-white">{error}</p>
-        </Card>
-      )}
-
-      {!error && data === null && (
-        <Card>
-          <p className="text-sm text-muted-foreground">Loading…</p>
-        </Card>
-      )}
-
-      {!error && data !== null && !data.folderId && (
-        <Card>
-          <p className="text-sm text-muted-foreground">
-            No Drive folder connected for this agent yet
-            {isAdmin ? " — paste their folder ID above." : " — ask your team to connect one."}
-          </p>
-        </Card>
-      )}
-
-      {!error && data !== null && data.folderId && data.files.length === 0 && (
-        <Card>
-          <p className="text-sm text-muted-foreground">
-            {status === "available"
-              ? "Their Drive folder is connected but empty right now."
-              : 'Nothing marked used yet — either a real "used" subfolder in their Drive is empty, or nothing\'s been approved with a Drive photo attached yet.'}
-          </p>
-        </Card>
-      )}
-
-      {!error && data !== null && data.files.length > 0 && (
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
-          {data.files.map((f) => (
-            <div key={f.id} className="overflow-hidden rounded-2xl border border-border bg-glass">
-              <a href={f.viewUrl} target="_blank" rel="noreferrer">
-                <img src={f.thumbnailUrl} alt={f.name} className="aspect-square w-full object-cover" />
-              </a>
-              <div className="flex items-center justify-between gap-1 px-2 pt-2">
-                <span className="truncate text-[11px] text-muted-foreground">{f.name}</span>
-                {f.isVideo && (
-                  <span className="shrink-0 rounded-full bg-muted px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
-                    Video
-                  </span>
-                )}
-              </div>
-              {status === "used" && (
-                <p className="px-2 pt-1 text-[11px] text-muted-foreground">
-                  {f.usedAt ? `Used ${new Date(f.usedAt).toLocaleDateString()}` : "Used"}
-                </p>
-              )}
-              <div className="flex flex-wrap gap-1 p-2">
-                {status === "available" ? (
-                  <button
-                    onClick={() => markUsed(f.id)}
-                    disabled={busyId === f.id}
-                    className="flex-1 rounded-full border border-border px-2 py-1 text-[11px] font-semibold transition-colors hover:bg-secondary disabled:opacity-50"
-                  >
-                    Mark used
-                  </button>
-                ) : (
-                  <button
-                    onClick={() => restoreToActive(f.id)}
-                    disabled={busyId === f.id}
-                    className="flex-1 rounded-full border border-border px-2 py-1 text-[11px] font-semibold transition-colors hover:bg-secondary disabled:opacity-50"
-                    title="If this file is inside a real 'used' folder in Drive itself, this only clears our own tracking — it can't move the actual file back in Drive."
-                  >
-                    Move to active
-                  </button>
-                )}
-                <button
-                  onClick={() => downloadRemoteFile(f.downloadUrl, f.name)}
-                  className="rounded-full border border-border px-2 py-1 text-[11px] font-semibold transition-colors hover:bg-secondary"
-                >
-                  ⬇ Download
-                </button>
-              </div>
-            </div>
-          ))}
-        </div>
-      )}
-    </div>
-  );
-}
-
-// ============================================================================
-// Content Calendar — the Google Drive-driven batch generation flow, brought
-// back natively so existing clients keep working exactly like they did in
-// the old standalone tool: one Drive folder per month, full of post/email/
-// video briefs, read and rewritten in the agent's voice with one click. This
-// coexists with the native single-item "Create content" form above — Drive
-// stays the source for clients already set up that way while a fully native
-// baseline-content editor is still on the roadmap.
-//
-// Month-folder setup (add/remove) is a genuinely separate, admin-only step —
-// see ManageMonthsScreen, reached from the agent picker, never from inside
-// this tab. This tab itself is the same screen for admin-acting-as-agent and
-// the agent's own login: pick an already-set-up month, generate, review. The
-// "Send to Agent" button inside MonthWorkspace is the only thing here still
-// gated on isAdmin.
-// ============================================================================
-
-function ManageCalendarScreen({ onBack }: { onBack: () => void }) {
-  const [months, setMonths] = useState<CalendarMonth[] | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [addOpen, setAddOpen] = useState(false);
-  const [newMonth, setNewMonth] = useState("");
-  const [addBusy, setAddBusy] = useState(false);
-  const [addError, setAddError] = useState<string | null>(null);
-  const [busyMonthId, setBusyMonthId] = useState<string | null>(null);
-  const [activeMonth, setActiveMonth] = useState<CalendarMonth | null>(null);
-  // Added 2026-09-18 per Mike: "We also need an Archive so we can archive
-  // that content and we dont have a long list of stuff to do." Off by
-  // default (the plain, non-archived listCalendarMonths — same one every
-  // agent's month picker uses); flipping it switches to the admin-only
-  // listAllCalendarMonthsForAdmin so a past month can still be found again
-  // to unarchive it.
-  const [showArchived, setShowArchived] = useState(false);
-  // One-time audit (2026-11-25) — see auditCalendarParsingFailures's own
-  // comment in marketing.ts for why this exists: finds every calendar item,
-  // across every month, that would have silently failed to generate under
-  // the OLD strict parsing rules (fixed this same round), so Mike can tell
-  // who else besides Jen Almeida was affected before the fix went in.
-  const [auditResults, setAuditResults] = useState<CalendarParsingAuditRow[] | null>(null);
-  const [auditRunning, setAuditRunning] = useState(false);
-  const [auditError, setAuditError] = useState<string | null>(null);
-
-  async function runParsingAudit() {
-    setAuditRunning(true);
-    setAuditError(null);
-    try {
-      const rows = await auditCalendarParsingFailures();
-      setAuditResults(rows);
-    } catch (e) {
-      setAuditError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setAuditRunning(false);
-    }
-  }
-
-  function reload() {
-    setMonths(null);
-    setError(null);
-    (showArchived ? listAllCalendarMonthsForAdmin() : listCalendarMonths())
-      .then((m) => setMonths(m))
-      .catch((e) => setError(e instanceof Error ? e.message : String(e)));
-  }
-
-  useEffect(() => {
-    reload();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [showArchived]);
-
-  async function toggleArchived(m: CalendarMonth) {
-    setBusyMonthId(m.id);
-    setError(null);
-    try {
-      await setCalendarMonthArchived({ data: { monthId: m.id, archived: !m.archived } });
-      if (!showArchived) {
-        // Archiving one while looking at the non-archived list makes it
-        // disappear immediately; unarchiving can't happen from this list
-        // since an archived month was never shown here in the first place.
-        setMonths((prev) => (prev ?? []).filter((x) => x.id !== m.id));
-      } else {
-        setMonths((prev) => (prev ?? []).map((x) => (x.id === m.id ? { ...x, archived: !x.archived } : x)));
-      }
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setBusyMonthId(null);
-    }
-  }
-
-  async function addMonth() {
-    if (!newMonth.trim()) {
-      setAddError("Give this month a label.");
-      return;
-    }
-    setAddBusy(true);
-    setAddError(null);
-    try {
-      const res = await addCalendarMonth({ data: { month: newMonth.trim() } });
-      setMonths((prev) => [res.month, ...(prev ?? [])]);
-      setNewMonth("");
-      setAddOpen(false);
-    } catch (e) {
-      setAddError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setAddBusy(false);
-    }
-  }
-
-  async function removeMonth(monthId: string) {
-    setBusyMonthId(monthId);
-    try {
-      await removeCalendarMonth({ data: { monthId } });
-      setMonths((prev) => (prev ?? []).filter((m) => m.id !== monthId));
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setBusyMonthId(null);
-    }
-  }
-
-  if (activeMonth) {
-    return <CalendarMonthItemsScreen month={activeMonth} onBack={() => setActiveMonth(null)} />;
-  }
-
-  return (
-    <div className="mt-5 space-y-4">
-      <button onClick={onBack} className="text-xs font-semibold text-muted-foreground hover:text-foreground">
-        ← Back
-      </button>
-
-      <Card>
-        <h2 className="font-display text-lg font-semibold">Content Calendar</h2>
-        <p className="mt-1 text-sm text-muted-foreground">
-          One shared calendar for every agent. Add a month, then add the posts, emails, and video briefs that belong to
-          it — every agent generates their own personalized version of the same briefs from their own login.
-        </p>
-      </Card>
-
-      <Card>
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h4 className="font-display text-sm font-semibold">
-            {showArchived ? "All months (including archived)" : "Months"}
-          </h4>
-          <div className="flex items-center gap-2">
-            <label className="flex items-center gap-2 text-xs text-muted-foreground">
-              <input type="checkbox" checked={showArchived} onChange={(e) => setShowArchived(e.target.checked)} />
-              Show archived
-            </label>
-            {!addOpen && <Button onClick={() => setAddOpen(true)}>+ Add month</Button>}
-          </div>
-        </div>
-
-        {addOpen && (
-          <div className="mt-3 space-y-2 rounded-2xl border border-border bg-background/40 p-4">
-            <input
-              value={newMonth}
-              onChange={(e) => setNewMonth(e.target.value)}
-              placeholder='Month label, e.g. "June 2026"'
-              className="w-full rounded-xl border border-border bg-glass px-3 py-2 text-sm outline-none"
-            />
-            {addError && <p className="text-xs rounded bg-destructive px-1.5 py-0.5 text-white">{addError}</p>}
-            <div className="flex gap-2">
-              <Button onClick={addMonth} disabled={addBusy}>
-                {addBusy ? "Adding…" : "Add month"}
-              </Button>
-              <Button variant="secondary" onClick={() => setAddOpen(false)} disabled={addBusy}>
-                Cancel
-              </Button>
-            </div>
-          </div>
-        )}
-
-        {error && <p className="mt-3 text-xs rounded bg-destructive px-1.5 py-0.5 text-white">{error}</p>}
-        {months === null && !error && <p className="mt-3 text-sm text-muted-foreground">Loading…</p>}
-        {months !== null && months.length === 0 && (
-          <p className="mt-3 text-sm text-muted-foreground">No months yet — add one above to get started.</p>
-        )}
-        {months !== null && months.length > 0 && (
-          <div className="mt-3 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
-            {months.map((m) => (
-              <div
-                key={m.id}
-                className="flex items-center justify-between gap-2 rounded-2xl border border-border bg-glass px-4 py-3"
-              >
-                <button onClick={() => setActiveMonth(m)} className="text-left text-sm font-semibold">
-                  {m.month}
-                  {m.archived && (
-                    <span className="ml-2 rounded-full bg-muted px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-                      Archived
-                    </span>
-                  )}
-                </button>
-                <div className="flex shrink-0 items-center gap-3">
-                  <button
-                    onClick={() => toggleArchived(m)}
-                    disabled={busyMonthId === m.id}
-                    className="text-[11px] font-semibold text-muted-foreground hover:text-foreground hover:underline disabled:opacity-50"
-                  >
-                    {m.archived ? "Unarchive" : "Archive"}
-                  </button>
-                  <button
-                    onClick={() => removeMonth(m.id)}
-                    disabled={busyMonthId === m.id}
-                    className="text-[11px] font-semibold text-destructive hover:underline disabled:opacity-50"
-                  >
-                    Remove
-                  </button>
+                  {/* graphicError is shared with the main "Generate graphics"
+                  button far above — repeated here too so a failed refine
+                  attempt (e.g. "nothing happened" after picking a new
+                  background photo) is visible right where the agent is
+                  actually looking, not only up at the top of the card. */}
+                  {graphicError && <p className="mt-2 text-xs text-destructive">{graphicError}</p>}
                 </div>
-              </div>
-            ))}
-          </div>
-        )}
-      </Card>
-
-      <Card>
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h4 className="font-display text-sm font-semibold">Check for silently-dropped calendar items</h4>
-            <p className="mt-1 text-xs text-muted-foreground">
-              One-time check for a bug fixed today: items that didn't match the expected format used to disappear with
-              no error when agents generated content. This scans everything currently in the calendar and lists anything
-              that would have been silently skipped before today's fix.
-            </p>
-          </div>
-          <Button onClick={runParsingAudit} disabled={auditRunning}>
-            {auditRunning ? "Checking…" : "Run check"}
-          </Button>
-        </div>
-
-        {auditError && <p className="mt-3 text-xs rounded bg-destructive px-1.5 py-0.5 text-white">{auditError}</p>}
-
-        {auditResults !== null && auditResults.length === 0 && (
-          <p className="mt-3 text-sm text-muted-foreground">
-            Nothing found — every calendar item currently in the system would have generated fine even before today's
-            fix.
-          </p>
-        )}
-
-        {auditResults !== null && auditResults.length > 0 && (
-          <>
-            <p className="mt-3 text-sm font-semibold rounded bg-destructive px-1.5 py-0.5 text-white">
-              {auditResults.length} item{auditResults.length === 1 ? "" : "s"} would have been silently skipped — review
-              these and regenerate content for any affected month/agent.
-            </p>
-            <div className="mt-3 space-y-2">
-              {auditResults.map((r) => (
-                <div key={r.itemId} className="rounded-2xl border border-border bg-glass px-4 py-3 text-sm">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="font-semibold">{r.month}</span>
-                    {r.monthArchived && (
-                      <span className="rounded-full bg-muted px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-                        Archived
-                      </span>
-                    )}
-                    <span className="rounded-full bg-muted px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-                      {DOC_TYPE_LABEL[r.docType]}
-                    </span>
-                    <span className="font-semibold">{r.title}</span>
-                  </div>
-                  <p className="mt-1 text-xs text-muted-foreground">{r.preview}…</p>
-                </div>
-              ))}
+              )}
             </div>
           </>
         )}
-      </Card>
-    </div>
-  );
-}
-
-const DOC_TYPE_LABEL: Record<CalendarItem["docType"], string> = {
-  post: "Social post",
-  email: "Email",
-  video: "Video",
-};
-
-const DOC_TYPE_PLACEHOLDER: Record<CalendarItem["docType"], string> = {
-  post: "Post Goal:\n...\n\nPost Image/Video Suggestions:\n...\n\nCanva Template Direction:\nTemplate Link: https://...\n\nPost Copy:\n...",
-  email: "Email Goal:\n...\n\nSubject Line Options:\n1. ...\n2. ...\n\nEmail Instructions:\n...",
-  video: "Video Goal:\n...\n\nHook:\n...\n\nVideo Script:\n...",
-};
-
-function CalendarMonthItemsScreen({ month, onBack }: { month: CalendarMonth; onBack: () => void }) {
-  const [items, setItems] = useState<CalendarItem[] | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [addOpen, setAddOpen] = useState(false);
-  // Added 2026-11-04 per Mike: "in content calendar creation we can edit
-  // existing posts" — the Add form below is reused for editing too; when
-  // this is set, Add becomes Save and submitting calls updateCalendarItem
-  // on this id instead of inserting a new item.
-  const [editingId, setEditingId] = useState<string | null>(null);
-  const [docType, setDocType] = useState<CalendarItem["docType"]>("post");
-  const [title, setTitle] = useState("");
-  const [rawText, setRawText] = useState("");
-  // Optional per-item target date, same request: "the ability to suggest a
-  // date on it so that when we are scheduling... we can specific the date
-  // it should go live." Flows into the generated post's scheduled_for at
-  // generation time, and that in turn drives the review screen's ordering
-  // — see updateCalendarItem/generateMonthlyBatch/listMarketingPosts.
-  const [targetDate, setTargetDate] = useState("");
-  const [addBusy, setAddBusy] = useState(false);
-  const [addError, setAddError] = useState<string | null>(null);
-  const [busyItemId, setBusyItemId] = useState<string | null>(null);
-  // Fix for "Edit button is broken" (2026-11-14 screenshot) — the Add/Edit
-  // form lives once at the top of this card, above the item list. Clicking
-  // Edit on an item further down DID open it and fill it in, but the form
-  // appeared off-screen above whatever the user was scrolled to, so nothing
-  // looked like it happened. Scroll the form into view whenever it opens.
-  const formRef = useRef<HTMLDivElement>(null);
-  function scrollToForm() {
-    requestAnimationFrame(() => {
-      formRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
-    });
-  }
-
-  function reload() {
-    setItems(null);
-    setError(null);
-    listCalendarItems({ data: { monthId: month.id } })
-      .then((r) => setItems(r))
-      .catch((e) => setError(e instanceof Error ? e.message : String(e)));
-  }
-
-  useEffect(() => {
-    reload();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [month.id]);
-
-  function closeForm() {
-    setAddOpen(false);
-    setEditingId(null);
-    setDocType("post");
-    setTitle("");
-    setRawText("");
-    setTargetDate("");
-    setAddError(null);
-  }
-
-  function startEdit(it: CalendarItem) {
-    setEditingId(it.id);
-    setDocType(it.docType);
-    setTitle(it.title);
-    setRawText(it.rawText);
-    setTargetDate(it.targetDate ?? "");
-    setAddError(null);
-    setAddOpen(true);
-    scrollToForm();
-  }
-
-  async function saveItem() {
-    if (!title.trim() || !rawText.trim()) {
-      setAddError("Give this piece a title and the brief/copy to generate from.");
-      return;
-    }
-    setAddBusy(true);
-    setAddError(null);
-    try {
-      if (editingId) {
-        await updateCalendarItem({
-          data: {
-            itemId: editingId,
-            docType,
-            title: title.trim(),
-            rawText: rawText.trim(),
-            targetDate: targetDate || null,
-          },
-        });
-      } else {
-        await addCalendarItem({
-          data: {
-            monthId: month.id,
-            docType,
-            title: title.trim(),
-            rawText: rawText.trim(),
-            targetDate: targetDate || null,
-          },
-        });
-      }
-      closeForm();
-      reload();
-    } catch (e) {
-      setAddError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setAddBusy(false);
-    }
-  }
-
-  async function removeItem(itemId: string) {
-    setBusyItemId(itemId);
-    try {
-      await removeCalendarItem({ data: { itemId } });
-      setItems((prev) => (prev ?? []).filter((it) => it.id !== itemId));
-      if (editingId === itemId) closeForm();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setBusyItemId(null);
-    }
-  }
-
-  return (
-    <div className="mt-5 space-y-4">
-      <button onClick={onBack} className="text-xs font-semibold text-muted-foreground hover:text-foreground">
-        ← All months
-      </button>
-
-      <Card>
-        <h2 className="font-display text-lg font-semibold">{month.month}</h2>
-        <p className="mt-1 text-sm text-muted-foreground">
-          Add each post, email, and video brief for this month below — the same shape a Drive Doc used to have (goal,
-          image suggestions/Canva link, and copy for a post; goal, subject lines, and instructions for an email; goal,
-          hook, and script for a video). Every agent's Voice DNA turns these into their own personalized version when
-          they generate.
-        </p>
-      </Card>
-
-      <Card>
-        <div className="flex items-center justify-between">
-          <h4 className="font-display text-sm font-semibold">This month's content</h4>
-          {!addOpen && (
-            <Button
-              onClick={() => {
-                setAddOpen(true);
-                scrollToForm();
-              }}
-            >
-              + Add piece
-            </Button>
-          )}
-        </div>
-
-        {addOpen && (
-          <div ref={formRef} className="mt-3 space-y-2 rounded-2xl border border-border bg-background/40 p-4">
-            {editingId && (
-              <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Editing</p>
-            )}
-            <div className="flex flex-wrap gap-1 rounded-full border border-border bg-glass p-1 w-fit">
-              {(["post", "email", "video"] as const).map((t) => (
-                <button
-                  key={t}
-                  onClick={() => setDocType(t)}
-                  className={`rounded-full px-4 py-1.5 text-sm font-medium transition-colors ${
-                    docType === t ? "bg-secondary text-foreground" : "text-muted-foreground hover:text-foreground"
-                  }`}
-                >
-                  {DOC_TYPE_LABEL[t]}
-                </button>
-              ))}
-            </div>
-            <input
-              value={title}
-              onChange={(e) => setTitle(e.target.value)}
-              placeholder="Title"
-              className="w-full rounded-xl border border-border bg-glass px-3 py-2 text-sm outline-none"
-            />
-            {/* Optional target date, added 2026-11-04 — see the state
-                declaration above for the full request. Left blank, this
-                piece's generated content shows up wherever the review
-                screen's normal order already puts it. */}
-            <label className="flex items-center gap-2 text-xs text-muted-foreground">
-              Suggested date to go live (optional)
-              <input
-                type="date"
-                value={targetDate}
-                onChange={(e) => setTargetDate(e.target.value)}
-                className="rounded-xl border border-border bg-glass px-3 py-1.5 text-sm outline-none"
-              />
-              {targetDate && (
-                <button onClick={() => setTargetDate("")} className="text-[11px] font-semibold hover:underline">
-                  Clear
-                </button>
-              )}
-            </label>
-            <div className="flex justify-end">
-              <MicButton value={rawText} onChange={setRawText} />
-            </div>
-            <textarea
-              value={rawText}
-              onChange={(e) => setRawText(e.target.value)}
-              rows={10}
-              placeholder={DOC_TYPE_PLACEHOLDER[docType]}
-              className="w-full rounded-xl border border-border bg-glass px-3 py-2 text-sm outline-none"
-            />
-            {addError && <p className="text-xs rounded bg-destructive px-1.5 py-0.5 text-white">{addError}</p>}
-            <div className="flex gap-2">
-              <Button onClick={saveItem} disabled={addBusy}>
-                {addBusy ? "Saving…" : editingId ? "Save" : "Add"}
-              </Button>
-              <Button variant="secondary" onClick={closeForm} disabled={addBusy}>
-                Cancel
-              </Button>
-            </div>
-          </div>
-        )}
-
-        {error && <p className="mt-3 text-xs rounded bg-destructive px-1.5 py-0.5 text-white">{error}</p>}
-        {items === null && !error && <p className="mt-3 text-sm text-muted-foreground">Loading…</p>}
-        {items !== null && items.length === 0 && (
-          <p className="mt-3 text-sm text-muted-foreground">Nothing added yet — add a post, email, or video above.</p>
-        )}
-        {items !== null && items.length > 0 && (
-          <div className="mt-3 space-y-2">
-            {items.map((it) => (
-              <div
-                key={it.id}
-                className={`flex items-center justify-between gap-2 rounded-2xl border px-4 py-3 ${
-                  editingId === it.id ? "border-primary bg-primary/10" : "border-border bg-glass"
-                }`}
-              >
-                <div>
-                  <span className="rounded-full bg-muted px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
-                    {DOC_TYPE_LABEL[it.docType]}
-                  </span>
-                  {it.targetDate && (
-                    <span className="ml-1 rounded-full bg-muted px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
-                      {it.targetDate}
-                    </span>
-                  )}
-                  <p className="mt-1 text-sm font-semibold">{it.title}</p>
-                </div>
-                <div className="flex shrink-0 items-center gap-3">
-                  <button
-                    onClick={() => startEdit(it)}
-                    disabled={busyItemId === it.id}
-                    className="text-[11px] font-semibold text-muted-foreground hover:text-foreground hover:underline disabled:opacity-50"
-                  >
-                    Edit
-                  </button>
-                  <button
-                    onClick={() => removeItem(it.id)}
-                    disabled={busyItemId === it.id}
-                    className="text-[11px] font-semibold text-destructive hover:underline disabled:opacity-50"
-                  >
-                    Remove
-                  </button>
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
-      </Card>
-    </div>
-  );
-}
-
-function ContentCalendarTab({
-  agentId,
-  isAdmin,
-  activeMonth,
-  setActiveMonth,
-}: {
-  agentId: string;
-  isAdmin: boolean;
-  // Lifted up to Workspace (2026-09-29) so it survives this component being
-  // unmounted/remounted on every tab switch — see the comment on Workspace.
-  activeMonth: CalendarMonth | null;
-  setActiveMonth: (m: CalendarMonth | null) => void;
-}) {
-  const [months, setMonths] = useState<CalendarMonth[] | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  // Added 2026-11-25 alongside generateFromList's narration fix below — holds
-  // the "here's what happened to each half" note from the card's quick
-  // Generate action so it's still visible once we land in MonthWorkspace,
-  // instead of getting thrown away the instant setActiveMonth fires.
-  const [pendingWorkspaceNote, setPendingWorkspaceNote] = useState<string | null>(null);
-  // Only auto-opens the single active month ONCE per real mount of this
-  // component (see the effect below) — doesn't fight the "← All months"
-  // back button if the user explicitly clicked it and then switched tabs
-  // away and back before this component's next full remount.
-  const autoOpenedRef = useRef(false);
-  // Added 2026-09-20 per Mike's follow-up screenshot: "On this screen for
-  // both admin and agent view there should be an archive button that can be
-  // clicked and that month can be archived." The archive/restore machinery
-  // itself (archiveMonthContent, requireAgentAccess-gated so it works for
-  // both admin-acting-as-agent and the agent's own login) already existed on
-  // MonthWorkspace's review screen — this just surfaces the same action one
-  // level up, right on the month card, so archiving doesn't require opening
-  // the month first. Archiving here only clears this agent's *generated
-  // content* for that month (same as the button inside the workspace); the
-  // month itself stays in this list, ready for a fresh "Generate Now."
-  const [archivingId, setArchivingId] = useState<string | null>(null);
-  const [noteByMonth, setNoteByMonth] = useState<Record<string, string>>({});
-  // Simplified 2026-09-20, third same-day pass, after Mike found the second
-  // pass (live counts + an inline Generate button on every card) over-built:
-  // "let's not think too hard about this. We're trying to accomplish a very
-  // simple task." What he actually wants: "you have months. There's a
-  // button that says archive. If you press the archive button, it'll go
-  // into the archive folder. There should be an archive folder somewhere on
-  // this screen that shows the past months that were ran. But... if it's
-  // archived, you should just be able to click on create my monthly content
-  // and click the button and it'll generate the content." So the card is
-  // back down to just a month name + Archive; counts are still fetched in
-  // the background (silently) only to decide which section a month sits in,
-  // never shown as text. A month is "archived" once this agent has archived
-  // batches for it and no active content left — it then moves out of
-  // Months and into the Archived section below. Clicking a card in either
-  // section opens MonthWorkspace, where "Generate Now" already works and
-  // was never gated on there being no existing content — that's the one
-  // place Generate lives, and it can be run as many times as needed.
-  const [counts, setCounts] = useState<Record<string, number | null>>({});
-  const [archivedCounts, setArchivedCounts] = useState<Record<string, number>>({});
-  // "Generate Now" / "Scan My Media Library" right on the month card — added
-  // 2026-11-15 per Mike's screenshot feedback: "You shouldn't generate it
-  // first or click on the month of yet. It should be on this screen, the
-  // first click... You click the month and you also click the generate now
-  // right there. And then it goes to the next screen, or you scan the
-  // photos from right here." Only shown on a month with no content yet
-  // (see renderMonthCard) — once a month has content, clicking the card
-  // just opens straight into MonthWorkspace, which already shows it; these
-  // two just run the same calls MonthWorkspace's own buttons do, then
-  // navigate there so the result is right there waiting.
-  const [generatingId, setGeneratingId] = useState<string | null>(null);
-  const [actionError, setActionError] = useState<Record<string, string>>({});
-
-  function loadCountsFor(list: CalendarMonth[]) {
-    for (const m of list) {
-      listMarketingPosts({ data: { agentId, month: m.month } })
-        .then((posts) => {
-          const n = posts.filter((p) => BATCH_SOURCES.has(p.metadata?.source ?? "")).length;
-          setCounts((prev) => ({ ...prev, [m.id]: n }));
-        })
-        .catch(() => setCounts((prev) => ({ ...prev, [m.id]: null })));
-      listArchivedBatchesForMonth({ data: { agentId, month: m.month } })
-        .then((batches) =>
-          setArchivedCounts((prev) => ({
-            ...prev,
-            [m.id]: batches.reduce((sum, b) => sum + b.count, 0),
-          })),
-        )
-        .catch(() => {});
-    }
-  }
-
-  useEffect(() => {
-    setMonths(null);
-    setError(null);
-    setCounts({});
-    setArchivedCounts({});
-    autoOpenedRef.current = false;
-    listCalendarMonths()
-      .then((m) => {
-        setMonths(m);
-        loadCountsFor(m);
-      })
-      .catch((e) => setError(e instanceof Error ? e.message : String(e)));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [agentId]);
-
-  // Auto-land on whichever month already has content instead of making
-  // every visit start at the picker — widened 2026-11-15 per Mike: "When
-  // either or is done, that's the screen that they land on when they log
-  // back into this section, unless they deleted that month's content or
-  // those calendars." Previously this only fired when there was exactly
-  // one month total (regardless of content), which is why he still had to
-  // click into December himself. Runs off `counts` (not the months list
-  // load above) because counts arrive one listMarketingPosts call per
-  // month, after the months themselves — this effect just waits for all of
-  // them to report in before deciding.
-  useEffect(() => {
-    if (!months || activeMonth || autoOpenedRef.current) return;
-    if (months.length > 1 && Object.keys(counts).length < months.length) return;
-    const withContent = months.filter((m) => (counts[m.id] ?? 0) > 0);
-    if (withContent.length === 1) {
-      autoOpenedRef.current = true;
-      setActiveMonth(withContent[0]!);
-    } else if (withContent.length === 0 && months.length === 1) {
-      // Nothing generated anywhere yet and there's only one month to pick
-      // between — same "nothing to choose" case the old logic covered.
-      autoOpenedRef.current = true;
-      setActiveMonth(months[0]!);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [months, counts]);
-
-  function setNote(monthId: string, text: string) {
-    setNoteByMonth((prev) => ({ ...prev, [monthId]: text }));
-  }
-
-  function setActionErr(monthId: string, text: string) {
-    setActionError((prev) => ({ ...prev, [monthId]: text }));
-  }
-
-  // REBUILT 2026-11-24 to match MonthWorkspace's own generateContent()
-  // consolidation (see that function's header comment for the full "one
-  // button" reasoning) — this card-level quick action now runs the photo
-  // scan AND generates this month's manually-added calendar items (emails/
-  // video scripts) together, same as the in-workspace button, instead of
-  // offering them as two separate card buttons. Only offered on a month
-  // with no content yet (renderMonthCard), so this never needs
-  // generateContent()'s replace-and-warn dance — there's nothing here to
-  // replace. Promise.allSettled so one half failing (say, no calendar items
-  // this month) never hides whether the other half actually worked.
-  async function generateFromList(m: CalendarMonth) {
-    setGeneratingId(m.id);
-    setActionErr(m.id, "");
-    try {
-      // UNIFIED 2026-12-06 alongside MonthWorkspace's own scanAndGenerate —
-      // this quick action only ever runs on a month with no content yet
-      // (see this function's own doc comment above and renderMonthCard
-      // below), so there's no prior-scanned-video list to pass; Reels and
-      // Carousels start this month from zero either way.
-      // STAGED 2026-12-07 per Mike's "4 Reels a month, video first, photo
-      // fallback" request — Reels and Carousels run first and claim
-      // whichever videos/photos they pick, then the photo-reel fallback
-      // (sized to whatever shortfall Reels still has against its 4/month
-      // cap) runs next and claims its own photos, and ONLY THEN does the
-      // regular photo-post scan run. Running all of these at once would
-      // let the Reel fallback and the regular photo scan race for the same
-      // unused photos and risk picking one into two different posts.
-      const [reelsSettled, carouselsSettled] = await Promise.allSettled([
-        autoBuildMonthlyVideoReels(agentId, m.month, []),
-        autoBuildMonthlyCarousels(agentId, m.month),
-      ]);
-      const reelsTotalAfter = reelsSettled.status === "fulfilled" ? reelsSettled.value.totalAfter : 0;
-      const photoReelFallbackNeeded = MAX_VIDEO_REELS_PER_MONTH - reelsTotalAfter;
-      const fallbackNote = await autoBuildMonthlyPhotoReelFallback(agentId, m.month, photoReelFallbackNeeded, []);
-      const [scanSettled, calendarSettled] = await Promise.allSettled([
-        // targetCount: 8 — see runLibraryScan's matching comment; this
-        // quick action (per its own doc comment above) only ever runs on a
-        // month with no content yet, so it's always that first-scan case.
-        scanMediaLibraryForMonth({ data: { agentId, month: m.month, targetCount: 8 } }),
-        generateMonthlyBatch({
-          data: { agentId, monthId: m.id, month: m.month, useHashtags: false, useEmojis: false },
-        }),
-      ]);
-      // Land on MonthWorkspace either way — it shows exactly what came of
-      // each half (the scan note mentions HEIC/dedup skips same as the
-      // standalone Scan button there, and generated calendar items just
-      // show up in the grid). Only surface an error here if BOTH the photo
-      // scan and the calendar-item generation failed; Reels/Carousels never
-      // block landing on the workspace, same as the other two don't either.
-      if (scanSettled.status === "rejected" && calendarSettled.status === "rejected") {
-        const reason = scanSettled.reason instanceof Error ? scanSettled.reason.message : String(scanSettled.reason);
-        setActionErr(m.id, reason);
-        return;
-      }
-      // REBUILT 2026-11-25 — this used to land on MonthWorkspace with zero
-      // narration of what the calendar half actually did: if the photo scan
-      // half succeeded but calendar generation silently produced 0 items (or
-      // failed outright), there was nothing here to say so — the exact shape
-      // of Mike's report for agent Jen Almeida, "only the 12 picture posts
-      // showed, no emails/video scripts/social posts that were in the
-      // calendar," with no error anywhere. Now builds the same two-part
-      // narration generateContent() already shows inside MonthWorkspace, and
-      // carries it through via pendingWorkspaceNote so it's the first thing
-      // visible on arrival instead of being thrown away.
-      const parts: string[] = [];
-      if (calendarSettled.status === "fulfilled") {
-        parts.push(
-          calendarSettled.value.created > 0
-            ? `Generated ${calendarSettled.value.created} piece${calendarSettled.value.created === 1 ? "" : "s"} from this month's manually-added calendar items and auto emails (The Local Letter, Holiday Greeting, Market Update, News Reaction).`
-            : "Nothing new to generate from this month's manually-added calendar items or auto emails (The Local Letter, Holiday Greeting, Market Update, News Reaction) — add calendar items on the calendar tab if this month should have any, or see below if something actually failed.",
-        );
-        // FIXED 2026-12-11 — see the failures[] comment in
-        // generateMonthlyBatch (marketing.ts): a per-item failure (a bad
-        // Claude response, an empty email body) used to just vanish into
-        // "created: 0" with no way to tell "nothing to generate" apart from
-        // "something broke." Now shown directly, every time there's at
-        // least one, regardless of whether other items in the same run
-        // succeeded.
-        if (calendarSettled.value.failures.length > 0) {
-          parts.push(
-            `${calendarSettled.value.failures.length} item${calendarSettled.value.failures.length === 1 ? "" : "s"} failed to generate: ${calendarSettled.value.failures.join(" | ")}`,
-          );
-        }
-      } else {
-        parts.push(
-          `Generating this month's calendar items failed: ${calendarSettled.reason instanceof Error ? calendarSettled.reason.message : String(calendarSettled.reason)}`,
-        );
-      }
-      if (scanSettled.status === "fulfilled") {
-        parts.push(buildPhotoScanNote(scanSettled.value));
-      } else {
-        parts.push(
-          `Photo scan for social posts failed: ${scanSettled.reason instanceof Error ? scanSettled.reason.message : String(scanSettled.reason)}`,
-        );
-      }
-      parts.push(
-        reelsSettled.status === "fulfilled"
-          ? reelsSettled.value.note + fallbackNote
-          : `Reels failed: ${reelsSettled.reason instanceof Error ? reelsSettled.reason.message : String(reelsSettled.reason)}`,
-      );
-      parts.push(
-        carouselsSettled.status === "fulfilled"
-          ? carouselsSettled.value
-          : `Carousels failed: ${carouselsSettled.reason instanceof Error ? carouselsSettled.reason.message : String(carouselsSettled.reason)}`,
-      );
-      setPendingWorkspaceNote(parts.join(" "));
-      setActiveMonth(m);
-    } finally {
-      setGeneratingId(null);
-    }
-  }
-
-  async function archiveFromList(m: CalendarMonth) {
-    setArchivingId(m.id);
-    setNote(m.id, "");
-    try {
-      const res = await archiveMonthContent({ data: { agentId, month: m.month } });
-      setNote(
-        m.id,
-        res.archived > 0
-          ? `Archived ${res.archived} piece${res.archived === 1 ? "" : "s"} — moved to Archived below.`
-          : `Nothing to archive for ${m.month} yet.`,
-      );
-      loadCountsFor([m]);
-    } catch (e) {
-      setNote(m.id, e instanceof Error ? e.message : String(e));
-    } finally {
-      setArchivingId(null);
-    }
-  }
-
-  if (activeMonth) {
-    return (
-      <MonthWorkspace
-        agentId={agentId}
-        isAdmin={isAdmin}
-        month={activeMonth}
-        onBack={() => setActiveMonth(null)}
-        initialNote={pendingWorkspaceNote}
-        onInitialNoteShown={() => setPendingWorkspaceNote(null)}
-      />
-    );
-  }
-
-  const activeMonths: CalendarMonth[] = [];
-  const archivedMonths: CalendarMonth[] = [];
-  if (months) {
-    for (const m of months) {
-      const isArchived = (archivedCounts[m.id] ?? 0) > 0 && (counts[m.id] ?? 0) === 0;
-      (isArchived ? archivedMonths : activeMonths).push(m);
-    }
-  }
-
-  function renderMonthCard(m: CalendarMonth, archived: boolean) {
-    const busy = archivingId === m.id;
-    const hasContent = (counts[m.id] ?? 0) > 0;
-    const genBusy = generatingId === m.id;
-    // FIXED 2026-11-06 per Mike: "This button doesn't always click. Sometime
-    // I need to click it 3-5 times before it works." Root cause: only the
-    // "October 2026" text itself was wrapped in a <button> (sized to its own
-    // content, no padding) — the rest of this card looked clickable (the
-    // hover highlight covers the whole thing) but wasn't, so a click
-    // anywhere else on the card silently did nothing. Made the entire card
-    // the click target instead of just that text; the Archive button still
-    // works on its own and stops the click from also opening the month.
-    return (
-      <div
-        key={m.id}
-        role="button"
-        tabIndex={0}
-        onClick={() => setActiveMonth(m)}
-        onKeyDown={(e) => {
-          if (e.key === "Enter" || e.key === " ") {
-            e.preventDefault();
-            setActiveMonth(m);
-          }
-        }}
-        className="flex cursor-pointer flex-col gap-2 rounded-2xl border border-border bg-glass px-4 py-3 text-left transition-colors hover:bg-secondary"
-      >
-        <span className="min-w-0 text-sm font-semibold">{m.month}</span>
-        {archived ? (
-          <p className="text-[11px] text-muted-foreground">Archived — click the month to create fresh content.</p>
-        ) : hasContent ? (
-          <button
-            onClick={(e) => {
-              e.stopPropagation();
-              archiveFromList(m);
-            }}
-            disabled={busy}
-            className="self-start shrink-0 rounded-full border border-border px-2.5 py-1 text-[11px] font-semibold text-muted-foreground transition-colors hover:bg-background disabled:opacity-50"
-            title={`Archive this agent's generated content for ${m.month}`}
-          >
-            {busy ? "Archiving…" : "Archive"}
-          </button>
-        ) : (
-          // The decision lives right here now, not inside the month —
-          // added 2026-11-15 per Mike: "You click the month and you also
-          // click the generate now right there. And then it goes to the
-          // next screen, or you scan the photos from right here." Once the
-          // call lands, setActiveMonth takes them straight into
-          // MonthWorkspace already showing what was just created. Label
-          // changed from "Generate content" to match the one button inside
-          // MonthWorkspace 2026-12-02, per Mike's "remove the generate
-          // content... everything is based on the scan of the photos" —
-          // this card-level button already ran generateFromList's own
-          // scan-plus-calendar-items logic underneath (unchanged here), it
-          // just said the wrong thing on the button.
-          <div className="flex flex-col items-stretch gap-1.5" onClick={(e) => e.stopPropagation()}>
-            <Button onClick={() => generateFromList(m)} disabled={genBusy}>
-              {genBusy ? "Scanning…" : "Scan My Media Library for This Month's Content"}
-            </Button>
-          </div>
-        )}
-        {actionError[m.id] && (
-          <p className="text-[11px] rounded bg-destructive px-1.5 py-0.5 text-white">{actionError[m.id]}</p>
-        )}
-        {noteByMonth[m.id] && <p className="text-[11px] text-muted-foreground">{noteByMonth[m.id]}</p>}
       </div>
-    );
-  }
-
-  return (
-    <div className="space-y-4">
-      <Card>
-        <h3 className="font-display text-sm font-semibold">Create My Monthly Content</h3>
-        <p className="mt-1 text-xs text-muted-foreground">
-          Pick a month below to generate this month's posts, emails, and video scripts in your own voice, then review
-          and approve them. Archive a month to clear it out — it moves to Archived below, and clicking back into it lets
-          you generate a fresh batch.
-        </p>
-      </Card>
-
-      <Card>
-        <h4 className="font-display text-sm font-semibold">Months</h4>
-
-        {error && <p className="mt-3 text-xs rounded bg-destructive px-1.5 py-0.5 text-white">{error}</p>}
-        {months === null && !error && <p className="mt-3 text-sm text-muted-foreground">Loading…</p>}
-        {months !== null && months.length === 0 && (
-          <p className="mt-3 text-sm text-muted-foreground">No months set up yet — ask your team to add one.</p>
-        )}
-        {months !== null && activeMonths.length > 0 && (
-          <div className="mt-3 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
-            {activeMonths.map((m) => renderMonthCard(m, false))}
-          </div>
-        )}
-        {months !== null && months.length > 0 && activeMonths.length === 0 && (
-          <p className="mt-3 text-sm text-muted-foreground">
-            Every month is archived — see Archived below, or click one there to start fresh.
-          </p>
-        )}
-      </Card>
-
-      {archivedMonths.length > 0 && (
-        <Card>
-          <h4 className="font-display text-sm font-semibold">Archived</h4>
-          <p className="mt-1 text-[11px] text-muted-foreground">
-            Past months that were archived. Click one to generate fresh content — it moves back up to Months once it has
-            content again.
-          </p>
-          <div className="mt-3 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
-            {archivedMonths.map((m) => renderMonthCard(m, true))}
-          </div>
-        </Card>
-      )}
-    </div>
-  );
-}
-
-// Builds the Word-doc version of "Approve All & Download" — added
-// 2026-09-18 per Mike's request ("in download is a text file only. Need to
-// keep it the same way it was with word document too. Make sure all links
-// are in there.") The section headings, numbering, and the
-// "PHOTO: Download / View in Drive" line per post are matched to the format
-// of the publishing-instructions doc his team used before this app existed,
-// so this replaces that doc's format rather than inventing a new one.
-const DOCX_SECTION_TITLE: Record<ContentCategory, string> = {
-  post: "SOCIAL POSTS",
-  canva: "REELS", // relabeled from "CANVA TEMPLATES" 2026-09-30, see CATEGORY_META above
-  email: "EMAILS",
-  video: "VIDEO SCRIPTS",
-  carousel: "CAROUSELS", // added 2026-12-06 for the new Carousel Creator content type
-};
-
-// FIXED (2026-10-22) per Mike: "the links need to be the image or video
-// that is being shared on the approved post... a lot of the cases the
-// images are missing." Root cause: every write path that attaches a Drive
-// photo to a post (the "Change photo" picker, content-calendar auto-
-// suggest, and the Photo Scan tool) only ever saved drive_thumbnail_url —
-// Drive's small ~400px preview-serving endpoint, meant for an inline <img>
-// on screen, not a real file download. This "Download" link was pointing
-// VAs at that same small preview endpoint instead of an actual downloadable
-// photo. drive_download_url (the real drive.google.com/uc?export=download
-// link) is now written alongside it at every one of those sites — this
-// prefers it, falling back to the old field only for a post whose photo was
-// attached before this fix shipped and hasn't been re-picked since.
-function photoLinksForPost(p: Post): { downloadUrl: string | null; driveUrl: string | null } {
-  const downloadUrl =
-    p.metadata?.media_url || p.metadata?.drive_download_url || p.metadata?.drive_thumbnail_url || null;
-  const driveUrl = p.metadata?.drive_file_id
-    ? `https://drive.google.com/file/d/${p.metadata.drive_file_id}/view`
-    : null;
-  return { downloadUrl, driveUrl };
-}
-
-async function buildContentDocxBlob(batchPosts: Post[], monthLabel: string): Promise<Blob> {
-  const docxLib = await import("docx");
-  const { Document, Packer, Paragraph, TextRun, HeadingLevel, ExternalHyperlink } = docxLib;
-
-  const children: Paragraph[] = [
-    new Paragraph({ text: monthLabel, heading: HeadingLevel.TITLE }),
-    new Paragraph({ text: "Publishing Instructions · Your Marketing Dude", spacing: { after: 300 } }),
-  ];
-
-  for (const cat of CATEGORY_ORDER) {
-    const group = batchPosts.filter((p) => categorizePost(p) === cat);
-    if (!group.length) continue;
-    children.push(
-      new Paragraph({
-        text: DOCX_SECTION_TITLE[cat],
-        heading: HeadingLevel.HEADING_1,
-        spacing: { before: 300, after: 150 },
-      }),
-    );
-
-    group.forEach((p, i) => {
-      const title = p.title || `${DOCX_SECTION_TITLE[cat]} ${i + 1}`;
-      children.push(
-        new Paragraph({
-          spacing: { before: 200 },
-          children: [new TextRun({ text: `${i + 1}. ${title}`, bold: true })],
-        }),
-      );
-      // FIXED (2026-10-22) per Mike, re: 5 "Photo Post" items with no
-      // caption at all: "The photos and the context of those are missing,
-      // so we have no posting instructions." A blank p.content used to
-      // render as a single invisible blank-space paragraph here — nothing
-      // on the page to tell a VA anything was wrong, so a post with no
-      // caption written silently went out looking like every other post.
-      // Flagging it loudly instead doesn't fix WHY a caption never got
-      // written, but it means this can never again slip through unnoticed
-      // the way it did this month.
-      if (p.content.trim()) {
-        // Real bold TextRuns + a real divider border instead of literal
-        // "**"/"---" characters in the exported .docx — same root cause
-        // and same fix as the on-screen Copy button above (see
-        // parseMarkdownLine/isDividerLine), just targeting docx's own
-        // Paragraph/TextRun API instead of HTML.
-        for (const line of p.content.split("\n")) {
-          if (isDividerLine(line)) {
-            children.push(
-              new Paragraph({ text: "", border: { bottom: { style: "single", size: 6, color: "CCCCCC" } } }),
-            );
-            continue;
-          }
-          if (!line.trim()) {
-            children.push(new Paragraph({ text: " " }));
-            continue;
-          }
-          children.push(
-            new Paragraph({
-              children: parseMarkdownLine(line).map((run) => new TextRun({ text: run.text, bold: run.bold })),
-            }),
-          );
-        }
-      } else {
-        children.push(
-          new Paragraph({
-            children: [
-              new TextRun({
-                text: "⚠ NO CAPTION WRITTEN — do not post until this is fixed in the app",
-                bold: true,
-                color: "C00000",
-              }),
-            ],
-          }),
-        );
-      }
-
-      if (cat === "post" || cat === "canva") {
-        const { downloadUrl, driveUrl } = photoLinksForPost(p);
-        if (downloadUrl || driveUrl) {
-          const runs: (TextRun | ExternalHyperlink)[] = [new TextRun({ text: "PHOTO:  " })];
-          if (downloadUrl) {
-            runs.push(
-              new ExternalHyperlink({
-                link: downloadUrl,
-                children: [new TextRun({ text: "⬇ Download", style: "Hyperlink" })],
-              }),
-            );
-          }
-          if (downloadUrl && driveUrl) runs.push(new TextRun({ text: "   " }));
-          if (driveUrl) {
-            runs.push(
-              new ExternalHyperlink({
-                link: driveUrl,
-                children: [new TextRun({ text: "📁 View in Drive", style: "Hyperlink" })],
-              }),
-            );
-          }
-          children.push(new Paragraph({ spacing: { before: 100 }, children: runs }));
-        }
-        if (p.metadata?.canva_link) {
-          children.push(
-            new Paragraph({
-              children: [
-                new TextRun({ text: "Canva template:  " }),
-                new ExternalHyperlink({
-                  link: p.metadata.canva_link,
-                  children: [new TextRun({ text: p.metadata.canva_link, style: "Hyperlink" })],
-                }),
-              ],
-            }),
-          );
-        }
-      }
-
-      // Up to 3 photos per email, each with its own publishing instructions
-      // — added 2026-09-21 per Mike's multi-photo request. Falls back to the
-      // old single-credit-line format for an email generated before this
-      // feature existed (metadata.email_photos absent, but the legacy
-      // unsplash_photographer field still set), so re-exporting an
-      // already-approved older email doesn't lose its one credit line.
-      if (cat === "email") {
-        const emailPhotos = p.metadata?.email_photos ?? [];
-        if (emailPhotos.length > 0) {
-          children.push(
-            new Paragraph({
-              spacing: { before: 100 },
-              children: [new TextRun({ text: "EMAIL PHOTOS:", bold: true })],
-            }),
-          );
-          emailPhotos.forEach((photo, idx) => {
-            const runs: (TextRun | ExternalHyperlink)[] = [
-              new TextRun({ text: `Photo ${idx + 1}:  `, bold: true }),
-              new ExternalHyperlink({
-                link: photo.url,
-                children: [new TextRun({ text: "⬇ View/Download", style: "Hyperlink" })],
-              }),
-            ];
-            if (photo.source === "drive" && photo.driveFileId) {
-              runs.push(new TextRun({ text: "   " }));
-              runs.push(
-                new ExternalHyperlink({
-                  link: `https://drive.google.com/file/d/${photo.driveFileId}/view`,
-                  children: [new TextRun({ text: "📁 View in Drive", style: "Hyperlink" })],
-                }),
-              );
-            }
-            if (photo.source === "unsplash" && photo.unsplashPhotographer) {
-              runs.push(new TextRun({ text: `   (Photo by ${photo.unsplashPhotographer} on Unsplash)` }));
-            }
-            children.push(new Paragraph({ spacing: { before: 60 }, children: runs }));
-            if (photo.publishingInstructions.trim()) {
-              children.push(
-                new Paragraph({
-                  spacing: { before: 20 },
-                  children: [
-                    new TextRun({
-                      text: `   Instructions: ${photo.publishingInstructions.trim()}`,
-                      italics: true,
-                    }),
-                  ],
-                }),
-              );
-            }
-          });
-        } else if (p.metadata?.unsplash_photographer) {
-          children.push(
-            new Paragraph({
-              spacing: { before: 100 },
-              children: [new TextRun({ text: "EMAIL PHOTOS:", bold: true })],
-            }),
-          );
-          children.push(new Paragraph({ text: `Photo 1: ${p.metadata.unsplash_photographer}` }));
-        }
-      }
-
-      // Carousel slides — added 2026-12-06 alongside the Carousel Creator
-      // feature. Each slide's text is already baked into its image, so a
-      // VA just needs the slide images in order to post them as one
-      // carousel; same "download link per item" shape as EMAIL PHOTOS
-      // above.
-      if (cat === "carousel") {
-        const carouselSlides = p.metadata?.carousel_slides ?? [];
-        if (carouselSlides.length > 0) {
-          children.push(
-            new Paragraph({
-              spacing: { before: 100 },
-              children: [new TextRun({ text: "CAROUSEL SLIDES (in order):", bold: true })],
-            }),
-          );
-          carouselSlides.forEach((slide, idx) => {
-            children.push(
-              new Paragraph({
-                spacing: { before: 60 },
-                children: [
-                  new TextRun({ text: `Slide ${idx + 1}:  `, bold: true }),
-                  new ExternalHyperlink({
-                    link: slide.imageUrl,
-                    children: [new TextRun({ text: "⬇ View/Download", style: "Hyperlink" })],
-                  }),
-                ],
-              }),
-            );
-          });
-        }
-      }
-    });
-  }
-
-  const doc = new Document({ sections: [{ children }] });
-  return Packer.toBlob(doc);
-}
-
-// Shared by PostsTab's "Approve all" and MonthWorkspace's "Approve All &
-// Download" — added 2026-09-18 per Mike: "No download comes up when the
-// client or user approves on their end," plus his broader point that the
-// two review screens (the flat Posts tab and the "Create My Monthly
-// Content" calendar tab) should behave identically since they're really the
-// same app either way. Before this, only the calendar tab's approve button
-// actually built and downloaded the txt/docx export — the Posts tab's
-// "Approve all" just flipped statuses with no download at all, which is
-// exactly what "no download comes up" describes. Now both call this.
-function downloadContentExport(posts: Post[], monthLabel: string) {
-  if (!posts.length) return;
-  const baseName = monthLabel.replace(/\s+/g, "-");
-
-  const textFileName = `${baseName}-content.txt`;
-  const text = posts
-    .map((p) => {
-      const heading = (p.title || p.content_type).toUpperCase();
-      const canva = p.metadata?.canva_link ? `\nCanva template: ${p.metadata.canva_link}` : "";
-      return `${heading}\n${p.content}${canva}`;
-    })
-    .join("\n\n---\n\n");
-  const textBlob = new Blob([text], { type: "text/plain" });
-  const textUrl = URL.createObjectURL(textBlob);
-  const textLink = document.createElement("a");
-  textLink.href = textUrl;
-  textLink.download = textFileName;
-  textLink.click();
-  URL.revokeObjectURL(textUrl);
-
-  const docxFileName = `${baseName}-content.docx`;
-  return buildContentDocxBlob(posts, monthLabel).then((docxBlob) => {
-    const docxUrl = URL.createObjectURL(docxBlob);
-    const docxLink = document.createElement("a");
-    docxLink.href = docxUrl;
-    docxLink.download = docxFileName;
-    docxLink.click();
-    URL.revokeObjectURL(docxUrl);
-    return { textFileName, docxFileName };
-  });
-}
-
-// --- Monthly auto-mix helpers (2026-12-06) ---
-// Per Mike: "the content calendar's job is to create 4 reels per month, 2
-// carousels... and then the rest are just the image or the photo posts" —
-// one click of "Scan My Media Library for This Month's Content" should
-// build the WHOLE month, not just the photo posts. These two are module-
-// level (not closures over one component's state) specifically so both
-// entry points that build a month's content — MonthWorkspace's
-// scanAndGenerate() and the Months-list card's generateFromList() — call
-// the exact same logic instead of the two screens quietly drifting apart.
-
-// FIXED (2026-12-11) — per Mike: "it gave me 4 posts, I want 8." scanMediaLibraryForMonth
-// already computes and returns exactly why a scan falls short of its target
-// (res.requested/res.scanned/res.available, plus unsupportedFormatSkipped and
-// excludedAlreadyAttached — see that function's own comments in marketing.ts)
-// but only runLibraryScan (MonthWorkspace's in-workspace button) ever turned
-// that into a note anyone could read. generateFromList (the Months-list
-// card's quick action) called the exact same server function and threw the
-// whole success value away — on a short month it landed on the workspace
-// with no explanation at all for why posts came up short, the one thing that
-// would have told Mike (or me) whether this is "not enough unused photos in
-// the library" (self-explanatory, fixable by uploading more) versus an
-// actual bug. Pulled out here so both entry points show the identical note
-// instead of one of them staying silent.
-function buildPhotoScanNote(res: Awaited<ReturnType<typeof scanMediaLibraryForMonth>>): string {
-  const heicNote =
-    res.unsupportedFormatSkipped > 0
-      ? ` (${res.unsupportedFormatSkipped} photo${res.unsupportedFormatSkipped === 1 ? "" : "s"} skipped — still in HEIC/an iPhone format Claude can't read yet. Open the Media Library, let those finish auto-converting, then scan again.)`
-      : "";
-  const dedupNote =
-    res.excludedAlreadyAttached > 0
-      ? ` (${res.excludedAlreadyAttached} photo${res.excludedAlreadyAttached === 1 ? "" : "s"} already used in another post for this agent — somewhere in this month or a different one — so skipped here too. Check Archived content or other months if that's more than expected.)`
-      : "";
-  const extraNotes = heicNote + dedupNote;
-  if (res.created === 0) {
-    return res.unsupportedFormatSkipped > 0 || res.excludedAlreadyAttached > 0
-      ? `No unused photos could be scanned.${extraNotes}`
-      : "No unused photos left to scan — upload more to the Media Library, then scan again.";
-  }
-  if (res.created < res.requested) {
-    return (
-      `Created ${res.created} of ${res.requested} posts — only ${res.available} unused photo${res.available === 1 ? "" : "s"} ` +
-      `were available to scan.${extraNotes} Upload more and scan again for a fuller month.`
-    );
-  }
-  return `Created ${res.created} posts from your photos — review them below before anything's scheduled.${extraNotes}`;
-}
-
-// The Reels half — this used to be its own separate "Scan Videos" button
-// (scanVideos, now folded into scanAndGenerate below); the actual
-// frame-extract/caption/save logic is unchanged, just lifted out so it's
-// no longer tied to one component's state setters.
-const MAX_VIDEO_REELS_PER_MONTH = 4;
-
-// CHANGED 2026-12-07 per Mike, testing a fresh month with no pre-written
-// content calendar behind it: "We should get 4 reels per month. If they're
-// videos, should be the ones that we first bring in there. If there's no
-// videos, then we'll be able to take a picture by default." He'd only gotten
-// 2 Reels because this account only had 2 unused videos — and until now
-// there was nothing to fall back to: the remaining Reel slots just went
-// unfilled. Returning the actual createdCount/totalAfter (not just a prose
-// note) is what lets the caller below work out exactly how many Reel slots
-// are STILL open after real video gets first crack at them, so it can hand
-// the rest to autoBuildMonthlyPhotoReelFallback just below.
-async function autoBuildMonthlyVideoReels(
-  agentId: string,
-  month: string,
-  alreadyScannedVideoMediaIds: string[],
-): Promise<{ note: string; totalAfter: number }> {
-  const already = alreadyScannedVideoMediaIds.length;
-  try {
-    const remainingSlots = MAX_VIDEO_REELS_PER_MONTH - already;
-    if (remainingSlots <= 0) {
-      return {
-        note: `This month already has its ${MAX_VIDEO_REELS_PER_MONTH} scanned video Reels — that's the monthly cap.`,
-        totalAfter: already,
-      };
-    }
-    const res = await listAgentScannableVideos({
-      data: { agentId, maxVideos: remainingSlots, excludeFileIds: alreadyScannedVideoMediaIds },
-    });
-    if (!res.videos.length) {
-      return { note: "No unused short-form videos found for Reels this month.", totalAfter: already };
-    }
-    const items: {
-      title: string;
-      content: string;
-      source: "library";
-      sourceId: string;
-      thumbnailUrl: string;
-      textOverlaySuggestions: string[];
-      mediaType: "video";
-      mediaUrl: string;
-    }[] = [];
-    const failures: string[] = [];
-    for (const v of res.videos) {
-      try {
-        const frames = await extractVideoFrames(v.url, 5);
-        const caption = await captionVideoFrames({ data: { agentId, frames, mediaId: v.id } });
-        items.push({
-          title: caption.description.slice(0, 60),
-          content: caption.suggestedPost,
-          source: "library",
-          sourceId: v.id,
-          thumbnailUrl: `data:image/jpeg;base64,${frames[0]}`,
-          textOverlaySuggestions: caption.textOverlaySuggestions,
-          mediaType: "video",
-          mediaUrl: v.url,
-        });
-      } catch (e) {
-        failures.push(e instanceof Error ? e.message : String(e));
-      }
-    }
-    if (items.length) {
-      await addPhotoPostsToBatch({ data: { agentId, month, items } });
-    }
-    const madeIt = already + items.length;
-    const failureSuffix =
-      failures.length > 0
-        ? ` (${failures.length} other video${failures.length === 1 ? "" : "s"} couldn't be read.)`
-        : "";
-    if (items.length === 0) {
-      return {
-        note: failures[0] ? `Reels: ${failures[0]}` : "No new videos could be scanned into Reels.",
-        totalAfter: already,
-      };
-    }
-    return {
-      note:
-        `Scanned ${items.length} video${items.length === 1 ? "" : "s"} into Reels (${madeIt} of ` +
-        `${MAX_VIDEO_REELS_PER_MONTH} this month).${failureSuffix}`,
-      totalAfter: madeIt,
-    };
-  } catch (e) {
-    return {
-      note: `Scanning videos for Reels failed: ${e instanceof Error ? e.message : String(e)}`,
-      totalAfter: already,
-    };
-  }
-}
-
-// NEW 2026-12-07 — the photo half of the same Mike ask above: "If there's no
-// videos, then we'll be able to take a picture by default... we should be
-// able to edit those." Reuses scanAgentLibraryPhotos (the same pick-and-
-// caption call the one-off "Scan my photos" chat tab already uses) rather
-// than inventing a new picker — a photo picked this way needs no new editing
-// capability either: EVERY photo post already shows "Add Text" (saves
-// through the existing single-photo-Reel path, compositeTextOnPhoto, no
-// Shotstack dependency), so "we should be able to edit those" is already
-// true the moment one of these saves. The only things that make this
-// distinct from an ordinary scanned photo post are the `asReel: true` flag
-// below (so addPhotoPostsToBatch tags it "library_photo_reel_scan" instead
-// of "library_photo_scan") and that tag being read as Reel-like by
-// isReelLike/BATCH_SOURCES elsewhere in this file — everything else about
-// how it's saved, shown, and edited is identical to a normal photo post.
-async function autoBuildMonthlyPhotoReelFallback(
-  agentId: string,
-  month: string,
-  neededCount: number,
-  excludeMediaIds: string[],
-): Promise<string> {
-  if (neededCount <= 0) return "";
-  try {
-    const res = await scanAgentLibraryPhotos({
-      data: { agentId, maxPhotos: neededCount, excludeFileIds: excludeMediaIds },
-    });
-    if (!res.suggestions.length) {
-      return " No unused photos were available to fill the rest of this month's Reel slots with — upload more short videos or photos and scan again.";
-    }
-    const items = res.suggestions.map((s) => ({
-      title: s.description.slice(0, 60),
-      content: s.suggestedPost,
-      source: "library" as const,
-      sourceId: s.fileId,
-      thumbnailUrl: s.thumbnailUrl,
-      textOverlaySuggestions: s.textOverlaySuggestions,
-      mediaType: "photo" as const,
-      asReel: true as const,
-    }));
-    await addPhotoPostsToBatch({ data: { agentId, month, items } });
-    return ` Filled the rest of this month's Reels with ${items.length} photo${items.length === 1 ? "" : "s"} (no video left unused) — open each one's "Add Text" to pick its on-screen caption.`;
-  } catch (e) {
-    return ` Filling the rest of this month's Reels with photos failed: ${e instanceof Error ? e.message : String(e)}`;
-  }
-}
-
-// The Carousel half — no "pick a photo, type a topic" step here (that's
-// still exactly what the manual Carousel tab in Individual Content does).
-// pickMonthlyCarouselCandidates does the picking AND the writing in one
-// vision call; this just composites each returned slide's text onto its
-// real photo (same client-side canvas step the manual tab uses, since this
-// server runtime has no image-compositing library available) and saves it.
-async function autoBuildMonthlyCarousels(agentId: string, month: string): Promise<string> {
-  try {
-    const result = await pickMonthlyCarouselCandidates({ data: { agentId, month } });
-    if (!result.picks.length) {
-      return result.remaining <= 0
-        ? "This month's 2 carousels are already built."
-        : "No unused photos were a strong enough fit for a carousel this month.";
-    }
-    let built = 0;
-    for (const pick of result.picks) {
-      const composed: CarouselSlide[] = [];
-      for (let i = 0; i < pick.slides.length; i++) {
-        const blob = await compositeTextOnPhoto(
-          pick.url,
-          // widthPct: 92 — same wider default as the manual Carousel
-          // Creator above, for the same reason (auto-picked single caption).
-          [{ text: pick.slides[i]!, xPct: 50, yPct: 85, fontScale: 1.1, widthPct: 92 }],
-          "box",
-        );
-        const { path, token } = await createMediaUploadUrl({
-          data: { agentId, fileName: `carousel-slide-${i + 1}.jpg` },
-        });
-        const { error: uploadErr } = await supabase.storage.from("media").uploadToSignedUrl(path, token, blob);
-        if (uploadErr) throw uploadErr;
-        const { data: pub } = supabase.storage.from("media").getPublicUrl(path);
-        composed.push({ text: pick.slides[i]!, imageUrl: pub.publicUrl, mediaId: pick.mediaId });
-      }
-      await saveCarouselPost({
-        data: {
-          agentId,
-          month,
-          topic: pick.caption.slice(0, 60) || "Carousel",
-          caption: pick.caption,
-          format: "repeated-photo",
-          slides: composed,
-          sourceMediaId: pick.mediaId,
-        },
-      });
-      built++;
-    }
-    return `Auto-built ${built} carousel${built === 1 ? "" : "s"} from your photos — review ${built === 1 ? "it" : "them"} below.`;
-  } catch (e) {
-    return `Carousel auto-build failed: ${e instanceof Error ? e.message : String(e)}`;
-  }
-}
-
-function MonthWorkspace({
-  agentId,
-  isAdmin,
-  month: folder,
-  onBack,
-  initialNote,
-  onInitialNoteShown,
-}: {
-  agentId: string;
-  isAdmin: boolean;
-  month: CalendarMonth;
-  onBack: () => void;
-  // Added 2026-11-25 — carries the Months-LIST quick-generate card's own
-  // "here's what happened to each half" narration through to this screen
-  // (see generateFromList in ManageCalendarScreen), since that card
-  // navigates straight here on success and previously had nowhere to show
-  // it. Optional because the normal path into this screen (picking a month
-  // that already has content) has no such note to show.
-  initialNote?: string | null;
-  onInitialNoteShown?: () => void;
-}) {
-  const [docs, setDocs] = useState<CalendarDoc[] | null>(null);
-  const [docsError, setDocsError] = useState<string | null>(null);
-  const [useHashtags, setUseHashtags] = useState(false);
-  // Added 2026-11-04 per Mike: "NEED ABILITY TO ADD EMJOIS TO CONTENT IF
-  // USER CHOOSES SO LEAVE A CHECK BOX TO ADD EMOJIS OR NOT WHEN GENERATING
-  // NEW CONTENT." Same shape and same scope as useHashtags right above it —
-  // only threads through generateMonthlyBatch, same as hashtags do today.
-  const [useEmojis, setUseEmojis] = useState(false);
-  // REMOVED 2026-12-02 — this whole month-workspace button used to be a
-  // separate "Generate content" action with its own generating/genError/
-  // genNote/generateArmed state and a destructive delete-then-regenerate
-  // path for a month that already had content. Per Mike: "We can remove
-  // the generate content now as we are no longer using that button...
-  // everything is based on the scan of the photos... it should also
-  // include any content that is generated that month, emails, video
-  // scripts and reels." That's folded into scanAndGenerate() below now —
-  // one button, one piece of state, never destructive (it only ever
-  // inserts new pieces, same as the old standalone Scan button always
-  // did — see scanAndGenerate's own comment for the calendar-item half's
-  // new duplicate-prevention logic, which is what makes repeat clicks
-  // safe now that calendar-item generation runs on every click instead of
-  // only once on an empty month).
-  const [lastBatchId, setLastBatchId] = useState<string | null>(null);
-  // "Scan My Media Library for This Month's Content" — now the ONE button
-  // that drives this month's content, added 2026-11-15, consolidated
-  // 2026-12-02. initialNote seeds it with whatever the "All months" list
-  // card's own quick action (generateFromList) just reported, so that
-  // result is the first thing visible on arrival instead of being thrown
-  // away.
-  const [scanning, setScanning] = useState(false);
-  const [scanError, setScanError] = useState<string | null>(null);
-  const [scanNote, setScanNote] = useState<string | null>(initialNote ?? null);
-  // Runs once per mount: hands the note off to local state above, then
-  // tells the parent it's been shown so it doesn't get handed to some other
-  // month workspace later (e.g. after onBack() then picking a different
-  // month in the same session).
-  useEffect(() => {
-    if (initialNote) onInitialNoteShown?.();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-  const [posts, setPosts] = useState<Post[] | null>(null);
-  const [postsError, setPostsError] = useState<string | null>(null);
-  // Defaults open (2026-09-18, per Mike: "have it already open... I want that
-  // feature. It should already be open... people can see that you can scan
-  // right away.") — previously required a click to expand before an agent
-  // could tell the scan feature even existed.
-  const [photosOpen, setPhotosOpen] = useState(true);
-  const [approving, setApproving] = useState(false);
-  const [sending, setSending] = useState(false);
-  const [sendNote, setSendNote] = useState<string | null>(null);
-  const [approveNote, setApproveNote] = useState<string | null>(null);
-  // The agent's OWN Drive photo folder (set on the separate Google Drive tab,
-  // unrelated to the shared native calendar above) — still how photo
-  // suggestions are sourced today; see the panel below.
-  const [agentDriveFolderId, setAgentDriveFolderId] = useState<string | null>(null);
-  const [driveError, setDriveError] = useState<string | null>(null);
-  // Added 2026-09-18 per Mike: "Put a delete in case we want to re generate
-  // that months content." generateMonthlyBatch only ever inserts, so a
-  // second "Generate Now" click piles a second batch on top of the first —
-  // this clears this agent's generated content for this month so a fresh
-  // Generate Now actually starts clean. Admin-only (it deletes an agent's
-  // data, not just reviews it) and requires clicking twice — Delete arms a
-  // "Really delete?" confirm rather than firing immediately, since there's
-  // no undo.
-  const [deleting, setDeleting] = useState(false);
-  const [deleteArmed, setDeleteArmed] = useState(false);
-  const [deleteNote, setDeleteNote] = useState<string | null>(null);
-  // REMOVED 2026-12-02 — this used to warn-then-replace-everything when
-  // "Generate content" was clicked on a month that already had content.
-  // That whole button is gone now (see the scanAndGenerate() comment
-  // above): generateMonthlyBatch itself now skips any calendar doc that
-  // already has a generated piece for this month (its own 2026-12-02
-  // comment), so a repeat click just adds whatever's new instead of
-  // needing a warn/replace dance at all.
-  // Added 2026-09-20 per Mike: "the admin and or the user needs the ability
-  // to archive the month's monthly content... I can't retest without the
-  // ability to archive the monthly content." Unlike Delete above, this is
-  // reversible (a flag, not a delete) and open to the agent themselves too,
-  // so no double-click "are you sure" arming is needed — restoring a batch
-  // below undoes it just as easily.
-  const [archiving, setArchiving] = useState(false);
-  const [archiveNote, setArchiveNote] = useState<string | null>(null);
-  const [showArchived, setShowArchived] = useState(false);
-  const [archivedBatches, setArchivedBatches] = useState<ArchivedBatchSummary[] | null>(null);
-  const [archivedError, setArchivedError] = useState<string | null>(null);
-  const [restoringBatchId, setRestoringBatchId] = useState<string | null>(null);
-
-  async function archiveContent() {
-    if (!batchPosts.length) return;
-    setArchiving(true);
-    setArchiveNote(null);
-    try {
-      const res = await archiveMonthContent({ data: { agentId, month: folder.month } });
-      setArchiveNote(
-        res.archived > 0
-          ? `Archived ${res.archived} piece${res.archived === 1 ? "" : "s"} of content for ${folder.month} — the review screen is clear for a fresh "Generate content." Nothing was deleted; open "Archived content" below to restore it.`
-          : "Nothing to archive — this month has no generated content for this agent yet.",
-      );
-      setLastBatchId(null);
-      loadPosts();
-      if (showArchived) loadArchivedBatches();
-    } catch (e) {
-      setArchiveNote(e instanceof Error ? e.message : String(e));
-    } finally {
-      setArchiving(false);
-    }
-  }
-
-  function loadArchivedBatches() {
-    setArchivedError(null);
-    listArchivedBatchesForMonth({ data: { agentId, month: folder.month } })
-      .then((b) => setArchivedBatches(b))
-      .catch((e) => setArchivedError(e instanceof Error ? e.message : String(e)));
-  }
-
-  function toggleArchivedView() {
-    const next = !showArchived;
-    setShowArchived(next);
-    if (next) {
-      setArchivedBatches(null);
-      loadArchivedBatches();
-    }
-  }
-
-  async function restoreBatch(batchId: string) {
-    setRestoringBatchId(batchId);
-    setArchivedError(null);
-    try {
-      await restoreArchivedBatch({ data: { agentId, batchId } });
-      loadArchivedBatches();
-      loadPosts();
-    } catch (e) {
-      setArchivedError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setRestoringBatchId(null);
-    }
-  }
-
-  async function deleteContent() {
-    if (!deleteArmed) {
-      setDeleteArmed(true);
-      return;
-    }
-    setDeleting(true);
-    setDeleteNote(null);
-    try {
-      const res = await deleteMonthContent({ data: { agentId, month: folder.month } });
-      setDeleteNote(
-        res.deleted > 0
-          ? `Deleted ${res.deleted} piece${res.deleted === 1 ? "" : "s"} of generated content for ${folder.month} — hit "Scan My Media Library for This Month's Content" above for a fresh batch.`
-          : "Nothing to delete — this month has no generated content for this agent yet.",
-      );
-      setLastBatchId(null);
-      loadPosts();
-    } catch (e) {
-      setDeleteNote(e instanceof Error ? e.message : String(e));
-    } finally {
-      setDeleting(false);
-      setDeleteArmed(false);
-    }
-  }
-
-  function loadDocs() {
-    setDocs(null);
-    setDocsError(null);
-    readContentCalendar({ data: { agentId, monthId: folder.id } })
-      .then((r) => setDocs(r.docs))
-      .catch((e) => setDocsError(e instanceof Error ? e.message : String(e)));
-  }
-
-  // Same fix as PostsTab's reload() (2026-09-18): only clear the on-screen
-  // list for a genuine month switch, not for every action-triggered refresh
-  // — otherwise saving an edit, approving, or changing a photo makes the
-  // whole grid disappear and reappear, which read as a broken save.
-  function loadPosts(opts?: { clear?: boolean }) {
-    if (opts?.clear) setPosts(null);
-    setPostsError(null);
-    listMarketingPosts({ data: { agentId, month: folder.month } })
-      .then((p) => setPosts(p as Post[]))
-      .catch((e) => setPostsError(e instanceof Error ? e.message : String(e)));
-  }
-
-  useEffect(() => {
-    loadDocs();
-    loadPosts({ clear: true });
-    listAgentDriveMedia({ data: { agentId } })
-      .then((r) => {
-        setAgentDriveFolderId(r.folderId);
-        setDriveError(null);
-      })
-      .catch((e) => {
-        setAgentDriveFolderId(null);
-        setDriveError(e instanceof Error ? e.message : String(e));
-      });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [agentId, folder.id, folder.month]);
-
-  const batchPosts = (posts ?? []).filter((p) => BATCH_SOURCES.has(p.metadata?.source ?? ""));
-  const latestFromPosts = batchPosts.length
-    ? (batchPosts[batchPosts.length - 1]?.metadata?.batch_id as string | undefined)
-    : undefined;
-  const activeBatchId = lastBatchId ?? latestFromPosts ?? null;
-  // Added 2026-09-18 per Mike: "once client/user approves all button should
-  // change to 'Approved! Download Here' — just in case they want to
-  // redownload it." Previously the button always read "Approve All &
-  // Download" no matter what, even after everything was already approved —
-  // so there was no way for the agent (this screen is shared between admin
-  // and an agent's own login) to tell at a glance that they were done, or
-  // that clicking again would just redownload rather than re-do anything.
-  // The click handler itself needs no change: re-approving an already
-  // approved batch is a harmless no-op, and the download always regenerates
-  // from the current batchPosts either way, so clicking this again is a
-  // safe, genuine "redownload" exactly as asked.
-  const allApproved = batchPosts.length > 0 && batchPosts.every((p) => p.status === "approved");
-
-  // Factored out of the old scanLibrary() 2026-11-24 so the combined
-  // scanAndGenerate() below (now the ONLY button — see its own comment)
-  // and the "All months" list card's generateFromList share the exact same
-  // scan call + note wording instead of drifting apart. Returns the raw
-  // result plus the note it builds, rather than setting state directly —
-  // the caller decides where that note goes.
-  async function runLibraryScan(): Promise<{
-    res: Awaited<ReturnType<typeof scanMediaLibraryForMonth>>;
-    note: string;
-  }> {
-    const alreadyScanned = batchPosts
-      .filter((p) => p.metadata?.source === "library_photo_scan")
-      .map((p) => p.metadata?.media_id)
-      .filter((id): id is string => Boolean(id));
-    // ADDED 2026-12-07 per Mike's standard monthly output request: "2
-    // Carousels, 4 reels, 8 Photos. Then have the ability to scan more if
-    // they want. The system would scan another 5." Reels (4) and Carousels
-    // (2) already had their own hard monthly numbers (MAX_VIDEO_REELS_PER_MONTH,
-    // CAROUSEL_MONTHLY_LIMIT) — photos never had an explicit one here at
-    // all, this call always just took the server's own default (10)
-    // whether it was this month's very first scan or a repeat click for
-    // more. This is the one shared place both paths go through, so it's
-    // also the one place to give photos their own two-tier number: 8 for a
-    // month's first scan (the new baseline, matching Carousels/Reels), 5
-    // for every "scan for more" click after that (every subsequent run
-    // here already has a non-empty alreadyScanned list, so that's exactly
-    // the signal for which case this is).
-    const targetCount = alreadyScanned.length === 0 ? 8 : 5;
-    const res = await scanMediaLibraryForMonth({
-      data: { agentId, month: folder.month, excludeFileIds: alreadyScanned, targetCount },
-    });
-    // Note wording lives in buildPhotoScanNote (module scope, above) so this
-    // and generateFromList's own call to scanMediaLibraryForMonth can never
-    // drift apart again — see that function's own comment for the bug this
-    // fixed (2026-12-11): generateFromList used to throw this whole result
-    // away instead of calling this.
-    return { res, note: buildPhotoScanNote(res) };
-  }
-
-  // REBUILT 2026-12-02 per Mike: "We can remove the generate content now as
-  // we are no longer using that button. Everything is based on the scan of
-  // the photos... It should also include any content that is generated
-  // that month, emails, video scripts and reels." This is now the ONE
-  // button driving a month's content — the old separate "Generate content"
-  // (which deleted everything on a month that already had content, then
-  // regenerated from scratch — see the removed generateArmed state's old
-  // comment) is gone entirely. Clicking this NEVER deletes anything, on
-  // the first click or the hundredth: it scans for more photos (same
-  // call/note as the old standalone Scan button always used) AND asks
-  // generateMonthlyBatch to generate this month's manually-added calendar
-  // items (emails, video scripts, etc) — safe to run repeatedly because
-  // generateMonthlyBatch itself now skips any calendar doc that already
-  // has a generated piece for this month (see its own 2026-12-02 comment
-  // in marketing.ts), so a repeat click only ever adds what's new on
-  // either side, never duplicates or replaces. Promise.allSettled so a
-  // failure in one half (say, a transient error) never silently swallows
-  // the other half's real result.
-  // REBUILT 2026-12-06 per Mike: "the content calendar's job is to create 4
-  // reels per month, 2 carousels... and then the rest are just the image or
-  // the photo posts... I want to put that within the content calendar right
-  // off the bat." This one click now builds the WHOLE month — photo posts,
-  // this month's manually-added calendar items (emails/video scripts),
-  // video Reels (up to 4/month, reusing the exact logic the old standalone
-  // "Scan Videos" button used — see autoBuildMonthlyVideoReels above), and
-  // Carousels (up to 2/month, AI-picked from the library — see
-  // autoBuildMonthlyCarousels above) — instead of needing 2 separate clicks
-  // (this button + the old "Scan Videos" button) plus a manual trip to the
-  // Carousel tab to fill out a complete month. All 4 run in parallel and
-  // never delete anything, so clicking this again just tops up whatever's
-  // still short of its own target.
-  async function scanAndGenerate() {
-    setScanning(true);
-    setScanError(null);
-    setScanNote(null);
-    try {
-      const alreadyScannedVideoIds = batchPosts
-        .filter((p) => p.metadata?.source === "library_video_scan")
-        .map((p) => p.metadata?.media_id)
-        .filter((id): id is string => Boolean(id));
-      const alreadyScannedPhotoReelIds = batchPosts
-        .filter((p) => p.metadata?.source === "library_photo_reel_scan")
-        .map((p) => p.metadata?.media_id)
-        .filter((id): id is string => Boolean(id));
-
-      // STAGED 2026-12-07 per Mike's "4 Reels a month, video first, photo
-      // fallback" request — same staging as generateFromList (Months-list
-      // card) above: Reels and Carousels run first and claim whichever
-      // videos/photos they pick, then the photo-reel fallback (sized to
-      // whatever shortfall Reels still has against its 4/month cap) runs
-      // next and claims its own photos, and ONLY THEN does the regular
-      // photo-post scan + calendar-item generation run — so the Reel
-      // fallback and the regular photo scan never race for the same
-      // unused photos and risk picking one into two different posts.
-      const [reelsSettled, carouselsSettled] = await Promise.allSettled([
-        autoBuildMonthlyVideoReels(agentId, folder.month, alreadyScannedVideoIds),
-        autoBuildMonthlyCarousels(agentId, folder.month),
-      ]);
-      const reelsTotalAfter =
-        reelsSettled.status === "fulfilled" ? reelsSettled.value.totalAfter : alreadyScannedVideoIds.length;
-      const photoReelFallbackNeeded = MAX_VIDEO_REELS_PER_MONTH - reelsTotalAfter;
-      const fallbackNote = await autoBuildMonthlyPhotoReelFallback(
-        agentId,
-        folder.month,
-        photoReelFallbackNeeded,
-        alreadyScannedPhotoReelIds,
-      );
-
-      const [scanSettled, calendarSettled] = await Promise.allSettled([
-        runLibraryScan(),
-        generateMonthlyBatch({
-          data: { agentId, monthId: folder.id, month: folder.month, useHashtags, useEmojis },
-        }),
-      ]);
-
-      let newestBatchId: string | null = null;
-      const parts: string[] = [];
-
-      if (scanSettled.status === "fulfilled") {
-        newestBatchId = scanSettled.value.res.batchId ?? newestBatchId;
-        parts.push(scanSettled.value.note);
-      } else {
-        parts.push(
-          `Photo scan for social posts failed: ${scanSettled.reason instanceof Error ? scanSettled.reason.message : String(scanSettled.reason)}`,
-        );
-      }
-
-      if (calendarSettled.status === "fulfilled") {
-        newestBatchId = calendarSettled.value.batchId ?? newestBatchId;
-        parts.push(
-          calendarSettled.value.created > 0
-            ? `Generated ${calendarSettled.value.created} piece${calendarSettled.value.created === 1 ? "" : "s"} from this month's manually-added calendar items and auto emails (The Local Letter, Holiday Greeting, Market Update, News Reaction).`
-            : "Nothing new to generate from this month's manually-added calendar items or auto emails (The Local Letter, Holiday Greeting, Market Update, News Reaction) — add some on the calendar tab, everything already there has already been generated, or see below if something actually failed.",
-        );
-        // Same fix as generateFromList above — see the failures[] comment in
-        // generateMonthlyBatch (marketing.ts).
-        if (calendarSettled.value.failures.length > 0) {
-          parts.push(
-            `${calendarSettled.value.failures.length} item${calendarSettled.value.failures.length === 1 ? "" : "s"} failed to generate: ${calendarSettled.value.failures.join(" | ")}`,
-          );
-        }
-      } else {
-        parts.push(
-          `Generating this month's calendar items failed: ${calendarSettled.reason instanceof Error ? calendarSettled.reason.message : String(calendarSettled.reason)}`,
-        );
-      }
-
-      parts.push(
-        reelsSettled.status === "fulfilled"
-          ? reelsSettled.value.note + fallbackNote
-          : `Reels failed: ${reelsSettled.reason instanceof Error ? reelsSettled.reason.message : String(reelsSettled.reason)}`,
-      );
-      parts.push(
-        carouselsSettled.status === "fulfilled"
-          ? carouselsSettled.value
-          : `Carousels failed: ${carouselsSettled.reason instanceof Error ? carouselsSettled.reason.message : String(carouselsSettled.reason)}`,
-      );
-
-      if (newestBatchId) setLastBatchId(newestBatchId);
-      setScanNote(parts.join(" "));
-      loadPosts();
-    } catch (e) {
-      setScanError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setScanning(false);
-    }
-  }
-
-  // Explicit confirmation text alongside the download — added per Mike's
-  // report (2026-09-18) that Approve All seemed to do nothing until he
-  // navigated away and back. The download itself is one signal something
-  // happened, but it's easy to miss (it just lands in Downloads), so this
-  // also puts a plain-language confirmation right on the screen.
-  //
-  // Downloads BOTH a .txt and a .docx (2026-09-18, per Mike: "in download is
-  // a text file only. Need to keep it the same way it was with word document
-  // too. Make sure all links are in there.") — the .docx is the one that
-  // matches the old publishing-instructions format, with photo download/
-  // Drive links; the .txt is kept too since it was already there and some
-  // people just want to paste text.
-  async function approveAllAndDownload() {
-    if (!batchPosts.length) return;
-    setApproving(true);
-    setPostsError(null);
-    setApproveNote(null);
-    try {
-      // FIXED 2026-11-24 per Mike: "images that are approved are not being
-      // moved to used folder... when a post or piece of content is
-      // approved, the image associated with it needs to go to used
-      // folder." The mark-used helpers themselves (markPostMediaUsed /
-      // markAttachedMediaUsedForBatch) were already correct everywhere —
-      // but this button only ever approved ONE batch_id (activeBatchId,
-      // whichever generate/scan call happened to run last), while
-      // batchPosts — what's actually shown on screen and what this
-      // button's own success message claims to approve "all" of — spans
-      // EVERY batch_id this month has ever accumulated: every click of
-      // "Scan My Media Library" or "Scan Videos" stamps a brand new
-      // batch_id, same for a fresh Generate. A month scanned or generated
-      // more than once (exactly what repeated real-world use looks like)
-      // had older batches' posts silently left "pending" forever after
-      // clicking "Approve All" — so their photos never flipped to "used,"
-      // despite the on-screen message saying everything was approved. Now
-      // calls approveAllPending (agent + this month, no batch_id filter at
-      // all) so "Approve All" actually means all pending content for this
-      // month, matching both its label and its own success message.
-      await approveAllPending({ data: { agentId, month: folder.month } });
-      const files = await downloadContentExport(batchPosts, folder.month);
-      setApproveNote(
-        `Approved ${batchPosts.length} piece${batchPosts.length === 1 ? "" : "s"} of content` +
-          (files ? ` and downloaded ${files.textFileName} and ${files.docxFileName}.` : "."),
-      );
-      loadPosts();
-    } catch (e) {
-      setPostsError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setApproving(false);
-    }
-  }
-
-  async function sendToAgent() {
-    setSending(true);
-    setSendNote(null);
-    try {
-      const res = await sendContentToAgent({ data: { agentId, month: folder.month } });
-      setSendNote(
-        "Sent — they'll get an email with a link to review and approve." +
-          ((res as { ghlMessageId?: string }).ghlMessageId
-            ? ` (GoHighLevel message ID: ${(res as { ghlMessageId?: string }).ghlMessageId} — if it doesn't arrive, look this up in GHL's Conversations tab for this agent to see its real delivery status.)`
-            : ""),
-      );
-    } catch (e) {
-      setSendNote(e instanceof Error ? e.message : String(e));
-    } finally {
-      setSending(false);
-    }
-  }
-
-  const postCount = (docs ?? []).filter((d) => d.type === "post").length;
-  const emailCount = (docs ?? []).filter((d) => d.type === "email").length;
-  const videoCount = (docs ?? []).filter((d) => d.type === "video").length;
-
-  return (
-    <div className="space-y-4">
-      <button onClick={onBack} className="text-xs font-semibold text-muted-foreground hover:text-foreground">
-        ← All months
-      </button>
-
-      <Card>
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h3 className="font-display text-sm font-semibold">{folder.month}</h3>
-            {docsError ? (
-              <p className="mt-1 text-xs rounded bg-destructive px-1.5 py-0.5 text-white">{docsError}</p>
-            ) : docs === null ? (
-              <p className="mt-1 text-xs text-muted-foreground">Reading this month's calendar…</p>
-            ) : (
-              <p className="mt-1 text-xs text-muted-foreground">
-                {postCount} post{postCount === 1 ? "" : "s"}, {emailCount} email
-                {emailCount === 1 ? "" : "s"}, {videoCount} video script{videoCount === 1 ? "" : "s"} in this month's
-                calendar.
-              </p>
-            )}
-          </div>
-          <div className="flex items-center gap-3">
-            {/* CONSOLIDATED 2026-12-02 — this used to be a separate
-                "Generate content" button (shown only on an empty month)
-                plus this standalone Scan button. Per Mike: "We can remove
-                the generate content now as we are no longer using that
-                button. Everything is based on the scan of the photos...
-                It should also include any content that is generated that
-                month, emails, video scripts and reels." Scan My Media
-                Library below is now the ONE button, always visible,
-                whether the month is empty or already has content — it
-                scans for more photos AND generates this month's
-                manually-added calendar items (emails, video scripts,
-                etc) every time, never destructively (see scanAndGenerate's
-                own comment). These two checkboxes only ever applied to the
-                calendar-item half (scanned posts have their own caption
-                logic, no hashtag/emoji toggle) — kept always visible now
-                instead of hidden after the first click, since the
-                calendar-item half can run again later in the month too. */}
-            <label className="flex items-center gap-2 text-xs text-muted-foreground">
-              <input type="checkbox" checked={useHashtags} onChange={(e) => setUseHashtags(e.target.checked)} />
-              Add hashtags to posts
-            </label>
-            <label className="flex items-center gap-2 text-xs text-muted-foreground">
-              <input type="checkbox" checked={useEmojis} onChange={(e) => setUseEmojis(e.target.checked)} />
-              Add emojis to content
-            </label>
-            {/* UNIFIED 2026-12-06 per Mike: "the content calendar's job is
-                to create 4 reels per month, 2 carousels... and then the
-                rest are just the image or the photo posts" — one click now
-                builds the whole month (photo posts, calendar items, Reels,
-                and Carousels); the separate "Scan Videos" button that used
-                to sit here is gone, its logic folded straight into this one
-                (see scanAndGenerate's own comment). */}
-            <Button onClick={scanAndGenerate} disabled={scanning || docs === null}>
-              {scanning ? "Scanning…" : "Scan My Media Library for This Month's Content"}
-            </Button>
-          </div>
-        </div>
-        {scanError && <p className="mt-2 text-xs rounded bg-destructive px-1.5 py-0.5 text-white">{scanError}</p>}
-        {scanNote && <p className="mt-2 text-xs text-muted-foreground">{scanNote}</p>}
-      </Card>
-
-      {/* Moved here (right under Generate Now) 2026-09-29 per Mike: "Public
-          facing link for share should be at the top of each page under the
-          generate now button." Previously this sat below the Approve
-          All/Archive/Delete row further down the page. */}
-      {isAdmin && <PublicReviewLinkCard agentId={agentId} />}
-
-      <PhotoScanPanel
-        agentId={agentId}
-        folderId={agentDriveFolderId}
-        month={folder.month}
-        batchId={activeBatchId}
-        existingScannedFileIds={batchPosts
-          .map((p) => p.metadata?.drive_file_id ?? p.metadata?.media_id ?? null)
-          .filter((id): id is string => Boolean(id))}
-        open={photosOpen}
-        onOpen={() => setPhotosOpen(true)}
-        onClose={() => setPhotosOpen(false)}
-        onAdded={loadPosts}
-      />
-      {!agentDriveFolderId && driveError && <p className="text-xs text-muted-foreground">{driveError}</p>}
-
-      <Card>
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          {/* Made bigger/more of a title, plus a call to action — per Mike
-              (2026-09-18): "make that font a little bit larger... more of a
-              title... add a call to action... check out this month's
-              content, dude!" */}
-          <h4 className="font-display text-xl font-bold">
-            This month's generated content — check out this month's content, dude!
-          </h4>
-          <div className="flex flex-wrap gap-2">
-            <Button variant="secondary" onClick={approveAllAndDownload} disabled={approving || !batchPosts.length}>
-              {approving ? "Working…" : allApproved ? "Approved! Download Here" : "Approve All & Download"}
-            </Button>
-            {/* "Send to Agent" (GoHighLevel email) hidden 2026-09-29 per
-                Mike: "For the time being lets hide the send to agent
-                button as we will just use the share link and email it
-                directly to them. This way we avoid API errors etc for time
-                being." sendToAgent() itself is untouched below so this is
-                a one-line flip back on, not a rebuild, whenever GHL is
-                trusted again. */}
-            {/* Not gated on isAdmin — per Mike (2026-09-20): "the admin and or
-                the user needs the ability to archive." Reversible (a flag,
-                not a delete), so it needs no arm/confirm step the way Delete
-                below does. */}
-            {batchPosts.length > 0 && (
-              <Button variant="secondary" onClick={archiveContent} disabled={archiving}>
-                {archiving ? "Archiving…" : "Archive this month's content"}
-              </Button>
-            )}
-            {isAdmin && batchPosts.length > 0 && (
-              <>
-                <Button variant="danger" onClick={deleteContent} disabled={deleting}>
-                  {deleting
-                    ? "Deleting…"
-                    : deleteArmed
-                      ? "Click again to confirm delete"
-                      : "Delete this month's content"}
-                </Button>
-                {deleteArmed && !deleting && (
-                  <Button variant="secondary" onClick={() => setDeleteArmed(false)}>
-                    Cancel
-                  </Button>
-                )}
-              </>
-            )}
-          </div>
-        </div>
-        {approveNote && <p className="mt-2 text-xs text-muted-foreground">{approveNote}</p>}
-        {sendNote && <p className="mt-2 text-xs text-muted-foreground">{sendNote}</p>}
-        {archiveNote && <p className="mt-2 text-xs text-muted-foreground">{archiveNote}</p>}
-        {deleteNote && <p className="mt-2 text-xs text-muted-foreground">{deleteNote}</p>}
-        {postsError && <p className="mt-2 text-xs rounded bg-destructive px-1.5 py-0.5 text-white">{postsError}</p>}
-        {posts !== null && batchPosts.length === 0 && (
-          <p className="mt-3 text-sm text-muted-foreground">
-            Nothing generated for this month yet — hit "Scan My Media Library for This Month's Content" above.
-          </p>
-        )}
-        <button
-          onClick={toggleArchivedView}
-          className="mt-3 text-xs font-semibold text-muted-foreground hover:text-foreground"
-        >
-          {showArchived ? "▾" : "▸"} Archived content for {folder.month}
-        </button>
-        {showArchived && (
-          <div className="mt-2 space-y-2 border-t border-border pt-2">
-            {archivedError && (
-              <p className="text-xs rounded bg-destructive px-1.5 py-0.5 text-white">{archivedError}</p>
-            )}
-            {archivedBatches === null && !archivedError && (
-              <p className="text-xs text-muted-foreground">Loading archived content…</p>
-            )}
-            {archivedBatches !== null && archivedBatches.length === 0 && (
-              <p className="text-xs text-muted-foreground">Nothing archived for this month yet.</p>
-            )}
-            {archivedBatches?.map((b) => (
-              <div
-                key={b.batchId}
-                className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-muted/40 px-3 py-2"
-              >
-                <span className="text-xs text-muted-foreground">
-                  {b.count} piece{b.count === 1 ? "" : "s"} — generated {new Date(b.generatedAt).toLocaleDateString()}
-                </span>
-                <Button
-                  variant="secondary"
-                  onClick={() => restoreBatch(b.batchId)}
-                  disabled={restoringBatchId === b.batchId}
-                >
-                  {restoringBatchId === b.batchId ? "Restoring…" : "Restore"}
-                </Button>
-              </div>
-            ))}
-          </div>
-        )}
-      </Card>
-
-      {CATEGORY_ORDER.map((cat) => {
-        const group = batchPosts.filter((p) => categorizePost(p) === cat);
-        if (!group.length) return null;
-        return (
-          <BatchSection
-            key={cat}
-            category={cat}
-            posts={group}
-            agentId={agentId}
-            driveFolderId={agentDriveFolderId}
-            onChanged={loadPosts}
-          />
-        );
-      })}
-    </div>
-  );
-}
-
-// Cards here always show everything at once (photo, full copy, and
-// Approve/Edit/Flag/Change photo) — matches the old app's always-expanded
-// review grid. Per Mike's request (2026-09-18), the header used to collapse
-// a card on click, but that offered no value and just made content vanish
-// unexpectedly, so PostCard's header is no longer clickable at all now.
-// Grouped and icon-labeled by content kind (Posts / Reels /
-// Emails / Video Scripts, in that fixed order) per Mike's request
-// (2026-09-18) so the four different pieces of content are never visually
-// indistinguishable from each other.
-function BatchSection({
-  category,
-  posts,
-  agentId,
-  driveFolderId,
-  onChanged,
-}: {
-  category: ContentCategory;
-  posts: Post[];
-  agentId: string;
-  driveFolderId: string | null;
-  onChanged: () => void;
-}) {
-  const meta = CATEGORY_META[category];
-  return (
-    <div>
-      <div
-        className={`mb-3 inline-flex items-center gap-2 rounded-full border px-3 py-1 text-xs font-semibold uppercase tracking-wider ${meta.accent}`}
-      >
-        <span aria-hidden="true">{meta.icon}</span>
-        <span>{meta.label}</span>
-        <span className="rounded-full bg-background/70 px-1.5 py-0.5 text-[10px] font-bold">{posts.length}</span>
-      </div>
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-        {posts.map((post) => (
-          <PostCard key={post.id} post={post} agentId={agentId} driveFolderId={driveFolderId} onChanged={onChanged} />
-        ))}
-      </div>
-    </div>
-  );
-}
-
-// Scans a handful of unused photos — from the agent's Drive folder AND/OR
-// their native Media Library — and writes a caption for each, in the
-// agent's voice (Drive scanning ported from analyze-photos.js; Library
-// scanning added 2026-09-18 per Mike's request that "this tool is awesome
-// but it's only scanning google drive. It needs to scan the media library
-// too and all photos"). Also given the prominent title he asked for and a
-// bigger closed-state call to action, since this was easy to miss as a
-// small secondary button before.
-//
-// REWORKED (2026-09-29), then REVERTED-BACK-TO-PREVIEW the same day after
-// living with the reworked version. First pass, per Mike: "I want the UI to
-// match the rest of the content calendar... Give it the same editing
-// feature and feedback tool with the same logic" — that pass made every
-// scanned photo save itself as a real pending post the instant it was
-// captioned, no review step. Mike then tried it live and said: "when I
-// pressed scan my photos it automatically added that content to the posts.
-// It needs to show me the example first then add it to the post. I had no
-// idea what it decided to add. it also triggered an error message." So this
-// is now back to a preview-first flow — but keeping the visual upgrade he
-// asked for (styled like a real post card: photo + caption, not a cramped
-// checkbox row) instead of going back to the old tiny list. A scan fills
-// `suggestions` below with candidates that are NOT saved anywhere yet; each
-// one gets its own "Add to calendar" (calls addPhotoPostsToBatch for just
-// that one), "Edit" (tweak the caption before adding), and "Discard" (drops
-// it locally, no server call) — plus a bulk "Add all" for when they're all
-// good. Nothing touches generated_posts until you click Add. Once a photo
-// is added, it shows up as a real PostCard elsewhere on this page with the
-// exact same Approve / Edit+feedback / Change photo actions as everything
-// else (see PostCard above) — including its own "Rescan this photo" button
-// (regeneratePhotoScanCaption), which is unrelated to this panel and shows
-// on any post with a photo, not just ones this panel created.
-const SCAN_PANEL_TITLE = "Let Your Marketing Dude Scan Your Photos And Create Content That Makes You Human";
-
-type PhotoScanPreview = {
-  title: string;
-  content: string;
-  source: "drive" | "library";
-  sourceId: string;
-  thumbnailUrl: string;
-};
-
-function PhotoScanPanel({
-  agentId,
-  folderId,
-  month,
-  batchId,
-  existingScannedFileIds,
-  open,
-  onOpen,
-  onClose,
-  onAdded,
-}: {
-  agentId: string;
-  folderId: string | null;
-  month: string;
-  batchId: string | null;
-  // Drive file ids / media ids already turned into photo-scan posts for
-  // this month (derived from batchPosts in MonthWorkspace) — keeps a fresh
-  // page load from re-suggesting a photo that was already scanned and saved
-  // in an earlier visit, same as sessionScannedIds does within one visit.
-  existingScannedFileIds: string[];
-  open: boolean;
-  onOpen: () => void;
-  onClose: () => void;
-  onAdded: () => void;
-}) {
-  const [source, setSource] = useState<"drive" | "library">(folderId ? "drive" : "library");
-  const [scanning, setScanning] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [sessionScannedIds, setSessionScannedIds] = useState<string[]>([]);
-  // Diagnostic counts from the last scan — added 2026-09-21 alongside the
-  // Drive subfolder-recursion fix, so an empty result can say WHY it's
-  // empty instead of a flat "no unused photos" that reads as a bug even
-  // when it's telling the truth. heicFallbackCount (Drive scans only —
-  // added 2026-09-29, replacing the old unsupportedFormatCount, which used
-  // to mean "skipped") counts HEIC/HEIF photos (an iPhone's default format)
-  // that were captioned from Drive's own rendered JPEG preview instead of
-  // the original bytes, which Claude's vision API can't read directly —
-  // these are no longer skipped, so this is purely informational. A Library
-  // scan's uploads are always converted to JPEG at upload time, so that
-  // case doesn't apply there.
-  const [scanMeta, setScanMeta] = useState<{ totalPhotos: number; heicFallbackCount: number } | null>(null);
-
-  // Not-yet-saved candidates from the last scan(s) this session — see the
-  // big comment above. Cleared per-item as each is added or discarded.
-  const [suggestions, setSuggestions] = useState<PhotoScanPreview[]>([]);
-  const [editingIndex, setEditingIndex] = useState<number | null>(null);
-  const [editDraft, setEditDraft] = useState("");
-  const [savingIndex, setSavingIndex] = useState<number | null>(null);
-  const [savingAll, setSavingAll] = useState(false);
-
-  function switchSource(next: "drive" | "library") {
-    setSource(next);
-    setError(null);
-    setScanMeta(null);
-  }
-
-  async function scan() {
-    setScanning(true);
-    setError(null);
-    try {
-      const excludeFileIds = [...existingScannedFileIds, ...sessionScannedIds];
-      const res =
-        source === "drive"
-          ? await scanAgentDrivePhotos({
-              data: { agentId, folderId: folderId as string, maxPhotos: 5, excludeFileIds },
-            })
-          : await scanAgentLibraryPhotos({ data: { agentId, maxPhotos: 5, excludeFileIds } });
-      setScanMeta({
-        totalPhotos: res.totalPhotos,
-        heicFallbackCount: (res as { heicFallbackCount?: number }).heicFallbackCount ?? 0,
-      });
-      if (res.suggestions.length > 0) {
-        setSuggestions((cur) => [
-          ...cur,
-          ...res.suggestions.map((s) => ({
-            title: s.description,
-            content: s.suggestedPost,
-            source: s.source,
-            sourceId: s.fileId,
-            thumbnailUrl: s.thumbnailUrl,
-          })),
-        ]);
-        setSessionScannedIds((cur) => [...cur, ...res.suggestions.map((s) => s.fileId)]);
-      }
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setScanning(false);
-    }
-  }
-
-  async function addOne(index: number) {
-    const item = suggestions[index];
-    if (!item) return;
-    setSavingIndex(index);
-    setError(null);
-    try {
-      await addPhotoPostsToBatch({ data: { agentId, month, batchId: batchId ?? undefined, items: [item] } });
-      setSuggestions((cur) => cur.filter((_, i) => i !== index));
-      setEditingIndex((cur) => (cur === index ? null : cur !== null && cur > index ? cur - 1 : cur));
-      onAdded();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setSavingIndex(null);
-    }
-  }
-
-  async function addAll() {
-    if (suggestions.length === 0) return;
-    setSavingAll(true);
-    setError(null);
-    try {
-      await addPhotoPostsToBatch({ data: { agentId, month, batchId: batchId ?? undefined, items: suggestions } });
-      setSuggestions([]);
-      setEditingIndex(null);
-      onAdded();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setSavingAll(false);
-    }
-  }
-
-  function discard(index: number) {
-    setSuggestions((cur) => cur.filter((_, i) => i !== index));
-    setEditingIndex((cur) => (cur === index ? null : cur !== null && cur > index ? cur - 1 : cur));
-  }
-
-  function startEdit(index: number) {
-    setEditingIndex(index);
-    setEditDraft(suggestions[index]?.content ?? "");
-  }
-
-  function saveEditDraft(index: number) {
-    setSuggestions((cur) => cur.map((s, i) => (i === index ? { ...s, content: editDraft } : s)));
-    setEditingIndex(null);
-  }
-
-  if (!open) {
-    return (
-      <button
-        onClick={onOpen}
-        className="w-full rounded-2xl border border-primary/30 bg-primary/5 px-5 py-4 text-left transition-colors hover:bg-primary/10"
-      >
-        <p className="font-display text-base font-semibold">{SCAN_PANEL_TITLE}</p>
-        <p className="mt-1 text-xs text-muted-foreground">
-          Pulls unused photos from Drive and your Media Library, writes a caption in their voice for each, and shows you
-          exactly what it came up with before anything is added to your calendar. Click to get started →
-        </p>
-      </button>
-    );
-  }
-
-  return (
-    <Card>
-      <div className="flex items-center justify-between gap-3">
-        <h4 className="font-display text-base font-semibold">{SCAN_PANEL_TITLE}</h4>
-        <Button variant="secondary" onClick={onClose}>
-          Close
-        </Button>
-      </div>
-      <p className="mt-1 text-xs text-muted-foreground">
-        Scans a handful of unused photos and writes a caption for each in their voice. Nothing is added to this month's
-        content until you say so below — review, edit, or discard each one first.
-      </p>
-
-      <div className="mt-3 flex flex-wrap gap-2 border-b border-border pb-3">
-        <button
-          onClick={() => switchSource("drive")}
-          disabled={!folderId}
-          title={folderId ? undefined : "No Google Drive folder set for this agent yet"}
-          className={`rounded-full px-3 py-1 text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
-            source === "drive"
-              ? "bg-primary text-primary-foreground"
-              : "bg-muted text-muted-foreground hover:text-foreground"
-          }`}
-        >
-          Google Drive
-        </button>
-        <button
-          onClick={() => switchSource("library")}
-          className={`rounded-full px-3 py-1 text-xs font-semibold transition-colors ${
-            source === "library"
-              ? "bg-primary text-primary-foreground"
-              : "bg-muted text-muted-foreground hover:text-foreground"
-          }`}
-        >
-          Media Library
-        </button>
-      </div>
-
-      <div className="mt-3">
-        <Button onClick={scan} disabled={scanning}>
-          {scanning ? "Scanning…" : suggestions.length > 0 ? "Scan for more photos" : "Scan photos"}
-        </Button>
-      </div>
-
-      {error && <p className="mt-2 text-xs rounded bg-destructive px-1.5 py-0.5 text-white">{error}</p>}
-
-      {scanMeta && suggestions.length === 0 && !error && (
-        <p className="mt-3 text-sm text-muted-foreground">
-          {/* Distinguishes "genuinely nothing there" from "found photos but
-              they'd already been used" — added 2026-09-21 after a report
-              that this said "no photos" for a Drive folder that visibly had
-              photos in it. HEIC/HEIF photos used to be a third case here
-              ("found some but they're all a format we can't scan") — as of
-              2026-09-29 those are captioned from Drive's own rendered JPEG
-              instead of being skipped, so that case no longer exists. */}
-          {scanMeta.totalPhotos > 0
-            ? `Found ${scanMeta.totalPhotos} photo${scanMeta.totalPhotos === 1 ? "" : "s"} in ${source === "drive" ? "this Drive folder" : "the Media Library"}, but they've already been used or scanned before — add new ones to scan more.`
-            : `No photos found in ${source === "drive" ? "this Drive folder (checked its subfolders too)" : "the Media Library"}.`}
-        </p>
-      )}
-
-      {suggestions.length > 0 && (
-        <div className="mt-4 space-y-3 border-t border-border pt-4">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-              {suggestions.length} photo{suggestions.length === 1 ? "" : "s"} ready to review
-            </p>
-            <Button onClick={addAll} disabled={savingAll || savingIndex !== null}>
-              {savingAll ? "Adding…" : `Add all ${suggestions.length}`}
-            </Button>
-          </div>
-          {/* Confirms iPhone (HEIC/HEIF) photos actually went through, since
-              nothing else on this screen otherwise shows that — added
-              2026-09-29 alongside the fix that stopped skipping them. */}
-          {!!scanMeta?.heicFallbackCount && (
-            <p className="text-xs text-muted-foreground">
-              {scanMeta.heicFallbackCount} of these {scanMeta.heicFallbackCount === 1 ? "was an" : "were"} iPhone photo
-              {scanMeta.heicFallbackCount === 1 ? "" : "s"} (HEIC) — scanned fine, using Drive's preview image.
-            </p>
-          )}
-          {suggestions.map((s, i) => (
-            <div key={`${s.sourceId}-${i}`} className="overflow-hidden rounded-2xl border border-border bg-glass">
-              {s.thumbnailUrl && (
-                <div className="overflow-hidden bg-muted">
-                  <img src={s.thumbnailUrl} alt="" className="max-h-64 w-full object-contain" />
-                </div>
-              )}
-              <div className="p-4">
-                {s.title && <p className="text-sm font-semibold">{s.title}</p>}
-                {editingIndex === i ? (
-                  <AutoResizeTextarea
-                    value={editDraft}
-                    onChange={setEditDraft}
-                    minHeightPx={100}
-                    className="mt-2 w-full rounded-2xl bg-muted px-4 py-3 text-sm leading-relaxed outline-none ring-ring transition focus:ring-2"
-                  />
-                ) : (
-                  <p className="mt-1 whitespace-pre-wrap text-sm leading-relaxed">{s.content}</p>
-                )}
-                <div className="mt-3 flex flex-wrap gap-2">
-                  {editingIndex === i ? (
-                    <>
-                      <Button onClick={() => saveEditDraft(i)}>Save edit</Button>
-                      <Button variant="secondary" onClick={() => setEditingIndex(null)}>
-                        Cancel
-                      </Button>
-                    </>
-                  ) : (
-                    <>
-                      <Button onClick={() => addOne(i)} disabled={savingIndex !== null || savingAll}>
-                        {savingIndex === i ? "Adding…" : "Add to calendar"}
-                      </Button>
-                      <Button
-                        variant="secondary"
-                        onClick={() => startEdit(i)}
-                        disabled={savingIndex !== null || savingAll}
-                      >
-                        Edit
-                      </Button>
-                      <Button variant="danger" onClick={() => discard(i)} disabled={savingIndex !== null || savingAll}>
-                        Discard
-                      </Button>
-                    </>
-                  )}
-                </div>
-              </div>
-            </div>
-          ))}
-        </div>
-      )}
-    </Card>
+    </AppShell>
   );
 }

@@ -1843,10 +1843,27 @@ const BRAND_GRAPHIC_TEMPLATE_BRIEFS: Record<BrandGraphicTemplate, string> = {
 // gets center-cropped down to Facebook's 851x315 strip, which keeps only
 // the middle ~55.6% of the master's height and silently discards
 // everything above or below that — so "centered middle" needed a real
-// number, not just a vibe. Shared between the first-generation and
-// refinement prompts below so both get the same hard floor.
+// number, not just a vibe.
+//
+// Tightened again same day, per Mike looking at more real renders: "we just
+// need to keep all images on the inside and leave all text or image to be
+// minimum of 1 centimeter away from the edge of the design... that way
+// nothing bleeds off." The ~55.6%-of-height crop window above is the
+// absolute outer limit before content is silently discarded by the crop —
+// it has ZERO margin built into it on its own. A real "1cm clear of the
+// edge" margin, measured on the FINISHED 851x315 cover photo at a normal
+// 96dpi screen scale (1cm ≈ 37.8px there), has to be converted back up
+// into the 1536x1024 master's own coordinates, since that's the canvas the
+// model is actually drawing on: the master-to-final scale factor is
+// 851/1536 ≈ 0.554, so a 37.8px margin on the finished cover is ≈68px on
+// the master. Applying that 68px inset on every side of the crop window
+// above gives the real numbers below — keep critical content within the
+// middle ~91% of the master's WIDTH and the middle ~42% of its HEIGHT (not
+// the ~55.6% raw-crop figure quoted above — that number is the edge of the
+// cliff, not a safe margin from it). Shared between the first-generation
+// and refinement prompts below so both get the same hard floor.
 const BRAND_GRAPHIC_HARD_RULES = `HARD RULES — these override any stylistic idea above if they ever conflict, because a design that breaks either of these isn't usable no matter how good it looks otherwise:
-1. CONTAINMENT: Keep the headshot, the logo, and every line of text entirely inside the canvas with comfortable, visible margin on every side — nothing may be cropped, cut off, or bleed past any edge, even partially. Specifically, keep all of that critical content within the vertical center band of the frame — roughly the middle 45% of the canvas's height, centered — since this image is cropped down to a much shorter, wider strip afterward and anything outside that center band is discarded entirely, not just visually crowded. If a composition idea above would push something toward an edge or outside that band, shrink it or pull it inward instead — containment always wins over the stylistic suggestion.
+1. CONTAINMENT: Keep the headshot, the logo, and every line of text entirely inside the canvas with a real, generous safety margin on every side — nothing may touch, cross, or bleed past any edge, even partially. Specifically, on this 1536×1024 canvas, keep all of that critical content within the middle ~91% of the width (roughly 68px clear of the left and right edges) and the middle ~42% of the height (roughly 296px clear of the top and bottom edges). That vertical band looks tight, but it has to be: this image is also center-cropped afterward down to Facebook's much shorter, wider 851×315 strip, and that crop alone already discards everything outside the middle ~55.6% of the height — the extra inset on top of that crop is what finally produces a true, comfortable margin (about a centimeter, at normal screen scale) on the FINISHED cover photo, not just on the uncropped master. If a composition idea above would push something toward an edge or outside that band, shrink it or pull it inward instead — containment always wins over the stylistic suggestion.
 2. LEGIBILITY: Every line of text and the logo must have strong, clear contrast against whatever is directly behind it. If what's behind the logo or a line of text would otherwise be a similar tone (dark-on-dark, light-on-light), add a soft rounded card, subtle scrim, or thin outline behind it so it stays easily readable at a glance from across a room. Never let text or the logo visually blend into or disappear against the background.`;
 
 function buildBrandGraphicPrompt(opts: {
@@ -1922,11 +1939,11 @@ ${emailLine ? `Email line, its own short line with a small envelope icon before 
 ${websiteLine ? `Website line, its own short line with a small globe or browser icon before it: "${websiteLine}"` : ""}
 ${opts.licenseNumber.trim() ? `License line (small, subtle): "License #${opts.licenseNumber.trim()}"` : ""}
 
-CRITICAL COMPOSITION CONSTRAINT — this is a Facebook cover photo ONLY (851×315, a wide, short, letterbox-shaped canvas — nothing here is ever shown as a YouTube banner or judged against YouTube's safe-area spec; that's an entirely separate, deterministically-composited graphic built elsewhere, not this one). Facebook itself crops this cover photo a little differently between desktop and mobile, so keep the headshot, logo, name, tagline, and every contact line comfortably inside the centered middle of the frame — real visible margin on all four sides, nothing crowding the outer edges — rather than running anything edge-to-edge. Within that centered area, size things so the whole design reads clearly at this wide, short aspect ratio: the agent's name should be the largest text, tagline and contact lines clearly smaller and spaced in a tight, compact stack.
+CRITICAL COMPOSITION CONSTRAINT — this is a Facebook cover photo ONLY (851×315, a wide, short, letterbox-shaped canvas — nothing here is ever shown as a YouTube banner or judged against YouTube's safe-area spec; that's an entirely separate, deterministically-composited graphic built elsewhere, not this one). Facebook itself crops this cover photo a little differently between desktop and mobile, so keep the headshot, logo, name, tagline, and every contact line comfortably inside the centered middle of the frame — on this 1536×1024 canvas, that means staying within the middle ~91% of the width and the middle ~42% of the height (see the HARD RULES above for exactly why) — a real, visible margin on all four sides, nothing crowding or touching the outer edges, rather than running anything edge-to-edge. Within that centered area, size things so the whole design reads clearly at this wide, short aspect ratio: the agent's name should be the largest text, tagline and contact lines clearly smaller and spaced in a tight, compact stack.
 
 Landscape orientation. No watermarks, no stock-photo text, no placeholder text of any kind. Do not add an "As seen on" row of press/media logos — this agent doesn't have press features to show, so skip that element entirely even though a reference banner might have one. Do not render a "Subscribe" button, bell icon, or any other YouTube-specific callout anywhere in this design — this is a Facebook cover photo, never YouTube.
 
-One last check before you finish: look at the headshot, the logo, and every line of text and confirm none of them touch or cross any edge of the canvas, and confirm each one is still clearly readable against what's directly behind it. Fix anything that fails either check.`;
+One last check before you finish: look at the headshot, the logo, and every line of text and confirm none of them touch, cross, or come within roughly 68px of the canvas's left/right edges, or within roughly 296px of its top/bottom edges — and confirm each one is still clearly readable against what's directly behind it. Fix anything that fails either check.`;
 }
 
 // Refine/re-prompt (2026-11-16) — per Mike: "you need the ability to
@@ -1992,13 +2009,13 @@ ${websiteLine ? `Website line, its own short line with a small globe or browser 
 ${opts.licenseNumber.trim() ? `License line: "License #${opts.licenseNumber.trim()}"` : ""}
 If the existing design above has a second, separate "Call Me At" or phone-number line beyond the Call/Text line listed here — a duplicate of the same phone number — remove it. One phone number, one line, is correct; two is not, even if that duplicate isn't the specific thing requested.
 
-CRITICAL COMPOSITION CONSTRAINT (apply this even if the existing design above doesn't fully follow it): this is a Facebook cover photo ONLY (851×315, a wide, short, letterbox-shaped canvas — nothing here is ever shown as a YouTube banner or judged against YouTube's safe-area spec; that's an entirely separate, deterministically-composited graphic built elsewhere, not this one). Facebook crops this cover photo a little differently between desktop and mobile, so keep the headshot, logo, name, tagline, and every contact line comfortably inside the centered middle of the frame — real visible margin on all four sides — rather than running anything edge-to-edge, even if the existing design above crowds an edge. The name should be the largest text; tagline and contact lines clearly smaller and spaced in a tight, compact stack.
+CRITICAL COMPOSITION CONSTRAINT (apply this even if the existing design above doesn't fully follow it): this is a Facebook cover photo ONLY (851×315, a wide, short, letterbox-shaped canvas — nothing here is ever shown as a YouTube banner or judged against YouTube's safe-area spec; that's an entirely separate, deterministically-composited graphic built elsewhere, not this one). Facebook crops this cover photo a little differently between desktop and mobile, so keep the headshot, logo, name, tagline, and every contact line comfortably inside the centered middle of the frame — on this 1536×1024 canvas, that means staying within the middle ~91% of the width and the middle ~42% of the height (see the HARD RULES above for exactly why) — a real, visible margin on all four sides — rather than running anything edge-to-edge, even if the existing design above crowds an edge. The name should be the largest text; tagline and contact lines clearly smaller and spaced in a tight, compact stack.
 
 If the existing design above has a "Subscribe" button, bell icon, or any other YouTube-specific callout, remove it — this is a Facebook cover photo, never YouTube, even if removing it isn't the specific thing requested.
 
 Landscape orientation. No watermarks, no stock-photo text, no placeholder text of any kind. Do not add an "As seen on" row of press/media logos unless this agent genuinely has press features on file — skip that element by default.
 
-One last check before you finish: look at the headshot, the logo, and every line of text and confirm none of them touch or cross any edge of the canvas, and confirm each one is still clearly readable against what's directly behind it — even if the existing design you're editing already had either problem. Fix anything that fails either check.`;
+One last check before you finish: look at the headshot, the logo, and every line of text and confirm none of them touch, cross, or come within roughly 68px of the canvas's left/right edges, or within roughly 296px of its top/bottom edges — and confirm each one is still clearly readable against what's directly behind it — even if the existing design you're editing already had either problem. Fix anything that fails either check.`;
 }
 
 // Added 2026-12-04 per Mike (Puja Yagnik's account): "Generate graphics"

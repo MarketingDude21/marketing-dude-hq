@@ -362,7 +362,37 @@ async function renderYouTubeBannerDeterministic(opts: {
   const ctx: CanvasRenderingContext2D = ctx2d;
 
   const background = await loadImage(opts.backgroundUrl);
-  drawImageCover(ctx, background, 0, 0, YT_CANVAS_W, YT_CANVAS_H);
+  const isCutout = opts.template === "cutout-spotlight";
+  if (isCutout) {
+    // FIXED 2026-12-12 (round 3) — per Mike, looking at a real render:
+    // "The cutout youtube banner the person needs to be within the
+    // confines of the box so the image needs to be shrunk severely." The
+    // AI only draws ONE flat 2560x1440 image with the person somewhere in
+    // it — until now that whole image was drawn edge-to-edge across the
+    // full canvas (same as every other template's ambient background),
+    // which is fine for pure decorative scenery but not here, since the
+    // person themselves is this template's one critical visual subject —
+    // the same thing a headshot circle is for the other 3 templates, which
+    // already never bleeds outside the safe box. Rather than trust the AI
+    // to have drawn the person small enough to survive that (it often
+    // doesn't), this now deterministically guarantees it two ways at once:
+    // a heavily blurred, oversized copy of the same image fills the whole
+    // canvas first as ambient color/texture (so there's no dead space or
+    // hard seam), then a SHARP crop of that same image is drawn via
+    // "cover" directly into the safe-box rectangle only — i.e. explicitly
+    // scaled/cropped to fit YT_SAFE_W x YT_SAFE_H, never larger. Whatever
+    // the AI drew, however it sized the person, the sharp version the
+    // viewer actually focuses on is now hard-clamped to the box by math,
+    // not by hoping the model listened.
+    ctx.save();
+    ctx.filter = "blur(90px)";
+    drawImageCover(ctx, background, -150, -150, YT_CANVAS_W + 300, YT_CANVAS_H + 300);
+    ctx.filter = "none";
+    ctx.restore();
+    drawImageCover(ctx, background, YT_SAFE_X, YT_SAFE_Y, YT_SAFE_W, YT_SAFE_H);
+  } else {
+    drawImageCover(ctx, background, 0, 0, YT_CANVAS_W, YT_CANVAS_H);
+  }
 
   // REBUILT AGAIN 2026-12-12 (round 2) — per Mike, after sending back an
   // older AI-drawn banner he actually liked ("this design was nice, it was
@@ -380,7 +410,6 @@ async function renderYouTubeBannerDeterministic(opts: {
   // banner's VISUAL LANGUAGE (glow-ring headshot, bold name, divider +
   // logo) but every pixel of it is computed against YT_SAFE_*, never
   // guessed by a model.
-  const isCutout = opts.template === "cutout-spotlight";
   const wantsHeadshotBadge = !isCutout && Boolean(opts.headshotUrl);
   const [logo, headshot] = await Promise.all([
     opts.logoUrl ? loadImage(opts.logoUrl).catch(() => null) : Promise.resolve(null),
@@ -467,6 +496,37 @@ async function renderYouTubeBannerDeterministic(opts: {
     ctx.restore();
     drawCircleClipped(ctx, headshot, cx, cy, diameter / 2);
   }
+  // FIXED 2026-12-12 (round 3) — per Mike, on a real Facebook cover render:
+  // "the backgrounds are very dark too... in this example we lose a lot of
+  // her logo and makes it hard to read." A logo's own colors are whatever
+  // the agent's brand happens to be — dark lettering, a thin single-color
+  // line-art mark, anything — so against this app's own backgrounds (which
+  // lean dark across most of these templates) a given logo has no
+  // guaranteed contrast. Rather than try to detect a logo's color and pick
+  // light-vs-dark per agent, every logo placement in this function now
+  // gets a small soft white card behind it first — a safe bet for the
+  // overwhelming majority of real logos (dark or colored marks, rarely
+  // pure white-on-transparent), and a lower-risk fix than reworking this
+  // whole function's palette around a per-agent light/dark toggle.
+  function drawLogoChip(x: number, y: number, w: number, h: number) {
+    const pad = 14;
+    const radius = 12;
+    const cx = x - pad;
+    const cy = y - pad;
+    const cw = w + pad * 2;
+    const ch = h + pad * 2;
+    ctx.save();
+    ctx.beginPath();
+    ctx.moveTo(cx + radius, cy);
+    ctx.arcTo(cx + cw, cy, cx + cw, cy + ch, radius);
+    ctx.arcTo(cx + cw, cy + ch, cx, cy + ch, radius);
+    ctx.arcTo(cx, cy + ch, cx, cy, radius);
+    ctx.arcTo(cx, cy, cx + cw, cy, radius);
+    ctx.closePath();
+    ctx.fillStyle = "rgba(255, 255, 255, 0.92)";
+    ctx.fill();
+    ctx.restore();
+  }
   // Divider + logo, right side of the given box — shared by bold-split and
   // photo-backdrop (the two templates with a right-hand logo column).
   function drawDividerAndLogo(zoneX: number, zoneY: number, zoneW: number, zoneH: number) {
@@ -479,7 +539,12 @@ async function renderYouTubeBannerDeterministic(opts: {
     ctx.lineTo(zoneX, zoneY + zoneH - 36);
     ctx.stroke();
     ctx.restore();
-    drawImageContain(ctx, cleanLogo as DrawableImage, zoneX + 36, zoneY + 16, zoneW - 36, zoneH - 32);
+    const logoX = zoneX + 36;
+    const logoY = zoneY + 16;
+    const logoW = zoneW - 36;
+    const logoH = zoneH - 32;
+    drawLogoChip(logoX, logoY, logoW, logoH);
+    drawImageContain(ctx, cleanLogo as DrawableImage, logoX, logoY, logoW, logoH);
   }
 
   const name = opts.name.trim() || "Your Name";
@@ -503,7 +568,9 @@ async function renderYouTubeBannerDeterministic(opts: {
     // landed.
     if (cleanLogo) {
       const pad = 24;
-      drawImageContain(ctx, cleanLogo, pad, boxY, Math.max(0, boxX - pad * 2), boxH);
+      const logoW = Math.max(0, boxX - pad * 2);
+      drawLogoChip(pad, boxY, logoW, boxH);
+      drawImageContain(ctx, cleanLogo, pad, boxY, logoW, boxH);
     }
     const centerX = boxX + boxW / 2;
     const reservedMiddle = boxW * 0.3;
@@ -596,6 +663,17 @@ async function renderYouTubeBannerDeterministic(opts: {
     // generous whitespace") — but still a confident, intentional size, not
     // timid, and the logo (if present) gets its own small signature spot
     // rather than being dropped.
+    //
+    // FIXED 2026-12-12 (round 3) — per Mike, on a real render: "you cannot
+    // see or read the text as it gets drowned in the image... text must be
+    // visible." This template's own background brief (see
+    // YOUTUBE_BACKGROUND_TEMPLATE_BRIEFS["centered-minimal"]) deliberately
+    // asks the AI for a LIGHT, pale, airy backdrop ("warm cream, soft sage,
+    // or pale sand") — the one genuinely light-background template of the
+    // four — but every line below was still using the same white/near-
+    // white palette written for the other three (dark) templates, so text
+    // was landing light-on-light. Switched to a dark, warm charcoal
+    // palette to actually contrast against that light background.
     const padding = 40;
     const headshotDiameter = 240;
     const headshotGap = 44;
@@ -603,12 +681,12 @@ async function renderYouTubeBannerDeterministic(opts: {
     const zoneLeft = boxX + padding;
     const zoneRight = boxX + boxW - padding;
 
-    const raw: Line[] = [{ text: name, size: 66, weight: "700", color: "#ffffff", gapBefore: 0 }];
-    if (tagline) raw.push({ text: tagline, size: 27, weight: "500", color: "#e8e8e8", gapBefore: 16 });
-    if (phone) raw.push({ text: `CALL/TEXT ${phone}`, size: 26, weight: "600", color: "#ffffff", gapBefore: 12 });
-    if (email) raw.push({ text: email, size: 23, weight: "500", color: "#e8e8e8", gapBefore: 6 });
-    if (website) raw.push({ text: website, size: 23, weight: "500", color: "#e8e8e8", gapBefore: 6 });
-    if (license) raw.push({ text: `License #${license}`, size: 17, weight: "400", color: "#c7c7c7", gapBefore: 6 });
+    const raw: Line[] = [{ text: name, size: 66, weight: "700", color: "#241f1a", gapBefore: 0 }];
+    if (tagline) raw.push({ text: tagline, size: 27, weight: "500", color: "#4a4038", gapBefore: 16 });
+    if (phone) raw.push({ text: `CALL/TEXT ${phone}`, size: 26, weight: "600", color: "#241f1a", gapBefore: 12 });
+    if (email) raw.push({ text: email, size: 23, weight: "500", color: "#4a4038", gapBefore: 6 });
+    if (website) raw.push({ text: website, size: 23, weight: "500", color: "#4a4038", gapBefore: 6 });
+    if (license) raw.push({ text: `License #${license}`, size: 17, weight: "400", color: "#7a6f63", gapBefore: 6 });
 
     // Measure first (pass 1), then center the whole headshot+text GROUP as
     // one unit (this is the "centered" in centered-minimal — the other two
@@ -642,7 +720,10 @@ async function renderYouTubeBannerDeterministic(opts: {
     if (cleanLogo) {
       const logoW = 200;
       const logoH = 56;
-      drawImageContain(ctx, cleanLogo, boxX + boxW - padding - logoW, boxY + boxH - logoH - 8, logoW, logoH);
+      const logoX = boxX + boxW - padding - logoW;
+      const logoY = boxY + boxH - logoH - 8;
+      drawLogoChip(logoX, logoY, logoW, logoH);
+      drawImageContain(ctx, cleanLogo, logoX, logoY, logoW, logoH);
     }
   } else {
     // ---- photo-backdrop: translucent card over the full-bleed photo ----
@@ -708,12 +789,28 @@ async function renderYouTubeBannerDeterministic(opts: {
   // Subscribe callout — RESTORED 2026-12-12 per Mike: "now we would just add
   // the Subscribe button which would appear outside the red box but
   // viewable on a desktop." Entirely inside the wider "visible on desktop"
-  // band, clear of the all-devices safe box, same vertical band, same
-  // placement math as every round before it was briefly removed last round.
-  const subW = 260;
-  const subH = 120;
+  // band, clear of the all-devices safe box, same vertical band as every
+  // round before it was briefly removed.
+  //
+  // FIXED 2026-12-12 (round 3) — per Mike, on a real render: "the text
+  // under the YouTube Subscribe button is leaking out of the red box on
+  // all formats. Instead place the white text under the red button vs
+  // inside of it so it's like a subheadline." The "AND TURN ON
+  // NOTIFICATIONS" line was previously squeezed inside the pink pill at a
+  // fixed x/width, which measured out wider than the pill itself and ran
+  // past its right edge. It's now a separate caption drawn BELOW the pill
+  // (a subheadline, exactly as asked), shrunk-to-fit and centered under
+  // it, with its own small dark backing plate so it stays legible whether
+  // this template's own background is dark (three of the four) or the
+  // pale one centered-minimal asks for.
+  const subW = 230;
+  const subH = 76;
   const subX = YT_SAFE_RIGHT + Math.max(56, (YT_CANVAS_W - YT_SAFE_RIGHT - subW) / 2);
-  const subY = YT_SAFE_Y + (YT_SAFE_H - subH) / 2;
+  const subGroupGap = 14;
+  const subtitleSize = 17;
+  const subtitleLineH = Math.round(subtitleSize * 1.3);
+  const subGroupH = subH + subGroupGap + subtitleLineH;
+  const subY = YT_SAFE_Y + (YT_SAFE_H - subGroupH) / 2;
   if (subX + subW <= YT_CANVAS_W) {
     const r = 14;
     ctx.fillStyle = "#e0245e";
@@ -727,19 +824,57 @@ async function renderYouTubeBannerDeterministic(opts: {
     ctx.fill();
     ctx.fillStyle = "#ffffff";
     const triX = subX + 22;
-    const triY = subY + subH / 2 - 20;
+    const triY = subY + subH / 2 - 14;
     ctx.beginPath();
     ctx.moveTo(triX, triY);
-    ctx.lineTo(triX, triY + 40);
-    ctx.lineTo(triX + 34, triY + 20);
+    ctx.lineTo(triX, triY + 28);
+    ctx.lineTo(triX + 24, triY + 14);
     ctx.closePath();
     ctx.fill();
-    ctx.font = `800 29px "Helvetica Neue", Arial, sans-serif`;
+    ctx.font = `800 26px "Helvetica Neue", Arial, sans-serif`;
     ctx.fillStyle = "#ffffff";
     ctx.textBaseline = "alphabetic";
-    ctx.fillText("SUBSCRIBE", triX + 48, subY + subH / 2 - 5);
-    ctx.font = `500 16px "Helvetica Neue", Arial, sans-serif`;
-    ctx.fillText("🔔 AND TURN ON NOTIFICATIONS", triX, subY + subH / 2 + 27);
+    ctx.fillText("SUBSCRIBE", triX + 38, subY + subH / 2 + 9);
+
+    // Subheadline, centered under the button — shrunk to fit the same
+    // available margin the button itself respects, never past the canvas
+    // edge on the right or back into the safe box on the left.
+    const groupCenterX = subX + subW / 2;
+    const subtitleAreaLeft = YT_SAFE_RIGHT + 24;
+    const subtitleAreaRight = YT_CANVAS_W - 24;
+    const subtitleMaxWidth = Math.max(100, subtitleAreaRight - subtitleAreaLeft);
+    let subtitleFont = subtitleSize;
+    ctx.font = `600 ${subtitleFont}px "Helvetica Neue", Arial, sans-serif`;
+    const subtitleText = "🔔 AND TURN ON NOTIFICATIONS";
+    while (subtitleFont > 11 && ctx.measureText(subtitleText).width > subtitleMaxWidth) {
+      subtitleFont -= 1;
+      ctx.font = `600 ${subtitleFont}px "Helvetica Neue", Arial, sans-serif`;
+    }
+    const subtitleWidth = ctx.measureText(subtitleText).width;
+    const subtitleY = subY + subH + subGroupGap;
+    const chipPad = 8;
+    ctx.save();
+    ctx.beginPath();
+    const chipX = groupCenterX - subtitleWidth / 2 - chipPad;
+    const chipW = subtitleWidth + chipPad * 2;
+    const chipY = subtitleY - 4;
+    const chipH = subtitleLineH + 4;
+    const chipR = 8;
+    ctx.moveTo(chipX + chipR, chipY);
+    ctx.arcTo(chipX + chipW, chipY, chipX + chipW, chipY + chipH, chipR);
+    ctx.arcTo(chipX + chipW, chipY + chipH, chipX, chipY + chipH, chipR);
+    ctx.arcTo(chipX, chipY + chipH, chipX, chipY, chipR);
+    ctx.arcTo(chipX, chipY, chipX + chipW, chipY, chipR);
+    ctx.closePath();
+    ctx.fillStyle = "rgba(10, 12, 18, 0.55)";
+    ctx.fill();
+    ctx.restore();
+    ctx.textAlign = "center";
+    ctx.textBaseline = "top";
+    ctx.fillStyle = "#ffffff";
+    ctx.fillText(subtitleText, groupCenterX, subtitleY);
+    ctx.textAlign = "left";
+    ctx.textBaseline = "alphabetic";
   }
 
   const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/png"));

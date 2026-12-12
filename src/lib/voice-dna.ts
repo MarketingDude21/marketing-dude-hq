@@ -1827,8 +1827,27 @@ const BRAND_GRAPHIC_TEMPLATE_BRIEFS: Record<BrandGraphicTemplate, string> = {
   // round 50), which would be a genuine upgrade on top of this, not a
   // prerequisite for it.
   "cutout-spotlight":
-    "STYLE: Bold photographic cutout spotlight. The agent (half-body or full-body, standing, confident, true to the header photo provided) is the dominant visual element, positioned to one side of the frame — bled right to the edge of their center-strip side with NO visible background behind them (as if their photo were cleanly cut out and placed on a solid or gradient-color backdrop in the agent's brand color). Bold, large, confident typography for the name sits in the open space on the opposite side, with the tagline beneath it in a lighter weight, and the contact line and license line smaller still beneath that. A thin accent-color geometric shape (a bold color block, a diagonal stripe, or a soft glow) can sit behind the person to add depth, but the area directly around them must read as a clean, crisp cutout — no literal room, studio, or outdoor background visible around their silhouette. This should feel like a premium keynote speaker's event banner or a top-producing agent's billboard — confident, modern, a little dramatic.",
+    "STYLE: Bold photographic cutout spotlight. The agent (half-body or full-body, standing, confident, true to the header photo provided) is the dominant visual element, positioned to one side of the frame — but fully inside the frame with a comfortable margin from that edge, never bled off or cropped by it — with NO visible background behind them (as if their photo were cleanly cut out and placed on a solid or gradient-color backdrop in the agent's brand color). Bold, large, confident typography for the name sits in the open space on the opposite side, with the tagline beneath it in a lighter weight, and the contact line and license line smaller still beneath that. A thin accent-color geometric shape (a bold color block, a diagonal stripe, or a soft glow) can sit behind the person to add depth, but the area directly around them must read as a clean, crisp cutout — no literal room, studio, or outdoor background visible around their silhouette. This should feel like a premium keynote speaker's event banner or a top-producing agent's billboard — confident, modern, a little dramatic.",
 };
+
+// Added 2026-12-12 per Mike, after several real renders came back with the
+// headshot bleeding off the top of the canvas (Puja's Facebook cover) and
+// her logo nearly unreadable against a dark background (Puja's cutout-
+// spotlight Facebook cover): "We need rules that no photo or text should
+// ever bleed off the space we're creating within... Need to set a rule
+// that text must be visible." The per-template briefs above already asked
+// for "comfortably inside the centered middle," but that was qualitative
+// only — not strong or specific enough to reliably beat a model's own
+// stylistic instincts. This is the same containment math cropMasterGraphic
+// actually uses (see its comment in voice.tsx): the 1536x1024 master image
+// gets center-cropped down to Facebook's 851x315 strip, which keeps only
+// the middle ~55.6% of the master's height and silently discards
+// everything above or below that — so "centered middle" needed a real
+// number, not just a vibe. Shared between the first-generation and
+// refinement prompts below so both get the same hard floor.
+const BRAND_GRAPHIC_HARD_RULES = `HARD RULES — these override any stylistic idea above if they ever conflict, because a design that breaks either of these isn't usable no matter how good it looks otherwise:
+1. CONTAINMENT: Keep the headshot, the logo, and every line of text entirely inside the canvas with comfortable, visible margin on every side — nothing may be cropped, cut off, or bleed past any edge, even partially. Specifically, keep all of that critical content within the vertical center band of the frame — roughly the middle 45% of the canvas's height, centered — since this image is cropped down to a much shorter, wider strip afterward and anything outside that center band is discarded entirely, not just visually crowded. If a composition idea above would push something toward an edge or outside that band, shrink it or pull it inward instead — containment always wins over the stylistic suggestion.
+2. LEGIBILITY: Every line of text and the logo must have strong, clear contrast against whatever is directly behind it. If what's behind the logo or a line of text would otherwise be a similar tone (dark-on-dark, light-on-light), add a soft rounded card, subtle scrim, or thin outline behind it so it stays easily readable at a glance from across a room. Never let text or the logo visually blend into or disappear against the background.`;
 
 function buildBrandGraphicPrompt(opts: {
   name: string;
@@ -1881,6 +1900,8 @@ function buildBrandGraphicPrompt(opts: {
 
 ${BRAND_GRAPHIC_TEMPLATE_BRIEFS[opts.template]}
 
+${BRAND_GRAPHIC_HARD_RULES}
+
 ${opts.brandColorHex ? `BRAND COLOR: Build the entire palette around ${opts.brandColorHex} — this is this agent's real brand color, pulled from their own website. Use it with confidence, not as a token accent.` : `BRAND COLOR: No brand color was given — choose a sophisticated, trustworthy palette (deep navy, warm charcoal, or an editorial green/teal all work well for ${isRE ? "real estate" : "most professional brands"}) and commit to it fully.`}
 
 IMAGES PROVIDED: The first image is this agent's real headshot — use their actual likeness, ${opts.template === "cutout-spotlight" ? "rendered as the bold cutout-style figure described above" : "cropped into the circular frame described above"}, do not alter their face or replace it with a generic person.${opts.hasLogo ? " The second image is their company/team logo — place it small, directly to the LEFT of the headshot, on the same row (never above it, never below it, never in a corner) — preserving its exact design, never redrawn or altered, and placed this way specifically so it costs no extra vertical space beyond what the headshot already needs." : ""}${
@@ -1903,7 +1924,9 @@ ${opts.licenseNumber.trim() ? `License line (small, subtle): "License #${opts.li
 
 CRITICAL COMPOSITION CONSTRAINT — this is a Facebook cover photo ONLY (851×315, a wide, short, letterbox-shaped canvas — nothing here is ever shown as a YouTube banner or judged against YouTube's safe-area spec; that's an entirely separate, deterministically-composited graphic built elsewhere, not this one). Facebook itself crops this cover photo a little differently between desktop and mobile, so keep the headshot, logo, name, tagline, and every contact line comfortably inside the centered middle of the frame — real visible margin on all four sides, nothing crowding the outer edges — rather than running anything edge-to-edge. Within that centered area, size things so the whole design reads clearly at this wide, short aspect ratio: the agent's name should be the largest text, tagline and contact lines clearly smaller and spaced in a tight, compact stack.
 
-Landscape orientation. No watermarks, no stock-photo text, no placeholder text of any kind. Do not add an "As seen on" row of press/media logos — this agent doesn't have press features to show, so skip that element entirely even though a reference banner might have one. Do not render a "Subscribe" button, bell icon, or any other YouTube-specific callout anywhere in this design — this is a Facebook cover photo, never YouTube.`;
+Landscape orientation. No watermarks, no stock-photo text, no placeholder text of any kind. Do not add an "As seen on" row of press/media logos — this agent doesn't have press features to show, so skip that element entirely even though a reference banner might have one. Do not render a "Subscribe" button, bell icon, or any other YouTube-specific callout anywhere in this design — this is a Facebook cover photo, never YouTube.
+
+One last check before you finish: look at the headshot, the logo, and every line of text and confirm none of them touch or cross any edge of the canvas, and confirm each one is still clearly readable against what's directly behind it. Fix anything that fails either check.`;
 }
 
 // Refine/re-prompt (2026-11-16) — per Mike: "you need the ability to
@@ -1950,6 +1973,8 @@ REQUESTED CHANGE: "${opts.refinementNote.trim()}"
 
 ${BRAND_GRAPHIC_TEMPLATE_BRIEFS[opts.template]}
 
+${BRAND_GRAPHIC_HARD_RULES}
+
 ${opts.brandColorHex ? `BRAND COLOR: ${opts.brandColorHex} — keep using this unless the requested change says otherwise.` : ""}
 
 IMAGES PROVIDED: The first image is the existing design to edit (described above) — treat it as the source of truth for everything the requested change doesn't mention. The second image is this agent's real headshot — use their actual likeness, do not alter their face or replace it with a generic person.${opts.hasLogo ? " The third image is their company/team logo — preserve its exact design, never redrawn or altered. Place it small, directly to the LEFT of the headshot, same row — not above, below, or in a corner — even if the existing design has it somewhere else, since that costs no extra vertical space beyond what the headshot already needs." : ""}${
@@ -1971,7 +1996,9 @@ CRITICAL COMPOSITION CONSTRAINT (apply this even if the existing design above do
 
 If the existing design above has a "Subscribe" button, bell icon, or any other YouTube-specific callout, remove it — this is a Facebook cover photo, never YouTube, even if removing it isn't the specific thing requested.
 
-Landscape orientation. No watermarks, no stock-photo text, no placeholder text of any kind. Do not add an "As seen on" row of press/media logos unless this agent genuinely has press features on file — skip that element by default.`;
+Landscape orientation. No watermarks, no stock-photo text, no placeholder text of any kind. Do not add an "As seen on" row of press/media logos unless this agent genuinely has press features on file — skip that element by default.
+
+One last check before you finish: look at the headshot, the logo, and every line of text and confirm none of them touch or cross any edge of the canvas, and confirm each one is still clearly readable against what's directly behind it — even if the existing design you're editing already had either problem. Fix anything that fails either check.`;
 }
 
 // Added 2026-12-04 per Mike (Puja Yagnik's account): "Generate graphics"

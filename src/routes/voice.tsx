@@ -43,6 +43,8 @@ import {
   type BrandBioVariant,
   type WebsiteScan,
   type BrandGraphicTemplate,
+  type YoutubeBannerLayout,
+  type YoutubeBannerMode,
   type AgentSocialConnectStatus,
 } from "@/lib/voice-dna";
 // Reused from Monthly Marketing (2026-09-28) — same admin_allowlist +
@@ -340,7 +342,8 @@ function stripFlatBackground(img: HTMLImageElement): DrawableImage {
 
 async function renderYouTubeBannerDeterministic(opts: {
   backgroundUrl: string;
-  template: BrandGraphicTemplate;
+  layout: YoutubeBannerLayout;
+  mode: YoutubeBannerMode;
   name: string;
   tagline: string;
   phone: string;
@@ -361,59 +364,33 @@ async function renderYouTubeBannerDeterministic(opts: {
   // reassignment, even though this is a `const` that's never reassigned.
   const ctx: CanvasRenderingContext2D = ctx2d;
 
+  // REBUILT 2026-12-12 — YouTube-only 2x2 simplification (layout: headshot-
+  // left / headshot-center, mode: light / dark — see the
+  // YoutubeBannerLayout/YoutubeBannerMode comment in voice-dna.ts for the
+  // full why). The background is now ALWAYS plain full-bleed scenery/art,
+  // same as every non-cutout template before it — the old isCutout branch
+  // here (a blurred ambient copy + a sharp "cover" crop forced into the
+  // safe box) existed only because that layout used to ask the AI to draw
+  // the agent's own person into the background, which kept bleeding or
+  // getting cropped no matter how that prompt was worded. Per Mike: "cut
+  // out should just take the person's headshot and make all parts of them
+  // appear within that box" — so neither layout ever asks the AI to depict
+  // a person anymore (see YOUTUBE_BACKGROUND_MODE_BRIEFS in voice-dna.ts).
+  // headshot-center instead composites the agent's REAL uploaded photo
+  // below, via drawImageContain — which by construction can never crop any
+  // part of them away, only letterbox — so that whole blur+crop hack is
+  // gone entirely.
   const background = await loadImage(opts.backgroundUrl);
-  const isCutout = opts.template === "cutout-spotlight";
-  if (isCutout) {
-    // FIXED 2026-12-12 (round 3) — per Mike, looking at a real render:
-    // "The cutout youtube banner the person needs to be within the
-    // confines of the box so the image needs to be shrunk severely." The
-    // AI only draws ONE flat 2560x1440 image with the person somewhere in
-    // it — until now that whole image was drawn edge-to-edge across the
-    // full canvas (same as every other template's ambient background),
-    // which is fine for pure decorative scenery but not here, since the
-    // person themselves is this template's one critical visual subject —
-    // the same thing a headshot circle is for the other 3 templates, which
-    // already never bleeds outside the safe box. Rather than trust the AI
-    // to have drawn the person small enough to survive that (it often
-    // doesn't), this now deterministically guarantees it two ways at once:
-    // a heavily blurred, oversized copy of the same image fills the whole
-    // canvas first as ambient color/texture (so there's no dead space or
-    // hard seam), then a SHARP crop of that same image is drawn via
-    // "cover" directly into the safe-box rectangle only — i.e. explicitly
-    // scaled/cropped to fit YT_SAFE_W x YT_SAFE_H, never larger. Whatever
-    // the AI drew, however it sized the person, the sharp version the
-    // viewer actually focuses on is now hard-clamped to the box by math,
-    // not by hoping the model listened.
-    ctx.save();
-    ctx.filter = "blur(90px)";
-    drawImageCover(ctx, background, -150, -150, YT_CANVAS_W + 300, YT_CANVAS_H + 300);
-    ctx.filter = "none";
-    ctx.restore();
-    drawImageCover(ctx, background, YT_SAFE_X, YT_SAFE_Y, YT_SAFE_W, YT_SAFE_H);
-  } else {
-    drawImageCover(ctx, background, 0, 0, YT_CANVAS_W, YT_CANVAS_H);
-  }
+  drawImageCover(ctx, background, 0, 0, YT_CANVAS_W, YT_CANVAS_H);
 
-  // REBUILT AGAIN 2026-12-12 (round 2) — per Mike, after sending back an
-  // older AI-drawn banner he actually liked ("this design was nice, it was
-  // just outside the margins of the red box so was getting cut off when
-  // viewed publicly") plus: make it fill the box more (less dead space),
-  // make the 4 templates genuinely different "options" instead of 3 of
-  // them being identical, put the cutout-spotlight person in the MIDDLE
-  // instead of off to one side, and bring the Subscribe badge back
-  // (outside the red box, desktop-only band — never gone for good, Mike
-  // just wanted it as a planned fixture again). Measured that reference
-  // banner directly against the real safe-box coordinates: its glowing
-  // headshot ring started ~80px above YT_SAFE_Y and its logo lockup ran
-  // past YT_SAFE_RIGHT — exactly the kind of AI-guessed placement the
-  // deterministic compositor exists to prevent. So this keeps that
-  // banner's VISUAL LANGUAGE (glow-ring headshot, bold name, divider +
-  // logo) but every pixel of it is computed against YT_SAFE_*, never
-  // guessed by a model.
-  const wantsHeadshotBadge = !isCutout && Boolean(opts.headshotUrl);
+  const isCenter = opts.layout === "headshot-center";
+  const isDark = opts.mode === "dark";
+
+  // Both layouts want the real headshot/header photo whenever one's been
+  // uploaded — unlike the old scheme, there's no case where it's skipped.
   const [logo, headshot] = await Promise.all([
     opts.logoUrl ? loadImage(opts.logoUrl).catch(() => null) : Promise.resolve(null),
-    wantsHeadshotBadge ? loadImage(opts.headshotUrl as string).catch(() => null) : Promise.resolve(null),
+    opts.headshotUrl ? loadImage(opts.headshotUrl).catch(() => null) : Promise.resolve(null),
   ]);
   const cleanLogo = logo ? stripFlatBackground(logo) : null;
 
@@ -422,22 +399,96 @@ async function renderYouTubeBannerDeterministic(opts: {
   const boxW = YT_SAFE_W;
   const boxH = YT_SAFE_H;
 
-  // ---- shared helpers (every template below uses these) ----
+  // Text/card palette driven by mode, not by old per-template names — dark
+  // mode gets light text for a dark/moody backdrop, light mode gets dark
+  // charcoal text for an airy/cream backdrop (the exact fix that went into
+  // centered-minimal on 2026-12-12 round 3, now the rule for any dark
+  // background generally rather than one named template's special case).
+  const palette = isDark
+    ? { name: "#ffffff", tagline: "#e4d9c6", contact: "#ffffff", sub: "#e4d9c6", subtle: "#b8ad9b" }
+    : { name: "#241f1a", tagline: "#4a4038", contact: "#241f1a", sub: "#4a4038", subtle: "#7a6f63" };
+
+  // ---- shared helpers (both layouts below use these) ----
   const lineHeight = (size: number) => Math.round(size * 1.15);
   type Line = { text: string; size: number; weight: string; color: string; gapBefore: number };
-  // Shrink each line to fit maxWidth (12px floor) — a short line is
-  // untouched, only genuinely long text actually shrinks. Same safety net
-  // every version of this function has had.
-  function fitLines(raw: Line[], maxWidth: number): Line[] {
-    return raw.map((line) => {
-      let size = line.size;
-      ctx.font = `${line.weight} ${size}px "Helvetica Neue", Arial, sans-serif`;
-      while (size > 12 && ctx.measureText(line.text).width > maxWidth) {
-        size -= 2;
-        ctx.font = `${line.weight} ${size}px "Helvetica Neue", Arial, sans-serif`;
-      }
-      return { ...line, size };
+  // ADDED 2026-12-12 — per Mike, on a real render: "the text is way too
+  // small and image is small too, we need to use the space we have within
+  // that box." fitLines above only ever SHRINKS a line that measures wider
+  // than maxWidth — a short name/tagline/contact line at its fixed base
+  // size never grows to use a box that's wider than the text needs, which
+  // is exactly why a lot of the 1546px-wide safe area was sitting empty
+  // next to small, left-anchored text. This scales every line by ONE
+  // shared factor (so the size relationship between name/tagline/contact
+  // lines never reshuffles) chosen so the WIDEST line lands at
+  // `targetWidth` — a generous fraction of the real available width,
+  // leaving a little margin — but never past `maxWidth` (the hard safety
+  // ceiling) and never below a 12px floor. Short content now confidently
+  // fills the box; long content (the worst-case stress test) still shrinks
+  // exactly like fitLines always did, since scale is clamped to never
+  // exceed 1 once a line is already at/over maxWidth.
+  function fitLinesToWidth(raw: Line[], maxWidth: number, targetWidth: number): Line[] {
+    const widths = raw.map((line) => {
+      ctx.font = `${line.weight} ${line.size}px "Helvetica Neue", Arial, sans-serif`;
+      return ctx.measureText(line.text).width;
     });
+    const widest = Math.max(...widths, 1);
+    let scale = Math.min(targetWidth / widest, maxWidth / widest);
+    // FIXED 2026-12-12 — this used to also clamp scale to a 0.5 floor
+    // ("never shrink below half"), which sounded like a reasonable safety
+    // rail but was a real bug: tested against Puja Yagnik's actual long
+    // tagline, the correct shrink-to-fit scale came out to ~0.38, and the
+    // 0.5 floor overrode that, forcing the tagline to render wider than
+    // maxWidth — visible as text running straight through the divider and
+    // into the logo column. Growth is capped (1.7x) so short content
+    // doesn't blow up absurdly, but shrinking must be allowed to go as far
+    // as maxWidth genuinely requires — that hard ceiling, plus the 12px
+    // per-line floor below, plus drawTextBlock's own clip rect, are the
+    // real safety net, not an arbitrary lower bound on the scale itself.
+    scale = Math.min(scale, 1.7);
+    return raw.map((line) => ({ ...line, size: Math.max(12, Math.round(line.size * scale)) }));
+  }
+  // ADDED 2026-12-12 — a long realistic tagline (a full service-area
+  // sentence, which is exactly what real estate agents put there) was the
+  // one piece of content that kept forcing fitLinesToWidth's shared scale
+  // down for EVERY line, including the short ones Mike wants to see grow
+  // and fill the box. Splitting the tagline out, wrapping it onto its own
+  // (at most 2) line(s) instead of forcing it onto one, and sizing it
+  // independently of the name/contact-line scale means a long tagline no
+  // longer drags the whole block down — it wraps and shrinks only as much
+  // as IT needs, while the name and contact lines are free to scale up to
+  // fill the space on their own.
+  function wrapTagline(
+    text: string,
+    weight: string,
+    color: string,
+    startSize: number,
+    maxWidth: number,
+    gapBefore: number,
+  ): Line[] {
+    const wrapAt = (fontPx: number): string[] => {
+      ctx.font = `${weight} ${fontPx}px "Helvetica Neue", Arial, sans-serif`;
+      const words = text.split(/\s+/);
+      const out: string[] = [];
+      let current = "";
+      for (const w of words) {
+        const test = current ? `${current} ${w}` : w;
+        if (current && ctx.measureText(test).width > maxWidth) {
+          out.push(current);
+          current = w;
+        } else {
+          current = test;
+        }
+      }
+      if (current) out.push(current);
+      return out;
+    };
+    let size = startSize;
+    let wrapped = wrapAt(size);
+    while (wrapped.length > 2 && size > 16) {
+      size -= 1;
+      wrapped = wrapAt(size);
+    }
+    return wrapped.map((t, i) => ({ text: t, size, weight, color, gapBefore: i === 0 ? gapBefore : 4 }));
   }
   function totalHeightOf(lines: Line[]): number {
     return lines.reduce((sum, l) => sum + l.gapBefore + lineHeight(l.size), 0);
@@ -469,7 +520,11 @@ async function renderYouTubeBannerDeterministic(opts: {
     }
     ctx.restore();
   }
-  function drawHeadshotBadge(cx: number, cy: number, diameter: number, style: "glow" | "ring" | "shadow") {
+  // Narrowed to "glow" | "shadow" (2026-12-12) — "ring" was photo-backdrop's
+  // own style; now that headshot-left is one consolidated layout, it just
+  // picks glow (dark mode, gold ring) or shadow (light mode, soft white
+  // ring) by mode, same as the rest of the palette below.
+  function drawHeadshotBadge(cx: number, cy: number, diameter: number, style: "glow" | "shadow") {
     if (!headshot) return;
     ctx.save();
     if (style === "glow") {
@@ -480,53 +535,27 @@ async function renderYouTubeBannerDeterministic(opts: {
       ctx.strokeStyle = "rgba(226, 184, 120, 0.95)";
       ctx.lineWidth = 6;
       ctx.stroke();
-    } else if (style === "shadow") {
+    } else {
       ctx.shadowColor = "rgba(0, 0, 0, 0.3)";
       ctx.shadowBlur = 18;
       ctx.beginPath();
       ctx.arc(cx, cy, diameter / 2 + 4, 0, Math.PI * 2);
       ctx.fillStyle = "rgba(255, 255, 255, 0.92)";
       ctx.fill();
-    } else {
-      ctx.beginPath();
-      ctx.arc(cx, cy, diameter / 2 + 5, 0, Math.PI * 2);
-      ctx.fillStyle = "rgba(255, 255, 255, 0.9)";
-      ctx.fill();
     }
     ctx.restore();
     drawCircleClipped(ctx, headshot, cx, cy, diameter / 2);
   }
-  // FIXED 2026-12-12 (round 3) — per Mike, on a real Facebook cover render:
-  // "the backgrounds are very dark too... in this example we lose a lot of
-  // her logo and makes it hard to read." A logo's own colors are whatever
-  // the agent's brand happens to be — dark lettering, a thin single-color
-  // line-art mark, anything — so against this app's own backgrounds (which
-  // lean dark across most of these templates) a given logo has no
-  // guaranteed contrast. Rather than try to detect a logo's color and pick
-  // light-vs-dark per agent, every logo placement in this function now
-  // gets a small soft white card behind it first — a safe bet for the
-  // overwhelming majority of real logos (dark or colored marks, rarely
-  // pure white-on-transparent), and a lower-risk fix than reworking this
-  // whole function's palette around a per-agent light/dark toggle.
-  function drawLogoChip(x: number, y: number, w: number, h: number) {
-    const pad = 14;
-    const radius = 12;
-    const cx = x - pad;
-    const cy = y - pad;
-    const cw = w + pad * 2;
-    const ch = h + pad * 2;
-    ctx.save();
-    ctx.beginPath();
-    ctx.moveTo(cx + radius, cy);
-    ctx.arcTo(cx + cw, cy, cx + cw, cy + ch, radius);
-    ctx.arcTo(cx + cw, cy + ch, cx, cy + ch, radius);
-    ctx.arcTo(cx, cy + ch, cx, cy, radius);
-    ctx.arcTo(cx, cy, cx + cw, cy, radius);
-    ctx.closePath();
-    ctx.fillStyle = "rgba(255, 255, 255, 0.92)";
-    ctx.fill();
-    ctx.restore();
-  }
+  // The white backing card behind every logo (added 2026-12-12 round 3 for
+  // logo legibility against dark/busy backgrounds) is REMOVED again, same
+  // day, per Mike looking at a real render: "the youtube one with white
+  // logo, remove that white box... the logo is totally gone now buried in
+  // that white box." For agents with a small or thin-lined logo mark, the
+  // hard-edged white rectangle drew more attention to itself than the
+  // logo did, making the logo read as *less* visible, not more — the
+  // opposite of the intent. Back to drawing the logo directly, no backing
+  // card, like every version before this one.
+  //
   // Divider + logo, right side of the given box — shared by bold-split and
   // photo-backdrop (the two templates with a right-hand logo column).
   function drawDividerAndLogo(zoneX: number, zoneY: number, zoneW: number, zoneH: number) {
@@ -539,12 +568,7 @@ async function renderYouTubeBannerDeterministic(opts: {
     ctx.lineTo(zoneX, zoneY + zoneH - 36);
     ctx.stroke();
     ctx.restore();
-    const logoX = zoneX + 36;
-    const logoY = zoneY + 16;
-    const logoW = zoneW - 36;
-    const logoH = zoneH - 32;
-    drawLogoChip(logoX, logoY, logoW, logoH);
-    drawImageContain(ctx, cleanLogo as DrawableImage, logoX, logoY, logoW, logoH);
+    drawImageContain(ctx, cleanLogo as DrawableImage, zoneX + 36, zoneY + 16, zoneW - 36, zoneH - 32);
   }
 
   const name = opts.name.trim() || "Your Name";
@@ -554,236 +578,136 @@ async function renderYouTubeBannerDeterministic(opts: {
   const website = opts.website.trim();
   const license = opts.licenseNumber.trim();
 
-  if (isCutout) {
-    // ---- cutout-spotlight: the person in the MIDDLE ----
-    // Per Mike: "the cutout was supposed to be the person in the middle."
-    // The background itself (buildYouTubeBannerBackgroundPrompt /
-    // YOUTUBE_BACKGROUND_TEMPLATE_BRIEFS, updated alongside this) now asks
-    // the model to center the cutout figure instead of bleeding it to the
-    // right edge. This compositor can't know the AI's exact placement
-    // (that's the one thing it never guesses on), so it reserves a middle
-    // band for the person and flanks it with two independently-centered
-    // text columns — name/tagline on the left, contact info on the right —
-    // both safely inside the box regardless of exactly where the figure
-    // landed.
-    if (cleanLogo) {
-      const pad = 24;
-      const logoW = Math.max(0, boxX - pad * 2);
-      drawLogoChip(pad, boxY, logoW, boxH);
-      drawImageContain(ctx, cleanLogo, pad, boxY, logoW, boxH);
+  if (!isCenter) {
+    // ---- headshot-left ----
+    // REBUILT 2026-12-12 — consolidates the old bold-split, photo-backdrop,
+    // and centered-minimal into ONE layout, per Mike: "there's not really
+    // too much difference between the bold editorial and photo backdrop...
+    // why don't we just make this really simple?" No card, no decorative
+    // corner shapes — the mode-appropriate background art itself (see
+    // YOUTUBE_BACKGROUND_MODE_BRIEFS in voice-dna.ts) carries the look, and
+    // the headshot/text are sized to actually command the box:
+    //
+    // FIXED 2026-12-12 — per Mike, told directly to test this live and
+    // report back: "the circle image of the headshot should touch the very
+    // top and bottom of that box... we're either giving you imagery and
+    // output that is way too small... let's just use the full space we're
+    // allowed to." The headshot diameter below (392px) is sized against the
+    // box's own 423px height on purpose — a 392px circle leaves only ~15px
+    // of margin top and bottom, i.e. it reads as filling the box's height,
+    // not floating small in the middle of it. Text uses fitLinesToWidth
+    // (above) for the same reason: it scales UP short content to actually
+    // use the available width, not just shrink long content down.
+    const padding = 40;
+    const headshotDiameter = 392;
+    const headshotGap = 56;
+    const hasHeadshot = Boolean(headshot);
+    const wantsLogoZone = Boolean(cleanLogo);
+    const logoZoneWidth = wantsLogoZone ? 380 : 0;
+    const dividerGap = wantsLogoZone ? 48 : 0;
+    const dividerX = wantsLogoZone ? boxX + boxW - padding - logoZoneWidth : 0;
+    const textZoneLeft = boxX + padding;
+    const textZoneRight = wantsLogoZone ? dividerX - dividerGap : boxX + boxW - padding;
+    const availableTextWidth = Math.max(
+      100,
+      textZoneRight - textZoneLeft - (hasHeadshot ? headshotDiameter + headshotGap : 0),
+    );
+
+    const nameAndContact: Line[] = [{ text: name, size: 84, weight: "800", color: palette.name, gapBefore: 0 }];
+    if (phone)
+      nameAndContact.push({
+        text: `CALL/TEXT ${phone}`,
+        size: 30,
+        weight: "600",
+        color: palette.contact,
+        gapBefore: 16,
+      });
+    if (email) nameAndContact.push({ text: email, size: 26, weight: "500", color: palette.sub, gapBefore: 6 });
+    if (website) nameAndContact.push({ text: website, size: 26, weight: "500", color: palette.sub, gapBefore: 6 });
+    if (license)
+      nameAndContact.push({
+        text: `License #${license}`,
+        size: 20,
+        weight: "400",
+        color: palette.subtle,
+        gapBefore: 6,
+      });
+    const scaledNameAndContact = fitLinesToWidth(nameAndContact, availableTextWidth, availableTextWidth * 0.88);
+    const taglineLines = tagline ? wrapTagline(tagline, "500", palette.tagline, 32, availableTextWidth, 18) : [];
+    const [scaledName, ...scaledContact] = scaledNameAndContact;
+    const lines: Line[] = scaledName
+      ? [scaledName, ...taglineLines, ...scaledContact]
+      : [...taglineLines, ...scaledContact];
+
+    let textLeftX = textZoneLeft;
+    if (headshot) {
+      const cx = textZoneLeft + headshotDiameter / 2;
+      const cy = boxY + boxH / 2;
+      drawHeadshotBadge(cx, cy, headshotDiameter, isDark ? "glow" : "shadow");
+      textLeftX = cx + headshotDiameter / 2 + headshotGap;
     }
+    drawTextBlock(lines, textLeftX, boxY, boxH, textZoneLeft, textZoneRight - textZoneLeft);
+    if (wantsLogoZone) drawDividerAndLogo(dividerX, boxY, logoZoneWidth, boxH);
+  } else {
+    // ---- headshot-center ----
+    // REBUILT 2026-12-12 — replaces the old cutout-spotlight. Per Mike:
+    // "cut out should just take the person's headshot and make all parts
+    // of them appear within that box." The agent's REAL uploaded photo
+    // (half/full-body header photo, or their main headshot) is placed here
+    // with drawImageContain — never cropped, only ever letterboxed — sized
+    // to nearly fill the box height, same "use the full space" standard as
+    // headshot-left, flanked by name/tagline on the left and contact info
+    // on the right, both independently width-fit the same way.
     const centerX = boxX + boxW / 2;
-    const reservedMiddle = boxW * 0.3;
+    const reservedMiddle = boxW * 0.32;
     const padding = 36;
     const leftZoneLeft = boxX + padding;
     const leftZoneRight = centerX - reservedMiddle / 2;
     const rightZoneLeft = centerX + reservedMiddle / 2;
     const rightZoneRight = boxX + boxW - padding;
 
-    const leftRaw: Line[] = [{ text: name, size: 68, weight: "800", color: "#ffffff", gapBefore: 0 }];
-    if (tagline) leftRaw.push({ text: tagline, size: 28, weight: "500", color: "#e8e8e8", gapBefore: 18 });
-    const leftLines = fitLines(leftRaw, leftZoneRight - leftZoneLeft);
-    drawTextBlock(leftLines, leftZoneLeft, boxY, boxH, leftZoneLeft, leftZoneRight - leftZoneLeft);
+    if (headshot) {
+      const photoPad = 14;
+      const rectX = leftZoneRight + (reservedMiddle - photoPad * 2 >= 0 ? photoPad : 0);
+      const rectW = Math.max(40, reservedMiddle - photoPad * 2);
+      const rectY = boxY + photoPad;
+      const rectH = Math.max(40, boxH - photoPad * 2);
+      drawImageContain(ctx, headshot, rectX, rectY, rectW, rectH);
+    }
 
+    const leftAvail = Math.max(100, leftZoneRight - leftZoneLeft);
+    const scaledName = fitLinesToWidth(
+      [{ text: name, size: 68, weight: "800", color: palette.name, gapBefore: 0 }],
+      leftAvail,
+      leftAvail * 0.88,
+    )[0];
+    const taglineLines = tagline ? wrapTagline(tagline, "500", palette.tagline, 28, leftAvail, 18) : [];
+    const leftLines: Line[] = scaledName ? [scaledName, ...taglineLines] : taglineLines;
+    drawTextBlock(leftLines, leftZoneLeft, boxY, boxH, leftZoneLeft, leftAvail);
+
+    const rightAvail = Math.max(100, rightZoneRight - rightZoneLeft);
     const rightRaw: Line[] = [];
-    if (phone) rightRaw.push({ text: `CALL/TEXT ${phone}`, size: 28, weight: "600", color: "#ffffff", gapBefore: 0 });
-    if (email) rightRaw.push({ text: email, size: 24, weight: "500", color: "#e8e8e8", gapBefore: 10 });
-    if (website) rightRaw.push({ text: website, size: 24, weight: "500", color: "#e8e8e8", gapBefore: 6 });
+    if (phone)
+      rightRaw.push({ text: `CALL/TEXT ${phone}`, size: 28, weight: "600", color: palette.contact, gapBefore: 0 });
+    if (email) rightRaw.push({ text: email, size: 24, weight: "500", color: palette.sub, gapBefore: 10 });
+    if (website) rightRaw.push({ text: website, size: 24, weight: "500", color: palette.sub, gapBefore: 6 });
     if (license)
-      rightRaw.push({ text: `License #${license}`, size: 18, weight: "400", color: "#c7c7c7", gapBefore: 6 });
+      rightRaw.push({ text: `License #${license}`, size: 18, weight: "400", color: palette.subtle, gapBefore: 6 });
     if (rightRaw.length) {
-      const rightLines = fitLines(rightRaw, rightZoneRight - rightZoneLeft);
-      drawTextBlock(rightLines, rightZoneLeft, boxY, boxH, rightZoneLeft, rightZoneRight - rightZoneLeft);
+      const rightLines = fitLinesToWidth(rightRaw, rightAvail, rightAvail * 0.88);
+      drawTextBlock(rightLines, rightZoneLeft, boxY, boxH, rightZoneLeft, rightAvail);
     }
-  } else if (opts.template === "bold-split") {
-    // ---- bold-split: the richer look Mike pointed back at, hard-pixel-safe ----
-    // Decorative-only diagonal corner shapes (no text, no critical content)
-    // — free to bleed past the safe box since nothing here needs to survive
-    // every device's crop.
-    ctx.save();
-    ctx.fillStyle = "rgba(5, 8, 14, 0.5)";
-    ctx.beginPath();
-    ctx.moveTo(0, 0);
-    ctx.lineTo(620, 0);
-    ctx.lineTo(0, 520);
-    ctx.closePath();
-    ctx.fill();
-    ctx.beginPath();
-    ctx.moveTo(YT_CANVAS_W, YT_CANVAS_H);
-    ctx.lineTo(YT_CANVAS_W - 620, YT_CANVAS_H);
-    ctx.lineTo(YT_CANVAS_W, YT_CANVAS_H - 520);
-    ctx.closePath();
-    ctx.fill();
-    ctx.strokeStyle = "rgba(226, 184, 120, 0.55)";
-    ctx.lineWidth = 3;
-    ctx.beginPath();
-    ctx.moveTo(0, 520);
-    ctx.lineTo(620, 0);
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.moveTo(YT_CANVAS_W - 620, YT_CANVAS_H);
-    ctx.lineTo(YT_CANVAS_W, YT_CANVAS_H - 520);
-    ctx.stroke();
-    ctx.restore();
 
-    const padding = 36;
-    const headshotDiameter = 330;
-    const headshotGap = 56;
-    const hasHeadshot = Boolean(headshot);
-    const wantsLogoZone = Boolean(cleanLogo);
-    const logoZoneWidth = wantsLogoZone ? 380 : 0;
-    const dividerGap = wantsLogoZone ? 44 : 0;
-    const dividerX = wantsLogoZone ? boxX + boxW - padding - logoZoneWidth : 0;
-    const textZoneLeft = boxX + padding;
-    const textZoneRight = wantsLogoZone ? dividerX - dividerGap : boxX + boxW - padding;
-
-    const raw: Line[] = [{ text: name, size: 84, weight: "800", color: "#ffffff", gapBefore: 0 }];
-    if (tagline) raw.push({ text: tagline, size: 32, weight: "500", color: "#e4d9c6", gapBefore: 18 });
-    if (phone) raw.push({ text: `CALL/TEXT ${phone}`, size: 30, weight: "600", color: "#ffffff", gapBefore: 16 });
-    if (email) raw.push({ text: email, size: 26, weight: "500", color: "#e4d9c6", gapBefore: 6 });
-    if (website) raw.push({ text: website, size: 26, weight: "500", color: "#e4d9c6", gapBefore: 6 });
-    if (license) raw.push({ text: `License #${license}`, size: 20, weight: "400", color: "#b8ad9b", gapBefore: 6 });
-
-    const availableTextWidth = textZoneRight - textZoneLeft - (hasHeadshot ? headshotDiameter + headshotGap : 0);
-    const lines = fitLines(raw, Math.max(100, availableTextWidth));
-
-    let textLeftX = textZoneLeft;
-    if (headshot) {
-      const cx = textZoneLeft + headshotDiameter / 2;
-      const cy = boxY + boxH / 2;
-      drawHeadshotBadge(cx, cy, headshotDiameter, "glow");
-      textLeftX = cx + headshotDiameter / 2 + headshotGap;
-    }
-    drawTextBlock(lines, textLeftX, boxY, boxH, textZoneLeft, textZoneRight - textZoneLeft);
-    if (wantsLogoZone) drawDividerAndLogo(dividerX, boxY, logoZoneWidth, boxH);
-  } else if (opts.template === "centered-minimal") {
-    // ---- centered-minimal: airy, no card, group centered as a whole ----
-    // Deliberately lighter/smaller than the other two — that's the point
-    // of this option (see its own brief: "clean minimal centered... tasteful,
-    // generous whitespace") — but still a confident, intentional size, not
-    // timid, and the logo (if present) gets its own small signature spot
-    // rather than being dropped.
-    //
-    // FIXED 2026-12-12 (round 3) — per Mike, on a real render: "you cannot
-    // see or read the text as it gets drowned in the image... text must be
-    // visible." This template's own background brief (see
-    // YOUTUBE_BACKGROUND_TEMPLATE_BRIEFS["centered-minimal"]) deliberately
-    // asks the AI for a LIGHT, pale, airy backdrop ("warm cream, soft sage,
-    // or pale sand") — the one genuinely light-background template of the
-    // four — but every line below was still using the same white/near-
-    // white palette written for the other three (dark) templates, so text
-    // was landing light-on-light. Switched to a dark, warm charcoal
-    // palette to actually contrast against that light background.
-    const padding = 40;
-    const headshotDiameter = 240;
-    const headshotGap = 44;
-    const hasHeadshot = Boolean(headshot);
-    const zoneLeft = boxX + padding;
-    const zoneRight = boxX + boxW - padding;
-
-    const raw: Line[] = [{ text: name, size: 66, weight: "700", color: "#241f1a", gapBefore: 0 }];
-    if (tagline) raw.push({ text: tagline, size: 27, weight: "500", color: "#4a4038", gapBefore: 16 });
-    if (phone) raw.push({ text: `CALL/TEXT ${phone}`, size: 26, weight: "600", color: "#241f1a", gapBefore: 12 });
-    if (email) raw.push({ text: email, size: 23, weight: "500", color: "#4a4038", gapBefore: 6 });
-    if (website) raw.push({ text: website, size: 23, weight: "500", color: "#4a4038", gapBefore: 6 });
-    if (license) raw.push({ text: `License #${license}`, size: 17, weight: "400", color: "#7a6f63", gapBefore: 6 });
-
-    // Measure first (pass 1), then center the whole headshot+text GROUP as
-    // one unit (this is the "centered" in centered-minimal — the other two
-    // templates are deliberately left-anchored instead, see their own
-    // comments above).
-    let textBlockWidth = 0;
-    const measured = raw.map((line) => {
-      let size = line.size;
-      ctx.font = `${line.weight} ${size}px "Helvetica Neue", Arial, sans-serif`;
-      const cap = zoneRight - zoneLeft - (hasHeadshot ? headshotDiameter + headshotGap : 0);
-      while (size > 12 && ctx.measureText(line.text).width > cap) {
-        size -= 2;
-        ctx.font = `${line.weight} ${size}px "Helvetica Neue", Arial, sans-serif`;
-      }
-      const width = ctx.measureText(line.text).width;
-      textBlockWidth = Math.max(textBlockWidth, width);
-      return { ...line, size };
-    });
-    const groupWidth = (hasHeadshot ? headshotDiameter + headshotGap : 0) + textBlockWidth;
-    const groupLeftX = Math.max(zoneLeft, zoneLeft + (zoneRight - zoneLeft - groupWidth) / 2);
-
-    let textLeftX = groupLeftX;
-    if (headshot) {
-      const cx = groupLeftX + headshotDiameter / 2;
-      const cy = boxY + boxH / 2;
-      drawHeadshotBadge(cx, cy, headshotDiameter, "shadow");
-      textLeftX = cx + headshotDiameter / 2 + headshotGap;
-    }
-    drawTextBlock(measured, textLeftX, boxY, boxH, zoneLeft, zoneRight - zoneLeft);
-
+    // Logo — small, bottom-left corner of the left zone. FIXED 2026-12-12:
+    // the old version of this (the cutout-spotlight branch) drew the logo
+    // at x=24..boxX-48 — entirely OUTSIDE the safe box (boxX itself is
+    // 507), a real containment bug now fixed by keeping it fully inside
+    // leftZoneLeft, like every other logo placement in this function.
     if (cleanLogo) {
-      const logoW = 200;
+      const logoW = 180;
       const logoH = 56;
-      const logoX = boxX + boxW - padding - logoW;
-      const logoY = boxY + boxH - logoH - 8;
-      drawLogoChip(logoX, logoY, logoW, logoH);
-      drawImageContain(ctx, cleanLogo, logoX, logoY, logoW, logoH);
+      drawImageContain(ctx, cleanLogo, leftZoneLeft, boxY + boxH - logoH - 8, logoW, logoH);
     }
-  } else {
-    // ---- photo-backdrop: translucent card over the full-bleed photo ----
-    // This is the "Mike Cuevas" reference style from the previous round —
-    // kept as its own distinct option rather than applied to every
-    // template, per "the different templates are supposed to give us
-    // different versions of this."
-    const cardX = boxX;
-    const cardY = boxY;
-    const cardW = boxW;
-    const cardH = boxH;
-    const padding = 40;
-    const radius = 28;
-    ctx.save();
-    ctx.beginPath();
-    ctx.moveTo(cardX + radius, cardY);
-    ctx.arcTo(cardX + cardW, cardY, cardX + cardW, cardY + cardH, radius);
-    ctx.arcTo(cardX + cardW, cardY + cardH, cardX, cardY + cardH, radius);
-    ctx.arcTo(cardX, cardY + cardH, cardX, cardY, radius);
-    ctx.arcTo(cardX, cardY, cardX + cardW, cardY, radius);
-    ctx.closePath();
-    const grad = ctx.createLinearGradient(cardX, cardY, cardX, cardY + cardH);
-    grad.addColorStop(0, "rgba(10, 18, 34, 0.68)");
-    grad.addColorStop(1, "rgba(6, 12, 24, 0.80)");
-    ctx.fillStyle = grad;
-    ctx.fill();
-    ctx.lineWidth = 2;
-    ctx.strokeStyle = "rgba(255, 255, 255, 0.16)";
-    ctx.stroke();
-    ctx.restore();
-
-    const headshotDiameter = 268;
-    const headshotGap = 50;
-    const hasHeadshot = Boolean(headshot);
-    const wantsLogoZone = Boolean(cleanLogo);
-    const logoZoneWidth = wantsLogoZone ? 380 : 0;
-    const dividerGap = wantsLogoZone ? 44 : 0;
-    const dividerX = wantsLogoZone ? cardX + cardW - padding - logoZoneWidth : 0;
-    const textZoneLeft = cardX + padding;
-    const textZoneRight = wantsLogoZone ? dividerX - dividerGap : cardX + cardW - padding;
-
-    const raw: Line[] = [{ text: name, size: 78, weight: "800", color: "#ffffff", gapBefore: 0 }];
-    if (tagline) raw.push({ text: tagline, size: 30, weight: "500", color: "#d7dbe3", gapBefore: 18 });
-    if (phone) raw.push({ text: `CALL/TEXT ${phone}`, size: 28, weight: "600", color: "#ffffff", gapBefore: 14 });
-    if (email) raw.push({ text: email, size: 26, weight: "500", color: "#d7dbe3", gapBefore: 6 });
-    if (website) raw.push({ text: website, size: 26, weight: "500", color: "#d7dbe3", gapBefore: 6 });
-    if (license) raw.push({ text: `License #${license}`, size: 20, weight: "400", color: "#9aa1ad", gapBefore: 6 });
-
-    const availableTextWidth = textZoneRight - textZoneLeft - (hasHeadshot ? headshotDiameter + headshotGap : 0);
-    const lines = fitLines(raw, Math.max(100, availableTextWidth));
-
-    let textLeftX = textZoneLeft;
-    if (headshot) {
-      const cx = textZoneLeft + headshotDiameter / 2;
-      const cy = cardY + cardH / 2;
-      drawHeadshotBadge(cx, cy, headshotDiameter, "ring");
-      textLeftX = cx + headshotDiameter / 2 + headshotGap;
-    }
-    drawTextBlock(lines, textLeftX, cardY, cardH, textZoneLeft, textZoneRight - textZoneLeft);
-    if (wantsLogoZone) drawDividerAndLogo(dividerX, cardY, logoZoneWidth, cardH);
   }
 
   // Subscribe callout — RESTORED 2026-12-12 per Mike: "now we would just add
@@ -1242,6 +1166,11 @@ function VoiceWorkspace({
   // photo text-overlay tool already uses, just drawing a banner layout
   // instead of overlaid text.
   const [graphicTemplate, setGraphicTemplate] = useState<BrandGraphicTemplate>("bold-split");
+  // YouTube-only simplification (2026-12-12) — independent of graphicTemplate
+  // above, which now drives the Facebook cover picker ONLY. See the
+  // YoutubeBannerLayout/YoutubeBannerMode comment in voice-dna.ts.
+  const [youtubeLayout, setYoutubeLayout] = useState<YoutubeBannerLayout>("headshot-left");
+  const [youtubeMode, setYoutubeMode] = useState<YoutubeBannerMode>("dark");
   const [graphicTagline, setGraphicTagline] = useState<string | null>(null);
   const [graphicGenerating, setGraphicGenerating] = useState(false);
   const [graphicError, setGraphicError] = useState<string | null>(null);
@@ -1807,7 +1736,8 @@ function VoiceWorkspace({
     const tagline = (graphicTagline ?? "Real Estate Agent").trim() || "Real Estate Agent";
     const blob = await renderYouTubeBannerDeterministic({
       backgroundUrl,
-      template: graphicTemplate,
+      layout: youtubeLayout,
+      mode: youtubeMode,
       name: basics.fullName,
       tagline,
       phone: basics.phone,
@@ -1851,7 +1781,7 @@ function VoiceWorkspace({
           },
         }),
         generateYouTubeBannerBackground({
-          data: { agentId, template: graphicTemplate, backgroundImageUrl, headshotOverrideUrl: selectedHeaderPhoto },
+          data: { agentId, mode: youtubeMode, backgroundImageUrl },
         }),
       ]);
       const errors: string[] = [];
@@ -1954,9 +1884,8 @@ function VoiceWorkspace({
           generateYouTubeBannerBackground({
             data: {
               agentId,
-              template: graphicTemplate,
+              mode: youtubeMode,
               backgroundImageUrl: selectedBackgroundImage,
-              headshotOverrideUrl: selectedHeaderPhoto,
               refinementNote: effectiveNote,
               baseImageUrl: ytBackgroundUrl,
             },
@@ -3721,7 +3650,7 @@ function VoiceWorkspace({
                 <p className="mt-3 text-xs text-destructive">Upload a headshot in the section above first.</p>
               )}
               <div className="mt-4">
-                <span className="text-xs font-medium text-muted-foreground">Style</span>
+                <span className="text-xs font-medium text-muted-foreground">Facebook cover style</span>
                 <div className="mt-1.5 flex flex-wrap gap-1 rounded-full border border-border bg-glass p-1 backdrop-blur-xl w-fit">
                   {(
                     [
@@ -3747,6 +3676,47 @@ function VoiceWorkspace({
                           : t === "centered-minimal"
                             ? "Clean minimal"
                             : "Cutout spotlight"}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              {/* YouTube banner layout + mode (2026-12-12) — independent of
+              the Facebook style picker above. Collapsed from 4 named
+              templates to 2 layouts x 2 color modes, per Mike: "Dark, you
+              have headshot to the left, and then headshot in the middle...
+              there's a light and dark version of each." */}
+              <div className="mt-4">
+                <span className="text-xs font-medium text-muted-foreground">YouTube banner layout</span>
+                <div className="mt-1.5 flex flex-wrap gap-1 rounded-full border border-border bg-glass p-1 backdrop-blur-xl w-fit">
+                  {(["headshot-left", "headshot-center"] as const satisfies YoutubeBannerLayout[]).map((l) => (
+                    <button
+                      key={l}
+                      onClick={() => setYoutubeLayout(l)}
+                      className={`rounded-full px-4 py-1.5 text-sm font-medium transition-colors ${
+                        youtubeLayout === l
+                          ? "bg-secondary text-foreground"
+                          : "text-muted-foreground hover:text-foreground"
+                      }`}
+                    >
+                      {l === "headshot-left" ? "Headshot left" : "Headshot center"}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div className="mt-4">
+                <span className="text-xs font-medium text-muted-foreground">YouTube background mode</span>
+                <div className="mt-1.5 flex flex-wrap gap-1 rounded-full border border-border bg-glass p-1 backdrop-blur-xl w-fit">
+                  {(["dark", "light"] as const satisfies YoutubeBannerMode[]).map((m) => (
+                    <button
+                      key={m}
+                      onClick={() => setYoutubeMode(m)}
+                      className={`rounded-full px-4 py-1.5 text-sm font-medium transition-colors ${
+                        youtubeMode === m
+                          ? "bg-secondary text-foreground"
+                          : "text-muted-foreground hover:text-foreground"
+                      }`}
+                    >
+                      {m === "dark" ? "Dark" : "Light"}
                     </button>
                   ))}
                 </div>
@@ -3877,9 +3847,10 @@ function VoiceWorkspace({
                   </label>
                 </div>
                 <p className="mt-1.5 text-[11px] text-muted-foreground">
-                  Which photo of you is used as the main picture on the banner. Defaults to your main headshot above —
-                  upload a different one (like a half or full-body shot) if you want to use something else, especially
-                  for Cutout spotlight.
+                  Which photo of you is used as the main picture on both the Facebook cover and the YouTube banner.
+                  Defaults to your main headshot above — upload a different one (like a half or full-body shot) if you
+                  want to use something else, especially for Facebook's Cutout spotlight style or YouTube's Headshot
+                  center layout.
                 </p>
               </div>
               <div className="mt-4 flex items-center gap-3">

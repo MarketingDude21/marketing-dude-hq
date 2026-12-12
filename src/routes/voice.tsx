@@ -353,150 +353,363 @@ async function renderYouTubeBannerDeterministic(opts: {
   const canvas = document.createElement("canvas");
   canvas.width = YT_CANVAS_W;
   canvas.height = YT_CANVAS_H;
-  const ctx = canvas.getContext("2d");
-  if (!ctx) throw new Error("Couldn't prepare this graphic.");
+  const ctx2d = canvas.getContext("2d");
+  if (!ctx2d) throw new Error("Couldn't prepare this graphic.");
+  // Re-bound as a non-null `const` so the helper functions declared below
+  // (which close over it) see a non-nullable type — TS can't otherwise
+  // prove a hoisted `function` declaration won't run after some later
+  // reassignment, even though this is a `const` that's never reassigned.
+  const ctx: CanvasRenderingContext2D = ctx2d;
 
   const background = await loadImage(opts.backgroundUrl);
   drawImageCover(ctx, background, 0, 0, YT_CANVAS_W, YT_CANVAS_H);
 
-  // cutout-spotlight already has the agent's own stylized figure baked into
-  // the background (that's the template's whole identity) — no separate
-  // circular headshot badge on top of it for that one template.
-  const wantsHeadshotBadge = opts.template !== "cutout-spotlight" && Boolean(opts.headshotUrl);
+  // REBUILT AGAIN 2026-12-12 (round 2) — per Mike, after sending back an
+  // older AI-drawn banner he actually liked ("this design was nice, it was
+  // just outside the margins of the red box so was getting cut off when
+  // viewed publicly") plus: make it fill the box more (less dead space),
+  // make the 4 templates genuinely different "options" instead of 3 of
+  // them being identical, put the cutout-spotlight person in the MIDDLE
+  // instead of off to one side, and bring the Subscribe badge back
+  // (outside the red box, desktop-only band — never gone for good, Mike
+  // just wanted it as a planned fixture again). Measured that reference
+  // banner directly against the real safe-box coordinates: its glowing
+  // headshot ring started ~80px above YT_SAFE_Y and its logo lockup ran
+  // past YT_SAFE_RIGHT — exactly the kind of AI-guessed placement the
+  // deterministic compositor exists to prevent. So this keeps that
+  // banner's VISUAL LANGUAGE (glow-ring headshot, bold name, divider +
+  // logo) but every pixel of it is computed against YT_SAFE_*, never
+  // guessed by a model.
+  const isCutout = opts.template === "cutout-spotlight";
+  const wantsHeadshotBadge = !isCutout && Boolean(opts.headshotUrl);
   const [logo, headshot] = await Promise.all([
     opts.logoUrl ? loadImage(opts.logoUrl).catch(() => null) : Promise.resolve(null),
     wantsHeadshotBadge ? loadImage(opts.headshotUrl as string).catch(() => null) : Promise.resolve(null),
   ]);
+  const cleanLogo = logo ? stripFlatBackground(logo) : null;
 
-  // Logo — left of the safe box entirely, in the desktop-only band, never
-  // inside the all-devices box. Per Mike's own screenshot: "the left-hand
-  // side of the logo looks fine" — it's fine specifically because it sits
-  // out there, not crowded in with everything else.
-  if (logo) {
-    const pad = 24;
-    const cleanLogo = stripFlatBackground(logo);
-    drawImageContain(ctx, cleanLogo, pad, YT_SAFE_Y, Math.max(0, YT_SAFE_X - pad * 2), YT_SAFE_H);
-  }
+  const boxX = YT_SAFE_X;
+  const boxY = YT_SAFE_Y;
+  const boxW = YT_SAFE_W;
+  const boxH = YT_SAFE_H;
 
-  // Headshot + text cluster — CENTERED AS ONE GROUP (2026-12-11) within the
-  // safe box, replacing the flush-left anchor from earlier today. Per Mike,
-  // against the real live banner: "this is not centered... all we needed to
-  // do was shrink the size." The earlier fixed-left-margin version shrunk
-  // the content correctly (nothing cuts off) but anchored it hard against
-  // the safe box's own left edge, which left a large, lopsided dead gap
-  // between the end of the text and the Subscribe badge — exactly what
-  // reads as "not centered," and nothing like the balanced, filled
-  // composition of the reference banner Mike sent (MR DFW's Dallas
-  // Relocation Guide channel). This keeps the same hard-pixel-safe-area
-  // math the deterministic compositor exists for in the first place (see
-  // this function's own header comment — Mike explicitly killed the
-  // AI-drawn version because it kept guessing wrong against YouTube's real
-  // safe box), it just centers the GROUP instead of left-anchoring it: pass
-  // 1 measures the real rendered width of the headshot+text cluster at its
-  // final (shrink-to-fit) font sizes, pass 2 positions that measured-width
-  // cluster centered in the safe box, then draws it. Nothing here is a
-  // guess — every position is computed from a real ctx.measureText call
-  // against the actual text that will render.
-  //
-  // Sizes also bumped up (headshot 132->160, name 52->64, tagline/phone
-  // 22->26, email/website 20->24, license 16->18) now that measuring the
-  // real total block height against the real 423px-tall safe box shows
-  // roughly 165px of vertical headroom was sitting unused at the smaller
-  // sizes — the earlier shrink pass (same day, per Mike's "make it smaller"
-  // round) wasn't wrong, it just undershot how much room was actually
-  // available once centered as a tighter group instead of a sparse
-  // left-anchored one. The per-line shrink-to-fit safety net below is
-  // untouched, so a longer name/tagline on a different agent still
-  // guarantees no cutoff, same as before.
-  const headshotDiameter = 160;
-  const headshotGap = 44;
-  const hasHeadshot = Boolean(headshot);
-
-  const rawLines: { text: string; size: number; weight: string; color: string; gapBefore: number }[] = [];
-  rawLines.push({ text: opts.name.trim() || "Your Name", size: 64, weight: "800", color: "#ffffff", gapBefore: 0 });
-  if (opts.tagline.trim())
-    rawLines.push({ text: opts.tagline.trim(), size: 26, weight: "500", color: "#e8e8e8", gapBefore: 18 });
-  if (opts.phone.trim())
-    rawLines.push({ text: `CALL/TEXT ${opts.phone.trim()}`, size: 26, weight: "600", color: "#ffffff", gapBefore: 8 });
-  if (opts.email.trim())
-    rawLines.push({ text: opts.email.trim(), size: 24, weight: "500", color: "#e8e8e8", gapBefore: 6 });
-  if (opts.website.trim())
-    rawLines.push({ text: opts.website.trim(), size: 24, weight: "500", color: "#e8e8e8", gapBefore: 6 });
-  if (opts.licenseNumber.trim())
-    rawLines.push({
-      text: `License #${opts.licenseNumber.trim()}`,
-      size: 18,
-      weight: "400",
-      color: "#c7c7c7",
-      gapBefore: 6,
-    });
-
+  // ---- shared helpers (every template below uses these) ----
   const lineHeight = (size: number) => Math.round(size * 1.15);
-  // cutout-spotlight has no headshot circle eating into the box's width, but
-  // it does have the agent's own figure baked into the background on the
-  // right side of the frame — the text cluster is centered within its own
-  // left-hand zone only (never the whole safe box) so it can never run into
-  // them, same boundary as before.
-  const isCutout = opts.template === "cutout-spotlight";
-  const textZoneLeft = YT_SAFE_X;
-  const textZoneRight = isCutout ? YT_SAFE_X + YT_SAFE_W * 0.56 : YT_SAFE_RIGHT - 24;
-  const maxTextWidth = Math.max(100, textZoneRight - textZoneLeft - (hasHeadshot ? headshotDiameter + headshotGap : 0));
-
-  // PASS 1 — measure. Shrink each line to fit maxTextWidth exactly like
-  // before, but now purely to find real widths/sizes; nothing is drawn yet.
-  let textBlockWidth = 0;
-  const lines = rawLines.map((line) => {
-    let size = line.size;
-    ctx.font = `${line.weight} ${size}px "Helvetica Neue", Arial, sans-serif`;
-    while (size > 12 && ctx.measureText(line.text).width > maxTextWidth) {
-      size -= 2;
+  type Line = { text: string; size: number; weight: string; color: string; gapBefore: number };
+  // Shrink each line to fit maxWidth (12px floor) — a short line is
+  // untouched, only genuinely long text actually shrinks. Same safety net
+  // every version of this function has had.
+  function fitLines(raw: Line[], maxWidth: number): Line[] {
+    return raw.map((line) => {
+      let size = line.size;
       ctx.font = `${line.weight} ${size}px "Helvetica Neue", Arial, sans-serif`;
+      while (size > 12 && ctx.measureText(line.text).width > maxWidth) {
+        size -= 2;
+        ctx.font = `${line.weight} ${size}px "Helvetica Neue", Arial, sans-serif`;
+      }
+      return { ...line, size };
+    });
+  }
+  function totalHeightOf(lines: Line[]): number {
+    return lines.reduce((sum, l) => sum + l.gapBefore + lineHeight(l.size), 0);
+  }
+  // Draws a left-anchored block, vertically centered in [zoneY, zoneY+zoneH].
+  // Hard-clipped to [clipX, clipX+clipW] — the per-line shrink above has a
+  // 12px floor, so a genuinely pathological combination (very long tagline
+  // + long email + license, all on one agent) can still measure wider than
+  // maxWidth even at the smallest allowed size. Found exactly this on the
+  // standing worst-case stress test: the tagline's tail ran into the logo.
+  // Clipping means that rare case trims a few trailing characters instead
+  // of visually colliding with whatever sits to its right — every
+  // realistic agent's content fits with room to spare and never touches
+  // this clip at all.
+  function drawTextBlock(lines: Line[], x: number, zoneY: number, zoneH: number, clipX: number, clipW: number) {
+    const h = totalHeightOf(lines);
+    let y = zoneY + Math.max(0, (zoneH - h) / 2);
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(clipX, zoneY, clipW, zoneH);
+    ctx.clip();
+    for (const line of lines) {
+      y += line.gapBefore;
+      y += lineHeight(line.size);
+      ctx.font = `${line.weight} ${line.size}px "Helvetica Neue", Arial, sans-serif`;
+      ctx.fillStyle = line.color;
+      ctx.textBaseline = "alphabetic";
+      ctx.fillText(line.text, x, y - lineHeight(line.size) + line.size);
     }
-    const width = ctx.measureText(line.text).width;
-    textBlockWidth = Math.max(textBlockWidth, width);
-    return { ...line, size, width };
-  });
-
-  // PASS 2 — position the measured cluster. Centered within the whole safe
-  // box for the headshot templates; centered within just the left-hand text
-  // zone for cutout-spotlight (there's no headshot circle to include there).
-  const groupWidth = (hasHeadshot ? headshotDiameter + headshotGap : 0) + textBlockWidth;
-  const zoneForCentering = isCutout
-    ? { left: textZoneLeft, width: textZoneRight - textZoneLeft }
-    : { left: YT_SAFE_X, width: YT_SAFE_W };
-  const groupLeftX = Math.max(
-    zoneForCentering.left,
-    Math.min(zoneForCentering.left + (zoneForCentering.width - groupWidth) / 2, textZoneRight - groupWidth),
-  );
-
-  let textLeftX = groupLeftX;
-  if (headshot) {
-    const cx = groupLeftX + headshotDiameter / 2;
-    const cy = YT_SAFE_Y + YT_SAFE_H / 2;
-    drawCircleClipped(ctx, headshot, cx, cy, headshotDiameter / 2);
-    textLeftX = cx + headshotDiameter / 2 + headshotGap;
+    ctx.restore();
+  }
+  function drawHeadshotBadge(cx: number, cy: number, diameter: number, style: "glow" | "ring" | "shadow") {
+    if (!headshot) return;
+    ctx.save();
+    if (style === "glow") {
+      ctx.shadowColor = "rgba(226, 184, 120, 0.85)";
+      ctx.shadowBlur = 22;
+      ctx.beginPath();
+      ctx.arc(cx, cy, diameter / 2 + 6, 0, Math.PI * 2);
+      ctx.strokeStyle = "rgba(226, 184, 120, 0.95)";
+      ctx.lineWidth = 6;
+      ctx.stroke();
+    } else if (style === "shadow") {
+      ctx.shadowColor = "rgba(0, 0, 0, 0.3)";
+      ctx.shadowBlur = 18;
+      ctx.beginPath();
+      ctx.arc(cx, cy, diameter / 2 + 4, 0, Math.PI * 2);
+      ctx.fillStyle = "rgba(255, 255, 255, 0.92)";
+      ctx.fill();
+    } else {
+      ctx.beginPath();
+      ctx.arc(cx, cy, diameter / 2 + 5, 0, Math.PI * 2);
+      ctx.fillStyle = "rgba(255, 255, 255, 0.9)";
+      ctx.fill();
+    }
+    ctx.restore();
+    drawCircleClipped(ctx, headshot, cx, cy, diameter / 2);
+  }
+  // Divider + logo, right side of the given box — shared by bold-split and
+  // photo-backdrop (the two templates with a right-hand logo column).
+  function drawDividerAndLogo(zoneX: number, zoneY: number, zoneW: number, zoneH: number) {
+    if (!cleanLogo) return;
+    ctx.save();
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.22)";
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(zoneX, zoneY + 36);
+    ctx.lineTo(zoneX, zoneY + zoneH - 36);
+    ctx.stroke();
+    ctx.restore();
+    drawImageContain(ctx, cleanLogo as DrawableImage, zoneX + 36, zoneY + 16, zoneW - 36, zoneH - 32);
   }
 
-  const totalHeight = lines.reduce((sum, l) => sum + l.gapBefore + lineHeight(l.size), 0);
-  let y = YT_SAFE_Y + Math.max(0, (YT_SAFE_H - totalHeight) / 2);
+  const name = opts.name.trim() || "Your Name";
+  const tagline = opts.tagline.trim();
+  const phone = opts.phone.trim();
+  const email = opts.email.trim();
+  const website = opts.website.trim();
+  const license = opts.licenseNumber.trim();
 
-  for (const line of lines) {
-    y += line.gapBefore;
-    y += lineHeight(line.size);
-    ctx.font = `${line.weight} ${line.size}px "Helvetica Neue", Arial, sans-serif`;
-    ctx.fillStyle = line.color;
-    ctx.textBaseline = "alphabetic";
-    ctx.fillText(line.text, textLeftX, y - lineHeight(line.size) + line.size);
+  if (isCutout) {
+    // ---- cutout-spotlight: the person in the MIDDLE ----
+    // Per Mike: "the cutout was supposed to be the person in the middle."
+    // The background itself (buildYouTubeBannerBackgroundPrompt /
+    // YOUTUBE_BACKGROUND_TEMPLATE_BRIEFS, updated alongside this) now asks
+    // the model to center the cutout figure instead of bleeding it to the
+    // right edge. This compositor can't know the AI's exact placement
+    // (that's the one thing it never guesses on), so it reserves a middle
+    // band for the person and flanks it with two independently-centered
+    // text columns — name/tagline on the left, contact info on the right —
+    // both safely inside the box regardless of exactly where the figure
+    // landed.
+    if (cleanLogo) {
+      const pad = 24;
+      drawImageContain(ctx, cleanLogo, pad, boxY, Math.max(0, boxX - pad * 2), boxH);
+    }
+    const centerX = boxX + boxW / 2;
+    const reservedMiddle = boxW * 0.3;
+    const padding = 36;
+    const leftZoneLeft = boxX + padding;
+    const leftZoneRight = centerX - reservedMiddle / 2;
+    const rightZoneLeft = centerX + reservedMiddle / 2;
+    const rightZoneRight = boxX + boxW - padding;
+
+    const leftRaw: Line[] = [{ text: name, size: 68, weight: "800", color: "#ffffff", gapBefore: 0 }];
+    if (tagline) leftRaw.push({ text: tagline, size: 28, weight: "500", color: "#e8e8e8", gapBefore: 18 });
+    const leftLines = fitLines(leftRaw, leftZoneRight - leftZoneLeft);
+    drawTextBlock(leftLines, leftZoneLeft, boxY, boxH, leftZoneLeft, leftZoneRight - leftZoneLeft);
+
+    const rightRaw: Line[] = [];
+    if (phone) rightRaw.push({ text: `CALL/TEXT ${phone}`, size: 28, weight: "600", color: "#ffffff", gapBefore: 0 });
+    if (email) rightRaw.push({ text: email, size: 24, weight: "500", color: "#e8e8e8", gapBefore: 10 });
+    if (website) rightRaw.push({ text: website, size: 24, weight: "500", color: "#e8e8e8", gapBefore: 6 });
+    if (license)
+      rightRaw.push({ text: `License #${license}`, size: 18, weight: "400", color: "#c7c7c7", gapBefore: 6 });
+    if (rightRaw.length) {
+      const rightLines = fitLines(rightRaw, rightZoneRight - rightZoneLeft);
+      drawTextBlock(rightLines, rightZoneLeft, boxY, boxH, rightZoneLeft, rightZoneRight - rightZoneLeft);
+    }
+  } else if (opts.template === "bold-split") {
+    // ---- bold-split: the richer look Mike pointed back at, hard-pixel-safe ----
+    // Decorative-only diagonal corner shapes (no text, no critical content)
+    // — free to bleed past the safe box since nothing here needs to survive
+    // every device's crop.
+    ctx.save();
+    ctx.fillStyle = "rgba(5, 8, 14, 0.5)";
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(620, 0);
+    ctx.lineTo(0, 520);
+    ctx.closePath();
+    ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo(YT_CANVAS_W, YT_CANVAS_H);
+    ctx.lineTo(YT_CANVAS_W - 620, YT_CANVAS_H);
+    ctx.lineTo(YT_CANVAS_W, YT_CANVAS_H - 520);
+    ctx.closePath();
+    ctx.fill();
+    ctx.strokeStyle = "rgba(226, 184, 120, 0.55)";
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(0, 520);
+    ctx.lineTo(620, 0);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(YT_CANVAS_W - 620, YT_CANVAS_H);
+    ctx.lineTo(YT_CANVAS_W, YT_CANVAS_H - 520);
+    ctx.stroke();
+    ctx.restore();
+
+    const padding = 36;
+    const headshotDiameter = 330;
+    const headshotGap = 56;
+    const hasHeadshot = Boolean(headshot);
+    const wantsLogoZone = Boolean(cleanLogo);
+    const logoZoneWidth = wantsLogoZone ? 380 : 0;
+    const dividerGap = wantsLogoZone ? 44 : 0;
+    const dividerX = wantsLogoZone ? boxX + boxW - padding - logoZoneWidth : 0;
+    const textZoneLeft = boxX + padding;
+    const textZoneRight = wantsLogoZone ? dividerX - dividerGap : boxX + boxW - padding;
+
+    const raw: Line[] = [{ text: name, size: 84, weight: "800", color: "#ffffff", gapBefore: 0 }];
+    if (tagline) raw.push({ text: tagline, size: 32, weight: "500", color: "#e4d9c6", gapBefore: 18 });
+    if (phone) raw.push({ text: `CALL/TEXT ${phone}`, size: 30, weight: "600", color: "#ffffff", gapBefore: 16 });
+    if (email) raw.push({ text: email, size: 26, weight: "500", color: "#e4d9c6", gapBefore: 6 });
+    if (website) raw.push({ text: website, size: 26, weight: "500", color: "#e4d9c6", gapBefore: 6 });
+    if (license) raw.push({ text: `License #${license}`, size: 20, weight: "400", color: "#b8ad9b", gapBefore: 6 });
+
+    const availableTextWidth = textZoneRight - textZoneLeft - (hasHeadshot ? headshotDiameter + headshotGap : 0);
+    const lines = fitLines(raw, Math.max(100, availableTextWidth));
+
+    let textLeftX = textZoneLeft;
+    if (headshot) {
+      const cx = textZoneLeft + headshotDiameter / 2;
+      const cy = boxY + boxH / 2;
+      drawHeadshotBadge(cx, cy, headshotDiameter, "glow");
+      textLeftX = cx + headshotDiameter / 2 + headshotGap;
+    }
+    drawTextBlock(lines, textLeftX, boxY, boxH, textZoneLeft, textZoneRight - textZoneLeft);
+    if (wantsLogoZone) drawDividerAndLogo(dividerX, boxY, logoZoneWidth, boxH);
+  } else if (opts.template === "centered-minimal") {
+    // ---- centered-minimal: airy, no card, group centered as a whole ----
+    // Deliberately lighter/smaller than the other two — that's the point
+    // of this option (see its own brief: "clean minimal centered... tasteful,
+    // generous whitespace") — but still a confident, intentional size, not
+    // timid, and the logo (if present) gets its own small signature spot
+    // rather than being dropped.
+    const padding = 40;
+    const headshotDiameter = 240;
+    const headshotGap = 44;
+    const hasHeadshot = Boolean(headshot);
+    const zoneLeft = boxX + padding;
+    const zoneRight = boxX + boxW - padding;
+
+    const raw: Line[] = [{ text: name, size: 66, weight: "700", color: "#ffffff", gapBefore: 0 }];
+    if (tagline) raw.push({ text: tagline, size: 27, weight: "500", color: "#e8e8e8", gapBefore: 16 });
+    if (phone) raw.push({ text: `CALL/TEXT ${phone}`, size: 26, weight: "600", color: "#ffffff", gapBefore: 12 });
+    if (email) raw.push({ text: email, size: 23, weight: "500", color: "#e8e8e8", gapBefore: 6 });
+    if (website) raw.push({ text: website, size: 23, weight: "500", color: "#e8e8e8", gapBefore: 6 });
+    if (license) raw.push({ text: `License #${license}`, size: 17, weight: "400", color: "#c7c7c7", gapBefore: 6 });
+
+    // Measure first (pass 1), then center the whole headshot+text GROUP as
+    // one unit (this is the "centered" in centered-minimal — the other two
+    // templates are deliberately left-anchored instead, see their own
+    // comments above).
+    let textBlockWidth = 0;
+    const measured = raw.map((line) => {
+      let size = line.size;
+      ctx.font = `${line.weight} ${size}px "Helvetica Neue", Arial, sans-serif`;
+      const cap = zoneRight - zoneLeft - (hasHeadshot ? headshotDiameter + headshotGap : 0);
+      while (size > 12 && ctx.measureText(line.text).width > cap) {
+        size -= 2;
+        ctx.font = `${line.weight} ${size}px "Helvetica Neue", Arial, sans-serif`;
+      }
+      const width = ctx.measureText(line.text).width;
+      textBlockWidth = Math.max(textBlockWidth, width);
+      return { ...line, size };
+    });
+    const groupWidth = (hasHeadshot ? headshotDiameter + headshotGap : 0) + textBlockWidth;
+    const groupLeftX = Math.max(zoneLeft, zoneLeft + (zoneRight - zoneLeft - groupWidth) / 2);
+
+    let textLeftX = groupLeftX;
+    if (headshot) {
+      const cx = groupLeftX + headshotDiameter / 2;
+      const cy = boxY + boxH / 2;
+      drawHeadshotBadge(cx, cy, headshotDiameter, "shadow");
+      textLeftX = cx + headshotDiameter / 2 + headshotGap;
+    }
+    drawTextBlock(measured, textLeftX, boxY, boxH, zoneLeft, zoneRight - zoneLeft);
+
+    if (cleanLogo) {
+      const logoW = 200;
+      const logoH = 56;
+      drawImageContain(ctx, cleanLogo, boxX + boxW - padding - logoW, boxY + boxH - logoH - 8, logoW, logoH);
+    }
+  } else {
+    // ---- photo-backdrop: translucent card over the full-bleed photo ----
+    // This is the "Mike Cuevas" reference style from the previous round —
+    // kept as its own distinct option rather than applied to every
+    // template, per "the different templates are supposed to give us
+    // different versions of this."
+    const cardX = boxX;
+    const cardY = boxY;
+    const cardW = boxW;
+    const cardH = boxH;
+    const padding = 40;
+    const radius = 28;
+    ctx.save();
+    ctx.beginPath();
+    ctx.moveTo(cardX + radius, cardY);
+    ctx.arcTo(cardX + cardW, cardY, cardX + cardW, cardY + cardH, radius);
+    ctx.arcTo(cardX + cardW, cardY + cardH, cardX, cardY + cardH, radius);
+    ctx.arcTo(cardX, cardY + cardH, cardX, cardY, radius);
+    ctx.arcTo(cardX, cardY, cardX + cardW, cardY, radius);
+    ctx.closePath();
+    const grad = ctx.createLinearGradient(cardX, cardY, cardX, cardY + cardH);
+    grad.addColorStop(0, "rgba(10, 18, 34, 0.68)");
+    grad.addColorStop(1, "rgba(6, 12, 24, 0.80)");
+    ctx.fillStyle = grad;
+    ctx.fill();
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.16)";
+    ctx.stroke();
+    ctx.restore();
+
+    const headshotDiameter = 268;
+    const headshotGap = 50;
+    const hasHeadshot = Boolean(headshot);
+    const wantsLogoZone = Boolean(cleanLogo);
+    const logoZoneWidth = wantsLogoZone ? 380 : 0;
+    const dividerGap = wantsLogoZone ? 44 : 0;
+    const dividerX = wantsLogoZone ? cardX + cardW - padding - logoZoneWidth : 0;
+    const textZoneLeft = cardX + padding;
+    const textZoneRight = wantsLogoZone ? dividerX - dividerGap : cardX + cardW - padding;
+
+    const raw: Line[] = [{ text: name, size: 78, weight: "800", color: "#ffffff", gapBefore: 0 }];
+    if (tagline) raw.push({ text: tagline, size: 30, weight: "500", color: "#d7dbe3", gapBefore: 18 });
+    if (phone) raw.push({ text: `CALL/TEXT ${phone}`, size: 28, weight: "600", color: "#ffffff", gapBefore: 14 });
+    if (email) raw.push({ text: email, size: 26, weight: "500", color: "#d7dbe3", gapBefore: 6 });
+    if (website) raw.push({ text: website, size: 26, weight: "500", color: "#d7dbe3", gapBefore: 6 });
+    if (license) raw.push({ text: `License #${license}`, size: 20, weight: "400", color: "#9aa1ad", gapBefore: 6 });
+
+    const availableTextWidth = textZoneRight - textZoneLeft - (hasHeadshot ? headshotDiameter + headshotGap : 0);
+    const lines = fitLines(raw, Math.max(100, availableTextWidth));
+
+    let textLeftX = textZoneLeft;
+    if (headshot) {
+      const cx = textZoneLeft + headshotDiameter / 2;
+      const cy = cardY + cardH / 2;
+      drawHeadshotBadge(cx, cy, headshotDiameter, "ring");
+      textLeftX = cx + headshotDiameter / 2 + headshotGap;
+    }
+    drawTextBlock(lines, textLeftX, cardY, cardH, textZoneLeft, textZoneRight - textZoneLeft);
+    if (wantsLogoZone) drawDividerAndLogo(dividerX, cardY, logoZoneWidth, cardH);
   }
 
-  // Subscribe callout — entirely inside the wider "visible on desktop" band,
-  // clear of the all-devices safe box, same vertical band. Per Mike: this is
-  // the one thing allowed out there, but it has to actually stay inside
-  // that outer band and never cross back into the all-devices box. SHRUNK +
-  // MOVED RIGHT (2026-12-11) — per Mike's real screenshot, this was reading
-  // as crossing back into the safe box: a bigger minimum clearance off
-  // YT_SAFE_RIGHT (56px, up from 24px) plus a smaller badge so there's
-  // real, visible daylight between the two boxes, not just a few px.
+  // Subscribe callout — RESTORED 2026-12-12 per Mike: "now we would just add
+  // the Subscribe button which would appear outside the red box but
+  // viewable on a desktop." Entirely inside the wider "visible on desktop"
+  // band, clear of the all-devices safe box, same vertical band, same
+  // placement math as every round before it was briefly removed last round.
   const subW = 260;
   const subH = 120;
   const subX = YT_SAFE_RIGHT + Math.max(56, (YT_CANVAS_W - YT_SAFE_RIGHT - subW) / 2);

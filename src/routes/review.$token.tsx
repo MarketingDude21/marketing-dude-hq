@@ -1,3 +1,5 @@
+import { EmailInlinePhoto } from "@/components/EmailInlinePhoto";
+import { photosByLine } from "@/lib/email-photo-plan";
 import { EmailPhotoCredit } from "@/components/EmailPhotoCredit";
 import { LocalPhotoSearch } from "@/components/LocalPhotoSearch";
 import type { LocalPhoto } from "@/lib/local-letter-photos";
@@ -570,6 +572,34 @@ function MicButton({ value, onChange }: { value: string; onChange: (v: string) =
 // flow (Media Library / Google Drive / Stock Photos), each with its own
 // publishing instructions, using the token-resolved public twins of the
 // admin functions (addPublicReviewEmailPhotoFrom*, etc).
+function PublicEmailContent({ content, photos }: { content: string; photos: EmailPhoto[] }) {
+  const lines = content.split("\n");
+  const images = photos.filter((photo) => photo.mediaType !== "video");
+  const placed = photosByLine(lines, images);
+  const placedIds = new Set([...placed.values()].flat().map((photo) => photo.id));
+  const unplaced = images.filter((photo) => !placedIds.has(photo.id));
+  return (
+    <div className="text-sm leading-relaxed" data-testid="review-email-content">
+      {lines.map((line, index) => (
+        <div key={index}>
+          {line.trim() ? (
+            <p className="mb-1.5 whitespace-pre-wrap">{line}</p>
+          ) : (
+            <div className="h-2" aria-hidden="true" />
+          )}
+          {placed.get(index)?.map((photo) => <EmailInlinePhoto key={photo.id} photo={photo} />)}
+        </div>
+      ))}
+      {unplaced.length > 0 && (
+        <div className="mt-3">
+          <p className="text-xs font-semibold text-muted-foreground">Additional email photos</p>
+          {unplaced.map((photo) => <EmailInlinePhoto key={photo.id} photo={photo} />)}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function PublicEmailPhotosPanel({
   post,
   token,
@@ -1960,16 +1990,25 @@ function PublicPostCard({
             )}
           </div>
         )}
-        {post.content_type === "email" && (
-          <PublicEmailPhotosPanel
-            post={post}
-            token={token}
-            driveFolderId={driveFolderId}
-            onChanged={() => onChanged(post.id)}
-          />
+        {post.content_type === "email" ? (
+          <PublicEmailContent content={post.content} photos={post.metadata?.email_photos ?? []} />
+        ) : (
+          <p className="whitespace-pre-wrap text-sm leading-relaxed">{post.content}</p>
         )}
 
-        <p className="whitespace-pre-wrap text-sm leading-relaxed">{post.content}</p>
+        {post.content_type === "email" && (
+          <details className="mt-4 rounded-xl border border-border p-3">
+            <summary className="cursor-pointer text-sm font-semibold">Manage email photos</summary>
+            <div className="mt-3">
+              <PublicEmailPhotosPanel
+                post={post}
+                token={token}
+                driveFolderId={driveFolderId}
+                onChanged={() => onChanged(post.id)}
+              />
+            </div>
+          </details>
+        )}
 
         {post.metadata?.canva_link && (
           <>

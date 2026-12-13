@@ -32,3 +32,5 @@
 - Local Letter photos use local-letter-photos.server.ts for Commons-first, Firecrawl web fallback searches; retain source, author, license and unverified-rights warnings in previews, review links and exports. Monthly and one-off emails share the helper so their sourcing rules cannot drift.
 - The email photo picker's "Local Photos" tab (src/components/LocalPhotoSearch.tsx, used by the workspace and the review link) searches through searchLocalPhotos and saves through normalizePickedPhoto; the server, never the browser, decides whether a picked photo's reuse rights are verified. Why: it replaced the Unsplash stock search, and a browser-supplied "free to use" flag must not be trusted.
 - Rescan on a post or reel writes words only, through rescanPostUpdate and rescanAvoidNote in src/lib/rescan-concept.ts; it never changes the attached photo or video, and it passes the rejected caption and on-screen text to the writer. Why: rescan means "same media, different concept".
+
+- Review emails use photosByLine + EmailInlinePhoto. Why: match workspace placement and credits.

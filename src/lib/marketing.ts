@@ -1,6 +1,7 @@
 import { createServerFn } from "@tanstack/react-start";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
-import type { TablesInsert } from "@/integrations/supabase/types";
+import type { Json, TablesInsert } from "@/integrations/supabase/types";
+import { z } from "zod";
 // Type-only import (erased at compile time, so no runtime circularity with
 // voice-dna.ts's own `import { requireAgentAccess } from "@/lib/marketing"`)
 // — reused here so the Content Tone picker on My Brand (voice.tsx) and
@@ -10,6 +11,10 @@ import type { BrandBioTone } from "@/lib/voice-dna";
 import { carouselPickCount } from "@/lib/carousel-concept";
 import { marketUpdateDueThisMonth } from "@/lib/monthly-emails";
 import { mediaToRelease } from "@/lib/media-release";
+import { renderWidthPct, toRenderPosition } from "@/lib/overlay-render-position";
+import { musicTrackClips, musicTrackPath } from "@/lib/music-samples";
+import { editorLookSchema, parseEditorLook, type EditorLook } from "@/lib/editor-look";
+import { restoreContractions, stripQuotesKeepApostrophes } from "@/lib/overlay-text";
 import { CLAUDE_NO_PRETHINKING, claudeTokenBudget, parseMonthInfo, resumableContent } from "@/lib/claude-options";
 
 // ============================================================================
@@ -8071,7 +8076,12 @@ export function cleanOverlayLine(line: string): string {
       // a single line in the real render — exactly the kind of
       // preview/final mismatch the 2026-12-06 frame-fit fix above
       // was written to prevent.
-      .replace(/["'""]+/g, "")
+      // CHANGED 2026-12-13 per Mike's screenshot ("theyve", "Its only $10",
+      // "Im in"): this used to delete every apostrophe along with the quote
+      // marks. Apostrophes inside a word now stay, and restoreContractions
+      // below repairs lines saved before this fix.
+      .replace(/.+/s, stripQuotesKeepApostrophes)
+      .replace(/.+/s, restoreContractions)
       .replace(/\s*\/\s*/g, " ")
       // FIXED 2026-12-07 per Mike's screenshot: a rendered Reel
       // showed on-screen text reading literally "Zero budget. Best
@@ -10403,17 +10413,11 @@ function toShotstackPosition(
   col: "left" | "center" | "right";
   row: "top" | "center" | "bottom";
 } {
-  const col = xPct < 33 ? "left" : xPct > 67 ? "right" : "center";
-  const row = yPct < 33 ? "top" : yPct > 67 ? "bottom" : "center";
-  const position = SHOTSTACK_POSITIONS[`${row},${col}`] ?? "center";
-  const anchorX = col === "left" ? 10 : col === "right" ? 90 : 50;
-  const anchorY = row === "top" ? 10 : row === "bottom" ? 90 : 50;
-  // col/row added 2026-12-11, alongside shotstackTextAsset's new edge-safe
-  // sizing below — callers need to know not just WHERE this block anchors
-  // but whether that anchor is off-center at all, since an off-center
-  // anchor is exactly what needs a smaller box to keep from running past
-  // the edge it's anchored toward.
-  return { position, offset: { x: (xPct - anchorX) / 100, y: (yPct - anchorY) / 100 }, col, row };
+  // CHANGED 2026-12-13 — see toRenderPosition: always measured from the
+  // middle of the picture, so the text's center lands exactly where it was
+  // dragged in the editor. The named corners above are no longer used here.
+  const { position, offset } = toRenderPosition(xPct, yPct);
+  return { position, offset, col: "center", row: "center" };
 }
 
 // Matches the two looks the photo tool already offers (see
@@ -10472,10 +10476,10 @@ function shotstackTextAsset(
   // actually matches what comes out.
   const fontSize = Math.max(24, Math.round((outputWidthPx || 1280) * 0.065 * Math.min(3, Math.max(0.4, scale || 1))));
   const cssByStyle: Record<"white" | "box" | "yellow" | "outline", string> = {
-    white: `p { font-family: Arial, sans-serif; font-weight: 800; font-size: ${fontSize}px; color: #ffffff; text-shadow: 0 2px 10px rgba(0,0,0,0.85); text-align: center; }`,
-    box: `p { font-family: Arial, sans-serif; font-weight: 800; font-size: ${fontSize}px; color: #15171c; background: rgba(255,255,255,0.95); border-radius: 10px; padding: 0.3em 0.6em; display: inline-block; text-align: center; }`,
-    yellow: `p { font-family: Arial, sans-serif; font-weight: 800; font-size: ${fontSize}px; color: #15171c; background: #ffd400; border-radius: 10px; padding: 0.3em 0.6em; display: inline-block; text-align: center; }`,
-    outline: `p { font-family: Arial, sans-serif; font-weight: 900; font-size: ${fontSize}px; color: #ffffff; -webkit-text-stroke: 2px #000000; text-shadow: 0 0 6px rgba(0,0,0,0.6); text-align: center; }`,
+    white: `p { font-family: 'Montserrat ExtraBold', Arial, sans-serif; font-weight: 800; font-size: ${fontSize}px; color: #ffffff; text-shadow: 0 2px 10px rgba(0,0,0,0.85); text-align: center; }`,
+    box: `p { font-family: 'Montserrat ExtraBold', Arial, sans-serif; font-weight: 800; font-size: ${fontSize}px; color: #15171c; background: rgba(255,255,255,0.95); border-radius: 10px; padding: 0.3em 0.6em; display: inline-block; text-align: center; }`,
+    yellow: `p { font-family: 'Montserrat ExtraBold', Arial, sans-serif; font-weight: 800; font-size: ${fontSize}px; color: #15171c; background: #ffd400; border-radius: 10px; padding: 0.3em 0.6em; display: inline-block; text-align: center; }`,
+    outline: `p { font-family: 'Montserrat ExtraBold', Arial, sans-serif; font-weight: 900; font-size: ${fontSize}px; color: #ffffff; -webkit-text-stroke: 2px #000000; text-shadow: 0 0 6px rgba(0,0,0,0.6); text-align: center; }`,
   };
   // FIXED 2026-12-11 per Mike: "anything in the video needs to display
   // within the video." Unlike the photo editor's free x/y drag, Shotstack
@@ -10638,7 +10642,7 @@ export const submitReelRender = createServerFn({ method: "POST" })
                   seg.fontScale,
                   outputSize.width,
                   outputSize.height,
-                  seg.widthPct,
+                  renderWidthPct(seg.xPct, seg.widthPct),
                   col,
                   row,
                 ),
@@ -10677,7 +10681,7 @@ export const submitReelRender = createServerFn({ method: "POST" })
                   t.fontScale,
                   outputSize.width,
                   outputSize.height,
-                  t.widthPct,
+                  renderWidthPct(t.xPct, t.widthPct),
                   col,
                   row,
                 ),
@@ -10714,25 +10718,45 @@ export const submitReelRender = createServerFn({ method: "POST" })
     // same prompt/volume Mike picked. "length: end" keeps it covering the
     // whole Reel regardless of how many clips are in it, no duration math
     // needed here.
-    const musicTracks = musicPrompt
-      ? [
-          {
-            clips: [
-              {
-                asset: {
-                  type: "audio" as const,
-                  prompt: musicPrompt,
-                  model: "elevenlabs-music" as const,
-                  volume: Math.min(1, Math.max(0, data.musicVolume ?? 0.5)),
-                  effect: "fadeInFadeOut" as const,
-                },
-                start: 0,
-                length: "end" as const,
+    // CHANGED 2026-12-13 per Mike ("hear exactly what you get"): a mood from
+    // the list uses its ready-made track (the same file the editor played),
+    // so nothing is composed during the render. The track is looked up here
+    // from the mood name; the browser never supplies a file address. Only a
+    // typed style is still composed by the renderer.
+    const musicVolume = Math.min(1, Math.max(0, data.musicVolume ?? 0.5));
+    const libraryTrackPath = musicPrompt ? musicTrackPath(musicPrompt) : null;
+    let musicTracks: Record<string, unknown>[] = [];
+    if (musicPrompt && libraryTrackPath) {
+      const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+      const trackUrl = supabaseAdmin.storage.from("media").getPublicUrl(libraryTrackPath).data.publicUrl;
+      musicTracks = [
+        {
+          clips: musicTrackClips(cursor).map((c) => ({
+            asset: { type: "audio" as const, src: trackUrl, volume: musicVolume, effect: "fadeInFadeOut" as const },
+            start: c.start,
+            length: c.length,
+          })),
+        },
+      ];
+    } else if (musicPrompt) {
+      musicTracks = [
+        {
+          clips: [
+            {
+              asset: {
+                type: "audio" as const,
+                prompt: musicPrompt,
+                model: "elevenlabs-music" as const,
+                volume: musicVolume,
+                effect: "fadeInFadeOut" as const,
               },
-            ],
-          },
-        ]
-      : [];
+              start: 0,
+              length: "end" as const,
+            },
+          ],
+        },
+      ];
+    }
 
     const body = {
       timeline: {
@@ -10776,6 +10800,51 @@ export const submitReelRender = createServerFn({ method: "POST" })
       throw new Error(shotstackErrorMessage(json, res.status, "render"));
     }
     return { renderId: json.response.id };
+  });
+
+// The agent's saved editor look (2026-12-13): text style, music and volumes
+// every new video starts from. Kept in agents.metadata.editor_look.
+export const getEditorLook = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((data: unknown) => z.object({ agentId: z.string().uuid() }).parse(data))
+  .handler(async ({ data, context }): Promise<{ look: EditorLook | null }> => {
+    const email = (context.claims as { email?: string } | undefined)?.email;
+    await requireAgentAccess(context.userId, email, data.agentId);
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+    const { data: row, error } = await supabaseAdmin
+      .from("agents")
+      .select("metadata")
+      .eq("id", data.agentId)
+      .maybeSingle();
+    if (error) throw new Error(supabaseErrorMessage(error, "Couldn't load your saved look."));
+    const meta = (row?.metadata as Record<string, unknown> | null) ?? {};
+    return { look: parseEditorLook(meta["editor_look"]) };
+  });
+
+export const saveEditorLook = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((data: unknown) =>
+    z.object({ agentId: z.string().uuid(), look: editorLookSchema.nullable() }).parse(data),
+  )
+  .handler(async ({ data, context }): Promise<{ ok: true }> => {
+    const email = (context.claims as { email?: string } | undefined)?.email;
+    await requireAgentAccess(context.userId, email, data.agentId);
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+    const { data: row, error: readErr } = await supabaseAdmin
+      .from("agents")
+      .select("metadata")
+      .eq("id", data.agentId)
+      .maybeSingle();
+    if (readErr) throw new Error(supabaseErrorMessage(readErr, "Couldn't load your profile."));
+    const meta = { ...((row?.metadata as Record<string, unknown> | null) ?? {}) };
+    if (data.look) meta["editor_look"] = data.look;
+    else delete meta["editor_look"];
+    const { error } = await supabaseAdmin
+      .from("agents")
+      .update({ metadata: meta as NonNullable<Json>, updated_at: new Date().toISOString() })
+      .eq("id", data.agentId);
+    if (error) throw new Error(supabaseErrorMessage(error, "Couldn't save your look."));
+    return { ok: true };
   });
 
 // Added 2026-12-02 per Mike: "We need to be able to at least hear the

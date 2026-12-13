@@ -1,5 +1,9 @@
 
-- Editor music moods come from src/lib/music-samples.ts, each with a ready-made sample under src/assets/music; a mood needs both. Samples are made at full volume and the player applies the Volume slider. Why: an on-demand preview is a full render and takes about 20 seconds.
+- Editor music moods come from src/lib/music-samples.ts; each mood has one full-length track in the public media bucket under music-library/, played by the editor and used as-is by the final render (the server resolves the track from the mood name, never from a browser-supplied URL). A mood needs both the entry and the file. Why: composing music on demand takes about 20 seconds and the preview must be the delivered track.
+- On-screen text position: the editor stores each block's center in percent; the render converts it only through src/lib/overlay-render-position.ts (center anchor, up is positive). Preview, saved photo and render all use Montserrat ExtraBold at 6.5% of frame width. Why: any other mapping or font makes the finished video differ from the preview.
+- New or auto-placed text blocks go through src/lib/overlay-layout.ts (stackBlocks, placeNewBlock); never give a block a fixed default spot. Why: blocks must never start on top of each other.
+- On-screen text lines are cleaned by cleanOverlayLine, which keeps apostrophes via src/lib/overlay-text.ts. Why: stripping every quote mark produced "theyve" and "Im" on finished videos.
+- An agent's editor look lives in agents.metadata.editor_look, validated by src/lib/editor-look.ts.
 - Deleting generated content releases its media through releaseMediaOfDeletedPosts (rule in src/lib/media-release.ts); any new delete path must call it. Why: a deleted run must never leave photos locked as used.
 
 <!-- LOVABLE:BEGIN -->

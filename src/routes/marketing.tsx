@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { AppShell, useOnboardingProgressContext } from "@/components/AppShell";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -78,6 +79,8 @@ import {
   regenerateReviewLink,
   submitReelRender,
   generateMusicPreview,
+  getEditorLook,
+  saveEditorLook,
   checkVideoTextRenderStatus,
   finalizeVideoTextRender,
   scheduleAgentPostToSocial,
@@ -114,7 +117,9 @@ import {
   cleanOverlayLine,
 } from "@/lib/marketing";
 import { getStoredAdminAgent, setStoredAdminAgent } from "@/lib/admin-agent-selection";
-import { MUSIC_MOODS, musicSampleUrl } from "@/lib/music-samples";
+import { MUSIC_MOODS, musicTrackPath, pickMusicMood } from "@/lib/music-samples";
+import { placeNewBlock, snapPosition, stackBlocks } from "@/lib/overlay-layout";
+import { pickTextStyle, type EditorLook } from "@/lib/editor-look";
 // Connect status lives in voice-dna.ts (the "Connect Facebook & Instagram"
 // card on My Brand writes it) — read-only here, just to know whether the
 // schedule box below should show platform options or a "connect first"
@@ -5821,7 +5826,7 @@ async function compositeTextOnPhoto(
     const clampedFontScale = Math.min(3, Math.max(0.4, entry.fontScale || 1));
     const fontSize = Math.max(22, Math.round(width * 0.065 * clampedFontScale));
     const lineHeight = fontSize * 1.25;
-    ctx.font = `800 ${fontSize}px system-ui, -apple-system, Arial, sans-serif`;
+    ctx.font = `800 ${fontSize}px Montserrat, system-ui, -apple-system, Arial, sans-serif`;
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
     // Only "box"/"yellow" add this background padding around the text, but
@@ -5936,6 +5941,7 @@ async function compositeTextOnPhoto(
 function dragHandlers(
   containerRef: React.RefObject<HTMLDivElement | null>,
   onMove: (xPct: number, yPct: number) => void,
+  onEnd?: () => void,
 ) {
   function toPct(e: React.PointerEvent) {
     const rect = containerRef.current?.getBoundingClientRect();
@@ -5956,6 +5962,8 @@ function dragHandlers(
       const pct = toPct(e);
       if (pct) onMove(pct.x, pct.y);
     },
+    onPointerUp: () => onEnd?.(),
+    onPointerCancel: () => onEnd?.(),
   };
 }
 
@@ -6010,6 +6018,98 @@ function widthResizeHandlers(
   };
 }
 
+// Brightness (0 to 1) and contrast of the band of a photo that sits behind
+// its text, for picking a readable text style in the one-tap setup.
+async function sampleBrightness(url: string, yPct: number): Promise<{ mean: number; contrast: number }> {
+  const img = new Image();
+  img.crossOrigin = "anonymous";
+  await new Promise<void>((resolve, reject) => {
+    img.onload = () => resolve();
+    img.onerror = () => reject(new Error("Couldn't read this photo."));
+    img.src = url;
+  });
+  const canvas = document.createElement("canvas");
+  canvas.width = 48;
+  canvas.height = 48;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) throw new Error("Couldn't read this photo.");
+  ctx.drawImage(img, 0, 0, 48, 48);
+  const y0 = Math.max(0, Math.min(36, Math.round((yPct / 100) * 48) - 6));
+  const d = ctx.getImageData(4, y0, 40, 12).data;
+  let sum = 0;
+  let squares = 0;
+  let n = 0;
+  for (let i = 0; i < d.length; i += 4) {
+    const l = (0.2126 * (d[i] ?? 0) + 0.7152 * (d[i + 1] ?? 0) + 0.0722 * (d[i + 2] ?? 0)) / 255;
+    sum += l;
+    squares += l * l;
+    n++;
+  }
+  const mean = n ? sum / n : 0.5;
+  return { mean, contrast: Math.sqrt(Math.max(0, (n ? squares / n : 0.25) - mean * mean)) };
+}
+
+const RENDER_STEPS = ["Sending your clips", "Building your video", "Saving to your library"] as const;
+
+// Shown while a video is being finished: the three steps, a bar and a time
+// estimate, plus a way to keep working while it runs (Mike, 2026-12-13).
+function RenderProgress({
+  phase,
+  elapsedSec,
+  estimateSec,
+  onMinimize,
+}: {
+  phase: 0 | 1 | 2;
+  elapsedSec: number;
+  estimateSec: number;
+  onMinimize?: () => void;
+}) {
+  const pct = renderProgressPct(phase, elapsedSec, estimateSec);
+  const remaining = Math.max(0, Math.round(estimateSec - elapsedSec));
+  return (
+    <div role="status" aria-live="polite">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+        {RENDER_STEPS.map((label, i) => (
+          <span
+            key={label}
+            className={`flex items-center gap-1 text-[11px] font-semibold ${
+              i < phase ? "text-muted-foreground" : i === phase ? "text-primary" : "text-muted-foreground/60"
+            }`}
+          >
+            <span
+              className={`flex h-4 w-4 items-center justify-center rounded-full border text-[9px] ${
+                i < phase ? "border-primary bg-primary text-primary-foreground" : "border-current"
+              }`}
+            >
+              {i < phase ? "✓" : i + 1}
+            </span>
+            {label}
+          </span>
+        ))}
+      </div>
+      <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-border">
+        <div className="h-full rounded-full bg-primary transition-[width] duration-500" style={{ width: `${pct}%` }} />
+      </div>
+      <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2">
+        <span className="text-xs text-muted-foreground">
+          {phase === 2 ? "Almost done…" : remaining > 3 ? `About ${remaining} seconds left` : "Almost done…"}
+        </span>
+        {onMinimize && (
+          <button onClick={onMinimize} className="text-xs font-semibold text-primary hover:underline">
+            Keep working while this finishes
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function renderProgressPct(phase: 0 | 1 | 2, elapsedSec: number, estimateSec: number): number {
+  if (phase === 0) return 5;
+  if (phase === 2) return 96;
+  return Math.round(Math.min(92, 10 + 82 * (elapsedSec / Math.max(1, estimateSec))));
+}
+
 // Plays one music sample at the level of the editor's Volume slider, so the
 // slider is heard at once without making a new sample.
 function MusicSamplePlayer({ src, volume, autoPlay }: { src: string; volume: number; autoPlay?: boolean }) {
@@ -6024,6 +6124,11 @@ function MusicSamplePlayer({ src, volume, autoPlay }: { src: string; volume: num
 // this file's compositeTextOnPhoto both mirror the same 4 looks so what's
 // previewed here matches what actually renders).
 type OverlayStyle = "white" | "box" | "yellow" | "outline";
+
+// The finished video draws on-screen text in Montserrat ExtraBold (see
+// shotstackTextAsset), so the preview and the saved photo use it too and the
+// lines wrap the same way in both.
+const OVERLAY_FONT_FAMILY = '"Montserrat", system-ui, Arial, sans-serif';
 
 // FIXED 2026-12-07 per Mike: "This photo, the text you see on screen here...
 // was nowhere near this big when I saved it inside of the photo editor. It
@@ -6052,17 +6157,20 @@ function overlayTextStyle(style: OverlayStyle, fontScale: number, previewFrameWi
       borderRadius: "6px",
       padding: "0.25em 0.5em",
       fontSize,
+      fontFamily: OVERLAY_FONT_FAMILY,
     };
   }
   if (style === "outline") {
     return {
       color: "#fff",
-      WebkitTextStroke: "1.5px #000",
+      // Scaled with the text so a small preview is not swallowed by the stroke.
+      WebkitTextStroke: `${Math.max(0.5, Math.round(parseFloat(fontSize) * 0.05 * 10) / 10)}px #000`,
       textShadow: "0 0 4px rgba(0,0,0,0.5)",
       fontSize,
+      fontFamily: OVERLAY_FONT_FAMILY,
     };
   }
-  return { color: "#fff", textShadow: "0 2px 6px rgba(0,0,0,0.85)", fontSize };
+  return { color: "#fff", textShadow: "0 2px 6px rgba(0,0,0,0.85)", fontSize, fontFamily: OVERLAY_FONT_FAMILY };
 }
 
 // A small "–"/"+" font-size control shared by the photo and video editors —
@@ -6194,6 +6302,39 @@ type ReelClip =
 // Used to probe every video clip added to the Reel — not just whichever
 // one is currently active/visible — so trim bounds and output size are
 // ready before a render needs them.
+const OVERLAY_STYLE_LABELS: Record<OverlayStyle, string> = {
+  white: "White",
+  box: "White box",
+  yellow: "Yellow box",
+  outline: "Outline",
+};
+
+/** A clip's shape as width / height; a tall phone shape until it has been read. */
+function clipAspect(c: ReelClip): number {
+  return c.sourceWidthPx && c.sourceHeightPx ? c.sourceWidthPx / c.sourceHeightPx : 9 / 16;
+}
+
+/** Only what the user can change in a clip, so reading a file's size is not an Undo step. */
+function clipEditSignature(clips: ReelClip[]): string {
+  return JSON.stringify(
+    clips.map((c) =>
+      c.kind === "photo" ? [c.id, c.photoDurationSec, c.texts] : [c.id, c.trimStartSec, c.trimEndSec, c.texts],
+    ),
+  );
+}
+
+/** Moves a video's text blocks so that blocks on screen at the same time never touch. */
+function tidyVideoTexts(texts: VideoTextSegment[], aspect: number): VideoTextSegment[] {
+  const placed: VideoTextSegment[] = [];
+  for (const t of [...texts].sort((a, b) => a.startSec - b.startSec)) {
+    const concurrent = placed.filter((p) => p.startSec < t.endSec && t.startSec < p.endSec);
+    placed.push(
+      placeNewBlock(concurrent, { ...t, xPct: 50, yPct: 70, widthPct: Math.min(86, t.widthPct ?? 80) }, aspect),
+    );
+  }
+  return texts.map((t) => placed.find((p) => p.id === t.id) ?? t);
+}
+
 function probeVideoFromUrl(url: string): Promise<{ durationSec: number; widthPx: number; heightPx: number }> {
   return new Promise((resolve) => {
     const video = document.createElement("video");
@@ -6263,6 +6404,11 @@ function TextOverlayEditor({
 }) {
   const [style, setStyle] = useState<OverlayStyle>("white");
   const [error, setError] = useState<string | null>(null);
+  // False until the user changes the text the editor opened with; while
+  // false, that text may still be re-laid out automatically.
+  const seedTouchedRef = useRef(false);
+  // Set right before an automatic change to the clips so Undo skips it.
+  const skipUndoRef = useRef(false);
 
   // ---- Background music — added 2026-12-01 per Mike: "we're going to
   // need music too." An empty musicPrompt means no music, same render as
@@ -6357,10 +6503,19 @@ function TextOverlayEditor({
   // its duration actually arrives.
   const initialPhotoTexts: PhotoTextEntry[] =
     mediaType === "photo"
-      ? suggestions.slice(0, MAX_TEXTS_PER_CLIP).map((text, i) => {
-          const pos = DEFAULT_TEXT_POSITIONS[i % DEFAULT_TEXT_POSITIONS.length] ?? { x: 50, y: 42 };
-          return { id: crypto.randomUUID(), text, xPct: pos.x, yPct: pos.y, fontScale: 1, widthPct: 80 };
-        })
+      ? // Stacked with a gap so no two start on top of each other; restacked
+        // with the photo's real shape once it has been read (see below).
+        stackBlocks(
+          suggestions.slice(0, MAX_TEXTS_PER_CLIP).map((text) => ({
+            id: crypto.randomUUID(),
+            text,
+            xPct: 50,
+            yPct: 60,
+            fontScale: 1,
+            widthPct: 80,
+          })),
+          3 / 4,
+        )
       : [];
   const [clips, setClips] = useState<ReelClip[]>(() => [
     mediaType === "photo"
@@ -6474,7 +6629,13 @@ function TextOverlayEditor({
   // since it was generated — otherwise Finalize generates a fresh take,
   // same as if nothing had ever been previewed.
   const musicPreviewStillValid = musicPreviewUrl !== null && musicPreviewSignature === musicSignature();
-  const readyMusicSample = musicSampleUrl(musicPrompt);
+  const readyTrackPath = musicTrackPath(musicPrompt);
+  const readyMusicSample = readyTrackPath
+    ? supabase.storage.from("media").getPublicUrl(readyTrackPath).data.publicUrl
+    : null;
+  // Music starts by itself only when the user just tapped a mood, never when
+  // a saved look or the one-tap setup filled it in.
+  const [musicAutoPlay, setMusicAutoPlay] = useState(false);
 
   // Probes every video clip's real duration/dimensions as soon as it's
   // added, not just the active one, so a clip further down the filmstrip
@@ -6523,7 +6684,15 @@ function TextOverlayEditor({
         setClips((cur) =>
           cur.map((x) =>
             x.id === c.id && x.kind === "photo" && x.sourceWidthPx === 0
-              ? { ...x, sourceWidthPx: widthPx, sourceHeightPx: heightPx }
+              ? {
+                  ...x,
+                  sourceWidthPx: widthPx,
+                  sourceHeightPx: heightPx,
+                  texts:
+                    !seedTouchedRef.current && widthPx && heightPx
+                      ? stackBlocks(x.texts, widthPx / heightPx)
+                      : x.texts,
+                }
               : x,
           ),
         );
@@ -6547,6 +6716,7 @@ function TextOverlayEditor({
     const seedClip = clips.find((c) => c.id === seedClipId);
     if (!seedClip || seedClip.kind !== "video" || seedClip.sourceDurationSec === 0 || seedClip.texts.length > 0) return;
     videoSuggestionsSeededRef.current = true;
+    skipUndoRef.current = true;
     const toSeed = suggestions.slice(0, MAX_TEXTS_PER_CLIP);
     const trimmedDuration = Math.max(MIN_SEGMENT_SECONDS, seedClip.trimEndSec - seedClip.trimStartSec);
     const slice = trimmedDuration / toSeed.length;
@@ -6556,7 +6726,9 @@ function TextOverlayEditor({
           ? {
               ...c,
               texts: toSeed.map((text, i) => {
-                const pos = DEFAULT_TEXT_POSITIONS[i % DEFAULT_TEXT_POSITIONS.length] ?? { x: 50, y: 42 };
+                // One after another in time, so they all sit in the same
+                // lower-middle spot without ever touching.
+                const pos = { x: 50, y: 70 };
                 const start = i * slice;
                 const end = Math.max(start + MIN_SEGMENT_SECONDS, Math.min(trimmedDuration, start + slice));
                 return {
@@ -6635,9 +6807,10 @@ function TextOverlayEditor({
 
   function addPhotoText() {
     if (activeClip.kind !== "photo" || activeClip.texts.length >= MAX_TEXTS_PER_CLIP) return;
-    const pos = DEFAULT_TEXT_POSITIONS[activeClip.texts.length % DEFAULT_TEXT_POSITIONS.length] ?? { x: 50, y: 42 };
     const clipId = activeClip.id;
     const nextIdx = activeClip.texts.length;
+    const aspect = clipAspect(activeClip);
+    seedTouchedRef.current = true;
     setClips((cur) =>
       cur.map((c) =>
         c.id === clipId && c.kind === "photo"
@@ -6645,14 +6818,19 @@ function TextOverlayEditor({
               ...c,
               texts: [
                 ...c.texts,
-                {
-                  id: crypto.randomUUID(),
-                  text: suggestions[nextIdx] ?? "",
-                  xPct: pos.x,
-                  yPct: pos.y,
-                  fontScale: 1,
-                  widthPct: 80,
-                },
+                // Lands in the first spot that touches no other text.
+                placeNewBlock(
+                  c.texts,
+                  {
+                    id: crypto.randomUUID(),
+                    text: suggestions[nextIdx] ?? "",
+                    xPct: 50,
+                    yPct: 28,
+                    fontScale: 1,
+                    widthPct: 80,
+                  },
+                  aspect,
+                ),
               ],
             }
           : c,
@@ -6661,6 +6839,7 @@ function TextOverlayEditor({
   }
 
   function updatePhotoText(clipId: string, textId: string, patch: Partial<PhotoTextEntry>) {
+    seedTouchedRef.current = true;
     setClips((cur) =>
       cur.map((c) =>
         c.id === clipId && c.kind === "photo"
@@ -6671,6 +6850,7 @@ function TextOverlayEditor({
   }
 
   function removePhotoText(clipId: string, textId: string) {
+    seedTouchedRef.current = true;
     setClips((cur) =>
       cur.map((c) =>
         c.id === clipId && c.kind === "photo" ? { ...c, texts: c.texts.filter((t) => t.id !== textId) } : c,
@@ -6691,8 +6871,21 @@ function TextOverlayEditor({
   // active clip changes (switching to a differently-shaped photo/video
   // changes how wide this box actually renders).
   const [previewFrameWidthPx, setPreviewFrameWidthPx] = useState(300);
+  // FIXED 2026-12-13: the preview box lives inside the pop-up, which mounts a
+  // moment after this component, so reading the ref in an effect found
+  // nothing and the text size stayed sized for a 300px preview. Tracking the
+  // element itself re-runs the measurement the moment the box exists.
+  const [previewBoxEl, setPreviewBoxEl] = useState<HTMLDivElement | null>(null);
+  const attachPhotoBox = useCallback((el: HTMLDivElement | null) => {
+    photoBoxRef.current = el;
+    if (el) setPreviewBoxEl(el);
+  }, []);
+  const attachVideoBox = useCallback((el: HTMLDivElement | null) => {
+    videoBoxRef.current = el;
+    if (el) setPreviewBoxEl(el);
+  }, []);
   useEffect(() => {
-    const el = activeClip.kind === "photo" ? photoBoxRef.current : videoBoxRef.current;
+    const el = previewBoxEl;
     if (!el) return;
     const measure = () => setPreviewFrameWidthPx(el.getBoundingClientRect().width || 300);
     measure();
@@ -6700,7 +6893,7 @@ function TextOverlayEditor({
     ro.observe(el);
     return () => ro.disconnect();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeClipId, activeClip.kind]);
+  }, [previewBoxEl]);
   const timelineRef = useRef<HTMLDivElement>(null);
   const trimRef = useRef<HTMLDivElement>(null);
   const [currentTime, setCurrentTime] = useState(0);
@@ -6894,8 +7087,8 @@ function TextOverlayEditor({
     const playheadLocal = Math.max(0, playheadAbs - clip.trimStartSec);
     const start = Math.min(playheadLocal, Math.max(0, trimmedDuration - MIN_SEGMENT_SECONDS));
     const end = Math.max(start + MIN_SEGMENT_SECONDS, Math.min(trimmedDuration, start + 3));
-    const pos = DEFAULT_TEXT_POSITIONS[clip.texts.length % DEFAULT_TEXT_POSITIONS.length] ?? { x: 50, y: 42 };
     const nextIdx = clip.texts.length;
+    const aspect = clipAspect(clip);
     setClips((cur) =>
       cur.map((c) =>
         c.id === clip.id && c.kind === "video"
@@ -6903,16 +7096,21 @@ function TextOverlayEditor({
               ...c,
               texts: [
                 ...c.texts,
-                {
-                  id: crypto.randomUUID(),
-                  text: suggestions[nextIdx] ?? "",
-                  startSec: start,
-                  endSec: end,
-                  xPct: pos.x,
-                  yPct: pos.y,
-                  fontScale: 1,
-                  widthPct: 80,
-                },
+                // Kept clear of any text that is on screen at the same time.
+                placeNewBlock(
+                  c.texts.filter((t) => t.startSec < end && start < t.endSec),
+                  {
+                    id: crypto.randomUUID(),
+                    text: suggestions[nextIdx] ?? "",
+                    startSec: start,
+                    endSec: end,
+                    xPct: 50,
+                    yPct: 70,
+                    fontScale: 1,
+                    widthPct: 80,
+                  },
+                  aspect,
+                ),
               ],
             }
           : c,
@@ -7056,6 +7254,270 @@ function TextOverlayEditor({
   }
 
   // ---- Save (free, instant, client-side) or Render (Shotstack) -----------
+  // ---- Undo / redo (2026-12-13) -------------------------------------------
+  // Every change to the clips (text, position, size, trim, order) can be
+  // stepped back. A burst of changes, such as one drag, counts as one step.
+  const undoRef = useRef<{ past: ReelClip[][]; future: ReelClip[][]; prev: ReelClip[]; lastAt: number }>({
+    past: [],
+    future: [],
+    prev: clips,
+    lastAt: 0,
+  });
+  const [undoCounts, setUndoCounts] = useState({ past: 0, future: 0 });
+  useEffect(() => {
+    const h = undoRef.current;
+    if (h.prev === clips) return;
+    const sameEdits = clipEditSignature(h.prev) === clipEditSignature(clips);
+    const stillReading = h.prev.some((c) => (c.kind === "video" ? c.sourceDurationSec === 0 : c.sourceWidthPx === 0));
+    if (sameEdits || stillReading) {
+      h.prev = clips;
+      return;
+    }
+    if (skipUndoRef.current) {
+      skipUndoRef.current = false;
+      h.prev = clips;
+      return;
+    }
+    const now = Date.now();
+    if (now - h.lastAt > 700) {
+      h.past.push(h.prev);
+      if (h.past.length > 50) h.past.shift();
+    }
+    h.future = [];
+    h.lastAt = now;
+    h.prev = clips;
+    setUndoCounts({ past: h.past.length, future: 0 });
+  }, [clips]);
+
+  function restoreClips(target: ReelClip[]) {
+    skipUndoRef.current = true;
+    undoRef.current.lastAt = 0;
+    setClips(target);
+    if (!target.some((c) => c.id === activeClipId)) setActiveClipId(target[0]!.id);
+  }
+  function undo() {
+    const h = undoRef.current;
+    const target = h.past.pop();
+    if (!target) return;
+    h.future.push(clips);
+    restoreClips(target);
+    setUndoCounts({ past: h.past.length, future: h.future.length });
+  }
+  function redo() {
+    const h = undoRef.current;
+    const target = h.future.pop();
+    if (!target) return;
+    h.past.push(clips);
+    restoreClips(target);
+    setUndoCounts({ past: h.past.length, future: h.future.length });
+  }
+  const undoFnRef = useRef({ undo, redo });
+  undoFnRef.current = { undo, redo };
+  useEffect(() => {
+    function onKey(e: KeyboardEvent) {
+      if (!(e.metaKey || e.ctrlKey) || e.key.toLowerCase() !== "z") return;
+      const el = e.target as HTMLElement | null;
+      if (el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.isContentEditable)) return;
+      e.preventDefault();
+      if (e.shiftKey) undoFnRef.current.redo();
+      else undoFnRef.current.undo();
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  // ---- Snap guides shown while a text block is dragged ---------------------
+  const [guides, setGuides] = useState<{ x: number | null; y: number | null } | null>(null);
+
+  // ---- Tidy up: restack this clip's text so nothing overlaps ---------------
+  function tidyActiveClip() {
+    const clipId = activeClip.id;
+    seedTouchedRef.current = true;
+    setClips((cur) =>
+      cur.map((c) => {
+        if (c.id !== clipId) return c;
+        return c.kind === "photo"
+          ? { ...c, texts: stackBlocks(c.texts, clipAspect(c)) }
+          : { ...c, texts: tidyVideoTexts(c.texts, clipAspect(c)) };
+      }),
+    );
+  }
+
+  // ---- Copy this clip's text size and position to every other clip --------
+  function applyLayoutToAllClips() {
+    const template = activeClip.texts;
+    if (!template.length) return;
+    const fromId = activeClip.id;
+    setClips((cur) =>
+      cur.map((c) => {
+        if (c.id === fromId) return c;
+        const copy = <T extends PhotoTextEntry>(t: T, i: number): T => {
+          const src = template[Math.min(i, template.length - 1)]!;
+          const next = { ...t, xPct: src.xPct, yPct: src.yPct, fontScale: src.fontScale };
+          if (src.widthPct !== undefined) next.widthPct = src.widthPct;
+          return next;
+        };
+        return c.kind === "photo" ? { ...c, texts: c.texts.map(copy) } : { ...c, texts: c.texts.map(copy) };
+      }),
+    );
+    setAutoNote("Every clip now uses this clip's text size and position.");
+  }
+
+  // ---- Saved look (2026-12-13): style, music and volumes for this agent ----
+  const [savedLook, setSavedLook] = useState<EditorLook | null>(null);
+  const [lookNote, setLookNote] = useState<string | null>(null);
+  const [lookBusy, setLookBusy] = useState(false);
+  // The one-tap setup waits on this so a tap right after opening still uses
+  // the saved look.
+  const lookLoadRef = useRef<Promise<EditorLook | null>>(Promise.resolve(null));
+  useEffect(() => {
+    let alive = true;
+    const loading = getEditorLook({ data: { agentId } }).then(
+      ({ look }) => look,
+      () => null,
+    );
+    lookLoadRef.current = loading;
+    loading
+      .then((look) => {
+        if (!alive || !look) return;
+        setSavedLook(look);
+        setStyle(look.style);
+        setMusicVolume(look.musicVolume);
+        setVideoAudioVolume(look.videoAudioVolume);
+        // A single photo stays a photo unless music is added on purpose.
+        if (mediaType === "video" && look.musicPrompt.trim()) setMusicPrompt(look.musicPrompt);
+        setLookNote("Started from your saved look.");
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [agentId, mediaType]);
+
+  async function saveLook() {
+    setLookBusy(true);
+    setLookNote(null);
+    try {
+      const look: EditorLook = { style, musicPrompt: musicPrompt.trim(), musicVolume, videoAudioVolume };
+      await saveEditorLook({ data: { agentId, look } });
+      setSavedLook(look);
+      setLookNote("Saved. New videos will start with this look.");
+    } catch (e) {
+      setLookNote(e instanceof Error ? e.message : String(e));
+    } finally {
+      setLookBusy(false);
+    }
+  }
+
+  // ---- One tap "Make it for me" (2026-12-13) ------------------------------
+  // Writes a line for any clip without text, lays the text out so nothing
+  // overlaps, picks a readable text style and, for a video, a music mood.
+  const [autoBusy, setAutoBusy] = useState(false);
+  const [autoNote, setAutoNote] = useState<string | null>(null);
+  async function makeItForMe() {
+    setAutoBusy(true);
+    setAutoNote(null);
+    setError(null);
+    try {
+      const done: string[] = [];
+      let lines: (string | undefined)[] = clips.map(() => undefined);
+      if (clips.some((c) => !c.texts.some((t) => t.text.trim()))) {
+        if (clips.length === 1 && suggestions[0]) {
+          lines = [suggestions[0]];
+        } else {
+          const frameSets = await Promise.all(
+            clips.map((c) =>
+              c.kind === "photo" ? imageUrlToFrame(c.url).then((f) => [f]) : extractVideoFrames(c.url, 5),
+            ),
+          );
+          const { overlays } = await captionReelSequence({
+            data: { agentId, clips: frameSets.map((frames) => ({ frames })) },
+          });
+          lines = overlays;
+        }
+      }
+      const seedUntouched = !seedTouchedRef.current;
+      const next: ReelClip[] = clips.map((c, i) => {
+        const aspect = clipAspect(c);
+        const line = lines[i]?.trim();
+        if (c.kind === "photo") {
+          let texts = c.texts.filter((t) => t.text.trim());
+          // The lines a photo opens with are alternatives; keep the first.
+          if (c.id === seedClipId && seedUntouched && texts.length > 1) texts = texts.slice(0, 1);
+          if (!texts.length && line) {
+            texts = [{ id: crypto.randomUUID(), text: line, xPct: 50, yPct: 68, fontScale: 1, widthPct: 80 }];
+          }
+          return { ...c, texts: stackBlocks(texts, aspect, 68) };
+        }
+        let texts = c.texts.filter((t) => t.text.trim());
+        if (!texts.length && line) {
+          const trimmed = Math.max(MIN_SEGMENT_SECONDS, c.trimEndSec - c.trimStartSec);
+          texts = [
+            {
+              id: crypto.randomUUID(),
+              text: line,
+              startSec: 0,
+              endSec: Math.max(MIN_SEGMENT_SECONDS, Math.min(trimmed, 3)),
+              xPct: 50,
+              yPct: 70,
+              fontScale: 1,
+              widthPct: 80,
+            },
+          ];
+        }
+        return { ...c, texts: tidyVideoTexts(texts, aspect) };
+      });
+      seedTouchedRef.current = true;
+      setClips(next);
+      if (next.some((c) => c.texts.length)) done.push("placed your text");
+
+      const look = savedLook ?? (await lookLoadRef.current);
+      if (look) {
+        setStyle(look.style);
+        done.push("used your saved look");
+      } else {
+        let picked: OverlayStyle = "box";
+        const first = next[0];
+        if (first && first.kind === "photo") {
+          try {
+            const b = await sampleBrightness(first.url, first.texts[0]?.yPct ?? 68);
+            picked = pickTextStyle(b.mean, b.contrast);
+          } catch {
+            // An unreadable photo keeps the always-readable white box.
+          }
+        }
+        setStyle(picked);
+        done.push(`picked the ${OVERLAY_STYLE_LABELS[picked]} text style`);
+      }
+
+      const becomesVideo = next.length > 1 || next.some((c) => c.kind === "video");
+      if (becomesVideo && !musicPrompt.trim()) {
+        const mood =
+          look?.musicPrompt.trim() || pickMusicMood(next.flatMap((c) => c.texts.map((t) => t.text)));
+        setMusicAutoPlay(false);
+        setMusicPrompt(mood);
+        done.push(`added ${mood} music`);
+      }
+      setAutoNote(
+        done.length
+          ? `Done: ${done.join(", ")}. Check the preview, change anything you like, then finish.`
+          : "Everything was already set up.",
+      );
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setAutoBusy(false);
+    }
+  }
+
+  // Which group of controls a phone shows under the pinned preview.
+  const [mobileTab, setMobileTab] = useState<"text" | "music" | "style" | "clips">("text");
+  // True while a video finishes in the background with the editor tucked away.
+  const [minimized, setMinimized] = useState(false);
+  const [renderStartedAt, setRenderStartedAt] = useState<number | null>(null);
+  const [renderPhase, setRenderPhase] = useState<0 | 1 | 2>(0);
+  const [nowTick, setNowTick] = useState(() => Date.now());
+
   const [busy, setBusy] = useState(false);
   const [renderState, setRenderState] = useState<"idle" | "submitting" | "rendering" | "error">("idle");
   const [renderStatusLabel, setRenderStatusLabel] = useState("");
@@ -7121,6 +7583,9 @@ function TextOverlayEditor({
       return;
     }
     setRenderState("submitting");
+    setRenderStartedAt(Date.now());
+    setNowTick(Date.now());
+    setRenderPhase(0);
     setRenderStatusLabel("Sending to the renderer…");
     try {
       // FIXED 2026-12-11 per Mike: "the text is still appearing a little
@@ -7201,12 +7666,14 @@ function TextOverlayEditor({
         },
       });
       setRenderState("rendering");
+      setRenderPhase(1);
       setRenderStatusLabel("Rendering — this usually takes under a minute…");
       pollRef.current = setInterval(async () => {
         try {
           const status = await checkVideoTextRenderStatus({ data: { agentId, renderId } });
           if (status.status === "done" && status.url) {
             if (pollRef.current) clearInterval(pollRef.current);
+            setRenderPhase(2);
             setRenderStatusLabel("Saving to your Media Library…");
             const caption = clips
               .flatMap((c) => c.texts.map((t) => t.text.trim()))
@@ -7227,7 +7694,7 @@ function TextOverlayEditor({
           setRenderState("error");
           setError(e instanceof Error ? e.message : String(e));
         }
-      }, 3000);
+      }, 2000);
     } catch (e) {
       setRenderState("error");
       setError(e instanceof Error ? e.message : String(e));
@@ -7235,29 +7702,23 @@ function TextOverlayEditor({
   }
 
   const rendering = renderState === "submitting" || renderState === "rendering";
+  useEffect(() => {
+    if (!rendering) return;
+    const id = setInterval(() => setNowTick(Date.now()), 500);
+    return () => clearInterval(id);
+  }, [rendering]);
+  // A failed render always brings the editor back so the reason is seen.
+  useEffect(() => {
+    if (renderState === "error") setMinimized(false);
+  }, [renderState]);
+  const renderElapsedSec = renderStartedAt ? Math.max(0, (nowTick - renderStartedAt) / 1000) : 0;
+  // A typed music style is composed during the render, which adds time.
+  const renderEstimateSec = Math.round(
+    18 + totalReelDurationSec * 1.5 + (musicPrompt.trim() && !readyTrackPath ? 20 : 0),
+  );
 
-  return (
-    <Dialog open onOpenChange={(open) => !open && onClose()}>
-      <DialogContent className="max-h-[90vh] w-[95vw] max-w-3xl overflow-y-auto">
-        <DialogHeader>
-          <DialogTitle>{clips.length > 1 ? "Build this Reel" : `Add text to this ${mediaType}`}</DialogTitle>
-        </DialogHeader>
-
-        {/* Added 2026-12-01 per Mike's "animated text" ask — a quick pop-in
-            instead of text just appearing flat. Applied to the live preview
-            divs below (both the photo canvas and the video frame); the
-            actual Shotstack render gets its own matching fade (see
-            submitReelRender's transition: {in:"fade",out:"fade"} in
-            marketing.ts) so what previews here and what renders look like
-            the same idea, even though a CSS pop and Shotstack's own fade
-            aren't pixel-identical. */}
-        <style>{`
-          @keyframes ymdTextPop {
-            0% { opacity: 0; transform: translate(-50%, -50%) scale(0.85); }
-            60% { opacity: 1; transform: translate(-50%, -50%) scale(1.05); }
-            100% { opacity: 1; transform: translate(-50%, -50%) scale(1); }
-          }
-        `}</style>
+  const clipsPanel = (
+    <>
 
         {/* Filmstrip — one clip at a time is edited below; click a
             thumbnail to switch. Start with one photo or video, then add
@@ -7398,6 +7859,10 @@ function TextOverlayEditor({
             own actual look right on the pill instead of a plain label, so
             picking a style doesn't require already knowing what "outline"
             means. */}
+    </>
+  );
+  const stylePanel = (
+    <>
         <div className="mt-3 flex flex-wrap items-center gap-2">
           <span className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">Style</span>
           {(
@@ -7431,6 +7896,22 @@ function TextOverlayEditor({
             Render — nothing to preview separately here, since the track
             doesn't exist yet until the render actually runs. Leave it
             blank for no music, same as every Reel before this existed. */}
+      <div className="mt-2 flex flex-wrap items-center gap-2">
+        <button
+          onClick={() => void saveLook()}
+          disabled={lookBusy}
+          className="rounded-full border border-border px-3 py-1.5 text-xs font-semibold transition-colors hover:bg-secondary disabled:opacity-50"
+        >
+          {lookBusy ? "Saving…" : savedLook ? "Update my saved look" : "Save as my look"}
+        </button>
+        <span className="text-[11px] text-muted-foreground">
+          {lookNote ?? "Saves this text style, music and volume so every new video starts with them."}
+        </span>
+      </div>
+    </>
+  );
+  const musicPanel = (
+    <>
         <div className="mt-3 rounded-xl border border-border bg-background/40 p-2.5">
           <div className="flex items-center justify-between gap-2">
             <span className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
@@ -7454,7 +7935,10 @@ function TextOverlayEditor({
             {MUSIC_MOODS.map((m) => m.label).map((preset) => (
               <button
                 key={preset}
-                onClick={() => setMusicPrompt(preset)}
+                onClick={() => {
+                  setMusicAutoPlay(true);
+                  setMusicPrompt(preset);
+                }}
                 className={`rounded-full border px-2.5 py-0.5 text-[11px] transition-colors ${
                   musicPrompt === preset
                     ? "border-primary bg-primary/10 text-primary"
@@ -7506,9 +7990,9 @@ function TextOverlayEditor({
               to be made on demand, which is the slow path. */}
           {musicPrompt.trim() && readyMusicSample && (
             <div className="mt-2">
-              <MusicSamplePlayer key={readyMusicSample} src={readyMusicSample} volume={musicVolume} autoPlay />
+              <MusicSamplePlayer key={readyMusicSample} src={readyMusicSample} volume={musicVolume} autoPlay={musicAutoPlay} />
               <p className="mt-1 text-[11px] text-muted-foreground">
-                This is a sample of the style. Finalize Video makes its own full-length track in this same style.
+                This is the exact track your finished video will use.
               </p>
             </div>
           )}
@@ -7576,8 +8060,10 @@ function TextOverlayEditor({
           </div>
         )}
 
-        {photoClip ? (
-          <>
+    </>
+  );
+  const previewNode = photoClip ? (
+    <>
             {/* FIXED 2026-12-06 per Mike's screenshot: text dragged "into
                 the frame" visually overflowed outside the actual photo for
                 a vertical image, because this box used to stay full-width
@@ -7591,14 +8077,37 @@ function TextOverlayEditor({
                 with what's actually visible, for any photo's aspect ratio —
                 portrait, landscape, or square — not just a hardcoded shape. */}
             <div
-              ref={photoBoxRef}
+              ref={attachPhotoBox}
               className="relative mx-auto mt-3 w-fit max-w-full touch-none select-none overflow-hidden rounded-lg bg-muted"
             >
-              <img src={photoClip.url} alt="" className="block max-h-[50vh] w-auto max-w-full" draggable={false} />
+              <img
+                src={photoClip.url}
+                alt=""
+                className="block max-h-[40vh] w-auto max-w-full lg:max-h-[66vh]"
+                draggable={false}
+              />
+              {guides?.x != null && (
+                <div className="pointer-events-none absolute inset-y-0 z-10 w-px bg-primary" style={{ left: `${guides.x}%` }} />
+              )}
+              {guides?.y != null && (
+                <div className="pointer-events-none absolute inset-x-0 z-10 h-px bg-primary" style={{ top: `${guides.y}%` }} />
+              )}
               {photoClip.texts.map((t) => (
                 <div
                   key={t.id}
-                  {...dragHandlers(photoBoxRef, (x, y) => updatePhotoText(photoClip.id, t.id, { xPct: x, yPct: y }))}
+                  {...dragHandlers(
+                    photoBoxRef,
+                    (x, y) => {
+                      const snap = snapPosition(
+                        x,
+                        y,
+                        photoClip.texts.filter((o) => o.id !== t.id),
+                      );
+                      setGuides({ x: snap.guideX, y: snap.guideY });
+                      updatePhotoText(photoClip.id, t.id, { xPct: snap.xPct, yPct: snap.yPct });
+                    },
+                    () => setGuides(null),
+                  )}
                   className="absolute cursor-grab px-4 text-center active:cursor-grabbing"
                   style={{
                     left: `${t.xPct}%`,
@@ -7647,6 +8156,10 @@ function TextOverlayEditor({
                     // overflow-hidden to hide a box that's really still too
                     // wide for where it's sitting.
                     width: `${safeOverlayWidthPct(t.xPct, t.widthPct ?? 90)}%`,
+                    // Same size and line spacing as the text inside, so a
+                    // small preview does not spread wrapped lines apart.
+                    fontSize: overlayTextStyle(style, t.fontScale, previewFrameWidthPx).fontSize,
+                    lineHeight: 1.25,
                     transform: "translate(-50%, -50%)",
                     animation: "ymdTextPop 0.35s ease-out",
                   }}
@@ -7663,7 +8176,7 @@ function TextOverlayEditor({
                       () => t.widthPct ?? 80,
                       (widthPct) => updatePhotoText(photoClip.id, t.id, { widthPct }),
                     )}
-                    className="absolute -right-1 -bottom-1 h-4 w-4 cursor-ew-resize rounded-full border-2 border-white bg-primary shadow"
+                    className="absolute -right-3 -bottom-3 h-6 w-6 cursor-ew-resize rounded-full border-2 border-white bg-primary shadow sm:-right-1 sm:-bottom-1 sm:h-5 sm:w-5"
                     title="Drag to widen or narrow this text"
                   />
                 </div>
@@ -7673,6 +8186,130 @@ function TextOverlayEditor({
               Drag each text box to position it. Drag the small dot on its corner to make it wider or narrower.
             </p>
 
+    </>
+  ) : videoClip ? (
+    <>
+            {/* FIXED 2026-12-06 per Mike's screenshot ("the text is still
+                way outside the vertical" / "text is only got to appear
+                within the video frame"): this box used to stay full-width
+                even for a vertical phone video, which renders narrower than
+                that inside max-h-[50vh] (preserving its own aspect ratio) —
+                leaving a gray dead-zone strip on either side that was still
+                part of THIS div. Every text block's left/top % (and the
+                drag math in dragHandlers, which measures this same div) was
+                being measured against that wider box, not the visible
+                video — so a block dragged to look centered in the picture
+                could land outside it once rendered. w-fit makes this div
+                hug the video's own rendered box exactly, for whatever its
+                real aspect ratio is (vertical, square, or landscape), so
+                on-screen position always matches the actual frame — which
+                is also what the real render (Shotstack, against the
+                video's real pixel size) already used underneath. */}
+            <div
+              ref={attachVideoBox}
+              className="relative mx-auto mt-3 w-fit max-w-full touch-none select-none overflow-hidden rounded-lg bg-muted"
+            >
+              <video
+                key={videoClip.id}
+                ref={videoRef}
+                src={videoClip.url}
+                controls
+                className="block max-h-[40vh] w-auto max-w-full lg:max-h-[66vh]"
+                onLoadedMetadata={(e) => {
+                  e.currentTarget.currentTime = videoClip.trimStartSec;
+                }}
+                onTimeUpdate={(e) => {
+                  const t = e.currentTarget.currentTime;
+                  // Loop within the trim window during preview playback,
+                  // rather than playing on into the part that won't
+                  // actually be in the rendered Reel.
+                  if (videoClip.trimEndSec > 0 && t >= videoClip.trimEndSec) {
+                    e.currentTarget.currentTime = videoClip.trimStartSec;
+                    e.currentTarget.pause();
+                  }
+                  setCurrentTime(t);
+                }}
+              />
+              {guides?.x != null && (
+                <div className="pointer-events-none absolute inset-y-0 z-10 w-px bg-primary" style={{ left: `${guides.x}%` }} />
+              )}
+              {guides?.y != null && (
+                <div className="pointer-events-none absolute inset-x-0 z-10 h-px bg-primary" style={{ top: `${guides.y}%` }} />
+              )}
+              {videoClip.texts.map((s, i) => {
+                // Only the block(s) whose time range covers right now are
+                // shown on the frame — this is the fix for Mike's "the text
+                // doesn't disappear when that end time happens" bug: before,
+                // every block's handle rendered unconditionally regardless
+                // of playback position.
+                const localTime = currentTime - videoClip.trimStartSec;
+                if (localTime < s.startSec || localTime >= s.endSec) return null;
+                return (
+                  <div
+                    key={s.id}
+                    {...dragHandlers(
+                      videoBoxRef,
+                      (x, y) => {
+                        const snap = snapPosition(
+                          x,
+                          y,
+                          videoClip.texts.filter(
+                            (o) => o.id !== s.id && localTime >= o.startSec && localTime < o.endSec,
+                          ),
+                        );
+                        setGuides({ x: snap.guideX, y: snap.guideY });
+                        updateVideoSegment(videoClip.id, s.id, { xPct: snap.xPct, yPct: snap.yPct });
+                      },
+                      () => setGuides(null),
+                    )}
+                    className="pointer-events-auto absolute cursor-grab px-3 text-center active:cursor-grabbing"
+                    style={{
+                      left: `${s.xPct}%`,
+                      top: `${s.yPct}%`,
+                      // See the matching width comment on the photo
+                      // preview above — same fix, same reason (this is the
+                      // clip shown in Mike's screenshot). CHANGED 2026-12-07
+                      // from maxWidth to a real width, same as the photo
+                      // block — maxWidth alone let the browser shrink this
+                      // box down to whatever the text needed based on room
+                      // left to the frame's edge, not its visual re-centered
+                      // spot, so the drag handle had no visible effect for
+                      // any block at or right of center.
+                      // Draggable via s.widthPct since 2026-12-06 — same
+                      // corner-drag feature as the photo block above.
+                      // CLAMPED 2026-12-11 — see safeOverlayWidthPct above.
+                      width: `${safeOverlayWidthPct(s.xPct, s.widthPct ?? 90)}%`,
+                      fontSize: overlayTextStyle(style, s.fontScale, previewFrameWidthPx).fontSize,
+                      lineHeight: 1.25,
+                      transform: "translate(-50%, -50%)",
+                      animation: "ymdTextPop 0.35s ease-out",
+                    }}
+                    title={`Text block ${i + 1}`}
+                  >
+                    <span
+                      className="whitespace-pre-wrap break-words text-base font-extrabold leading-tight"
+                      style={overlayTextStyle(style, s.fontScale, previewFrameWidthPx)}
+                    >
+                      {s.text || "Drag me"}
+                    </span>
+                    <div
+                      {...widthResizeHandlers(
+                        videoBoxRef,
+                        () => s.widthPct ?? 80,
+                        (widthPct) => updateVideoSegment(videoClip.id, s.id, { widthPct }),
+                      )}
+                      className="pointer-events-auto absolute -right-3 -bottom-3 h-6 w-6 cursor-ew-resize rounded-full border-2 border-white bg-primary shadow sm:-right-1 sm:-bottom-1 sm:h-5 sm:w-5"
+                      title="Drag to widen or narrow this text"
+                    />
+                  </div>
+                );
+              })}
+            </div>
+
+    </>
+  ) : null;
+  const textPanel = photoClip ? (
+    <>
             {clips.length > 1 && (
               <div className="mt-2 flex items-center gap-2 text-xs text-muted-foreground">
                 <span>Show this photo for</span>
@@ -7761,122 +8398,9 @@ function TextOverlayEditor({
               </button>
             </div>
 
-            {rendering && <p className="mt-3 text-sm font-semibold text-primary">{renderStatusLabel}</p>}
-
-            <div className="mt-3 flex items-center gap-2">
-              {isSinglePhotoOnly ? (
-                <Button onClick={saveSinglePhoto} disabled={busy || !clips[0]?.texts.length}>
-                  {busy ? "Saving…" : "Save to Media Library"}
-                </Button>
-              ) : (
-                <Button onClick={startRender} disabled={rendering}>
-                  {rendering ? "Rendering…" : "Finalize Video"}
-                </Button>
-              )}
-              <Button variant="secondary" onClick={onClose} disabled={busy || rendering}>
-                Cancel
-              </Button>
-            </div>
-          </>
-        ) : videoClip ? (
-          <>
-            {/* FIXED 2026-12-06 per Mike's screenshot ("the text is still
-                way outside the vertical" / "text is only got to appear
-                within the video frame"): this box used to stay full-width
-                even for a vertical phone video, which renders narrower than
-                that inside max-h-[50vh] (preserving its own aspect ratio) —
-                leaving a gray dead-zone strip on either side that was still
-                part of THIS div. Every text block's left/top % (and the
-                drag math in dragHandlers, which measures this same div) was
-                being measured against that wider box, not the visible
-                video — so a block dragged to look centered in the picture
-                could land outside it once rendered. w-fit makes this div
-                hug the video's own rendered box exactly, for whatever its
-                real aspect ratio is (vertical, square, or landscape), so
-                on-screen position always matches the actual frame — which
-                is also what the real render (Shotstack, against the
-                video's real pixel size) already used underneath. */}
-            <div
-              ref={videoBoxRef}
-              className="relative mx-auto mt-3 w-fit max-w-full touch-none select-none overflow-hidden rounded-lg bg-muted"
-            >
-              <video
-                key={videoClip.id}
-                ref={videoRef}
-                src={videoClip.url}
-                controls
-                className="block max-h-[50vh] w-auto max-w-full"
-                onLoadedMetadata={(e) => {
-                  e.currentTarget.currentTime = videoClip.trimStartSec;
-                }}
-                onTimeUpdate={(e) => {
-                  const t = e.currentTarget.currentTime;
-                  // Loop within the trim window during preview playback,
-                  // rather than playing on into the part that won't
-                  // actually be in the rendered Reel.
-                  if (videoClip.trimEndSec > 0 && t >= videoClip.trimEndSec) {
-                    e.currentTarget.currentTime = videoClip.trimStartSec;
-                    e.currentTarget.pause();
-                  }
-                  setCurrentTime(t);
-                }}
-              />
-              {videoClip.texts.map((s, i) => {
-                // Only the block(s) whose time range covers right now are
-                // shown on the frame — this is the fix for Mike's "the text
-                // doesn't disappear when that end time happens" bug: before,
-                // every block's handle rendered unconditionally regardless
-                // of playback position.
-                const localTime = currentTime - videoClip.trimStartSec;
-                if (localTime < s.startSec || localTime >= s.endSec) return null;
-                return (
-                  <div
-                    key={s.id}
-                    {...dragHandlers(videoBoxRef, (x, y) =>
-                      updateVideoSegment(videoClip.id, s.id, { xPct: x, yPct: y }),
-                    )}
-                    className="pointer-events-auto absolute cursor-grab px-3 text-center active:cursor-grabbing"
-                    style={{
-                      left: `${s.xPct}%`,
-                      top: `${s.yPct}%`,
-                      // See the matching width comment on the photo
-                      // preview above — same fix, same reason (this is the
-                      // clip shown in Mike's screenshot). CHANGED 2026-12-07
-                      // from maxWidth to a real width, same as the photo
-                      // block — maxWidth alone let the browser shrink this
-                      // box down to whatever the text needed based on room
-                      // left to the frame's edge, not its visual re-centered
-                      // spot, so the drag handle had no visible effect for
-                      // any block at or right of center.
-                      // Draggable via s.widthPct since 2026-12-06 — same
-                      // corner-drag feature as the photo block above.
-                      // CLAMPED 2026-12-11 — see safeOverlayWidthPct above.
-                      width: `${safeOverlayWidthPct(s.xPct, s.widthPct ?? 90)}%`,
-                      transform: "translate(-50%, -50%)",
-                      animation: "ymdTextPop 0.35s ease-out",
-                    }}
-                    title={`Text block ${i + 1}`}
-                  >
-                    <span
-                      className="whitespace-pre-wrap break-words text-base font-extrabold leading-tight"
-                      style={overlayTextStyle(style, s.fontScale, previewFrameWidthPx)}
-                    >
-                      {s.text || "Drag me"}
-                    </span>
-                    <div
-                      {...widthResizeHandlers(
-                        videoBoxRef,
-                        () => s.widthPct ?? 80,
-                        (widthPct) => updateVideoSegment(videoClip.id, s.id, { widthPct }),
-                      )}
-                      className="pointer-events-auto absolute -right-1 -bottom-1 h-4 w-4 cursor-ew-resize rounded-full border-2 border-white bg-primary shadow"
-                      title="Drag to widen or narrow this text"
-                    />
-                  </div>
-                );
-              })}
-            </div>
-
+    </>
+  ) : videoClip ? (
+    <>
             {videoClip.sourceDurationSec === 0 ? (
               <p className="mt-1 text-[11px] text-muted-foreground">Reading this video…</p>
             ) : (
@@ -7893,7 +8417,7 @@ function TextOverlayEditor({
                     (w-3/12px -> w-6/24px) with a small grip mark so it
                     reads as something to grab, not just a stripe at the
                     edge of the colored range. */}
-                <div ref={trimRef} className="relative mt-1 h-10 w-full touch-none select-none rounded-md bg-border/60">
+                <div ref={trimRef} className="relative mt-1 h-11 w-full touch-none select-none rounded-md bg-border/60">
                   <div
                     className="absolute top-0 h-full rounded-md bg-primary/30"
                     style={{
@@ -7903,15 +8427,15 @@ function TextOverlayEditor({
                   />
                   <div
                     {...trimDragHandlers(videoClip, "start")}
-                    className="absolute top-0 flex h-full w-6 cursor-ew-resize items-center justify-center rounded-l-md bg-primary"
+                    className="absolute top-0 flex h-full w-8 cursor-ew-resize items-center justify-center rounded-l-md bg-primary"
                     style={{ left: `${(videoClip.trimStartSec / videoClip.sourceDurationSec) * 100}%` }}
                   >
                     <span className="h-4 w-[3px] rounded-full bg-primary-foreground/70" />
                   </div>
                   <div
                     {...trimDragHandlers(videoClip, "end")}
-                    className="absolute top-0 flex h-full w-6 cursor-ew-resize items-center justify-center rounded-r-md bg-primary"
-                    style={{ left: `calc(${(videoClip.trimEndSec / videoClip.sourceDurationSec) * 100}% - 24px)` }}
+                    className="absolute top-0 flex h-full w-8 cursor-ew-resize items-center justify-center rounded-r-md bg-primary"
+                    style={{ left: `calc(${(videoClip.trimEndSec / videoClip.sourceDurationSec) * 100}% - 32px)` }}
                   >
                     <span className="h-4 w-[3px] rounded-full bg-primary-foreground/70" />
                   </div>
@@ -7963,7 +8487,7 @@ function TextOverlayEditor({
                         >
                           <div
                             {...segmentDragHandlers(videoClip, s, "start")}
-                            className="w-3 shrink-0 cursor-ew-resize bg-primary/50"
+                            className="w-5 shrink-0 cursor-ew-resize bg-primary/50 sm:w-3"
                           />
                           <div
                             {...segmentDragHandlers(videoClip, s, "move")}
@@ -7973,7 +8497,7 @@ function TextOverlayEditor({
                           </div>
                           <div
                             {...segmentDragHandlers(videoClip, s, "end")}
-                            className="w-3 shrink-0 cursor-ew-resize bg-primary/50"
+                            className="w-5 shrink-0 cursor-ew-resize bg-primary/50 sm:w-3"
                           />
                         </div>
                       );
@@ -8041,28 +8565,174 @@ function TextOverlayEditor({
               </>
             )}
 
-            {rendering && <p className="mt-3 text-sm font-semibold text-primary">{renderStatusLabel}</p>}
+    </>
+  ) : null;
+  const textTools = (
+    <div className="flex flex-wrap items-center gap-2">
+      <button
+        onClick={tidyActiveClip}
+        disabled={activeClip.texts.length === 0}
+        className="rounded-full border border-border px-3 py-1.5 text-xs font-semibold transition-colors hover:bg-secondary disabled:opacity-50"
+      >
+        Tidy up text
+      </button>
+      {clips.length > 1 && (
+        <button
+          onClick={applyLayoutToAllClips}
+          disabled={activeClip.texts.length === 0}
+          className="rounded-full border border-border px-3 py-1.5 text-xs font-semibold transition-colors hover:bg-secondary disabled:opacity-50"
+        >
+          Use this size and position on every clip
+        </button>
+      )}
+    </div>
+  );
+  const finishLabel = isSinglePhotoOnly ? "Save to Media Library" : "Finalize Video";
+  const tabClass = (tab: typeof mobileTab) => (mobileTab === tab ? "" : "hidden lg:block");
 
-            <div className="mt-3 flex items-center gap-2">
-              <Button onClick={startRender} disabled={rendering}>
-                {rendering ? "Rendering…" : "Finalize Video"}
-              </Button>
-              <Button variant="secondary" onClick={onClose} disabled={rendering}>
-                Cancel
-              </Button>
+  return (
+    <>
+      <Dialog
+        open={!minimized}
+        onOpenChange={(open) => {
+          if (open) return;
+          // Closing while a video is being finished tucks the editor away
+          // instead of throwing the video away.
+          if (rendering) setMinimized(true);
+          else onClose();
+        }}
+      >
+        <DialogContent className="flex h-dvh max-h-dvh w-screen max-w-none flex-col gap-0 overflow-hidden rounded-none p-0 sm:h-auto sm:max-h-[92vh] sm:w-[95vw] sm:max-w-5xl sm:rounded-2xl">
+          <DialogHeader className="shrink-0 flex-row items-center justify-between gap-2 space-y-0 border-b border-border py-3 pl-4 pr-12 text-left">
+            <DialogTitle>{clips.length > 1 ? "Build this Reel" : `Add text to this ${mediaType}`}</DialogTitle>
+            <div className="flex items-center gap-1.5">
+              <button
+                onClick={undo}
+                disabled={undoCounts.past === 0}
+                className="rounded-full border border-border px-2.5 py-1 text-xs font-semibold transition-colors hover:bg-secondary disabled:opacity-40"
+              >
+                ↶ Undo
+              </button>
+              <button
+                onClick={redo}
+                disabled={undoCounts.future === 0}
+                className="rounded-full border border-border px-2.5 py-1 text-xs font-semibold transition-colors hover:bg-secondary disabled:opacity-40"
+              >
+                ↷ Redo
+              </button>
             </div>
-          </>
-        ) : null}
-
-        {/* FIXED 2026-12-06 per Mike's screenshot: "make error message
-            appear in white, not red, you cannot read it" — this dialog's
-            dark navy background made the usual red error text (readable
-            everywhere else in the app) too low-contrast to read here. */}
-        {error && (
-          <p className="mt-2 rounded-lg bg-destructive/20 px-2.5 py-2 text-xs font-medium text-white">{error}</p>
+          </DialogHeader>
+        <style>{`
+          @keyframes ymdTextPop {
+            0% { opacity: 0; transform: translate(-50%, -50%) scale(0.85); }
+            60% { opacity: 1; transform: translate(-50%, -50%) scale(1.05); }
+            100% { opacity: 1; transform: translate(-50%, -50%) scale(1); }
+          }
+        `}</style>
+          <div className="flex min-h-0 flex-1 flex-col lg:grid lg:grid-cols-2">
+            {/* The picture stays pinned while the controls scroll under it
+                on a phone, and sits beside them on a wide screen. */}
+            <div className="shrink-0 border-b border-border bg-background/60 px-4 pb-2 lg:min-h-0 lg:overflow-y-auto lg:border-b-0 lg:border-r lg:py-4">
+              {previewNode}
+            </div>
+            <div className="flex min-h-0 flex-1 flex-col">
+              <div className="flex shrink-0 gap-1 border-b border-border px-3 py-2 lg:hidden" role="tablist">
+                {(
+                  [
+                    { id: "text", label: "Text" },
+                    { id: "music", label: "Music" },
+                    { id: "style", label: "Style" },
+                    { id: "clips", label: "Clips" },
+                  ] as { id: typeof mobileTab; label: string }[]
+                ).map((tab) => (
+                  <button
+                    key={tab.id}
+                    role="tab"
+                    aria-selected={mobileTab === tab.id}
+                    onClick={() => setMobileTab(tab.id)}
+                    className={`flex-1 rounded-full px-2 py-2 text-xs font-semibold transition-colors ${
+                      mobileTab === tab.id ? "bg-primary text-primary-foreground" : "text-muted-foreground"
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
+              <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3">
+                <div className="rounded-xl border border-primary/40 bg-primary/5 p-3">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button onClick={() => void makeItForMe()} disabled={autoBusy || rendering || busy}>
+                      {autoBusy ? "Setting it up…" : "✨ Make it for me"}
+                    </Button>
+                    <span className="min-w-0 flex-1 text-[11px] text-muted-foreground">
+                      {autoNote ?? "One tap: writes and places the text, picks a readable style and adds music to videos."}
+                    </span>
+                  </div>
+                </div>
+                <section className={`mt-3 ${tabClass("text")}`}>
+                  {textTools}
+                  {textPanel}
+                </section>
+                <section className={tabClass("style")}>{stylePanel}</section>
+                <section className={tabClass("music")}>{musicPanel}</section>
+                <section className={`mt-3 ${tabClass("clips")}`}>
+                  <span className="hidden text-[11px] font-semibold uppercase tracking-wider text-muted-foreground lg:block">
+                    Clips
+                  </span>
+                  {clipsPanel}
+                </section>
+                {error && (
+                  <p className="mt-2 rounded-lg bg-destructive/20 px-2.5 py-2 text-xs font-medium text-white">{error}</p>
+                )}
+              </div>
+              <div className="shrink-0 border-t border-border px-4 py-3">
+                {rendering ? (
+                  <RenderProgress
+                    phase={renderPhase}
+                    elapsedSec={renderElapsedSec}
+                    estimateSec={renderEstimateSec}
+                    onMinimize={() => setMinimized(true)}
+                  />
+                ) : (
+                  <div className="flex items-center gap-2">
+                    <Button
+                      onClick={isSinglePhotoOnly ? saveSinglePhoto : startRender}
+                      disabled={busy || autoBusy || (isSinglePhotoOnly && !clips[0]?.texts.length)}
+                    >
+                      {busy ? "Saving…" : finishLabel}
+                    </Button>
+                    <Button variant="secondary" onClick={onClose} disabled={busy}>
+                      Cancel
+                    </Button>
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
+      {minimized &&
+        rendering &&
+        createPortal(
+          <button
+            onClick={() => setMinimized(false)}
+            className="fixed bottom-4 right-4 z-[100] w-72 max-w-[calc(100vw-2rem)] rounded-2xl border border-border bg-background p-3 text-left shadow-2xl"
+            style={{ pointerEvents: "auto" }}
+          >
+            <span className="block text-xs font-semibold">Finishing your video…</span>
+            <span className="mt-1.5 block h-1.5 w-full overflow-hidden rounded-full bg-border">
+              <span
+                className="block h-full rounded-full bg-primary transition-[width] duration-500"
+                style={{ width: `${renderProgressPct(renderPhase, renderElapsedSec, renderEstimateSec)}%` }}
+              />
+            </span>
+            <span className="mt-1.5 block text-[11px] text-muted-foreground">
+              Keep this page open. Tap to see progress.
+            </span>
+          </button>,
+          document.body,
         )}
-      </DialogContent>
-    </Dialog>
+    </>
   );
 }
 

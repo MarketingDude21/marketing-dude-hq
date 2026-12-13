@@ -13,4 +13,12 @@
 - [x] Monthly run: send the Market Update email every month (was quarterly), per Mike 2026-12-13
 - [x] Editor: music moods play a ready-made sample instantly (was ~18s per preview), per Mike 2026-12-13
 - [x] Deleting content frees the photos it used, even when it had been approved, per Mike 2026-12-13
-- [ ] Editor UX improvements — waiting on Mike to pick from the suggested list
+
+- [x] Editor 1: one-tap "Make it for me"
+- [x] Editor 2: stop text blocks overlapping (stack + snap guides)
+- [x] Editor 3: keep apostrophes in on-screen text
+- [x] Editor 4: finished video uses the same track as the sample
+- [x] Editor 5: clear progress with steps and time estimate while finishing
+- [x] Editor 6: phone-first layout
+- [x] Editor 7: undo + apply style to every clip
+- [x] Editor 8: save a look per agent

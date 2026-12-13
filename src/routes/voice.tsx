@@ -343,6 +343,116 @@ function stripFlatBackground(img: HTMLImageElement): DrawableImage {
   return probe;
 }
 
+// Picker preview icons (2026-12-13) — per Mike: "We also need to privide
+// previews of each so we can see which one is what righ tnow its a gess for
+// the user." Small schematic SVGs, not photorealistic renders — Facebook's 4
+// AI-drawn templates can't be cheaply/safely previewed with a real model call
+// from every picker click, and a generic structural diagram works for any
+// agent's brand rather than looking like it belongs to one specific agent.
+// Each icon is a simplified, color-neutral sketch of that option's actual
+// composition (see BRAND_GRAPHIC_TEMPLATE_BRIEFS in voice-dna.ts for the
+// real prompts these are modeled on), just enough to tell the 4 Facebook
+// styles, 2 YouTube layouts, and 2 YouTube modes apart at a glance.
+function FacebookTemplateIcon({ template }: { template: BrandGraphicTemplate }) {
+  const common = "h-10 w-[72px] rounded-md";
+  if (template === "bold-split") {
+    return (
+      <svg viewBox="0 0 72 40" className={common}>
+        <rect width="72" height="40" fill="#1b2538" />
+        <polygon points="40,0 56,0 32,40 16,40" fill="#2a3752" />
+        <circle cx="16" cy="20" r="9" fill="#d9ccbf" stroke="#e0a9c4" strokeWidth="1.5" />
+        <rect x="30" y="15" width="30" height="4" rx="2" fill="#f4efe7" />
+        <rect x="30" y="22" width="20" height="2.5" rx="1.25" fill="#9aa5b8" />
+      </svg>
+    );
+  }
+  if (template === "photo-backdrop") {
+    return (
+      <svg viewBox="0 0 72 40" className={common}>
+        <defs>
+          <linearGradient id="pb-sky" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0" stopColor="#8fb3c7" />
+            <stop offset="1" stopColor="#c7ab7d" />
+          </linearGradient>
+        </defs>
+        <rect width="72" height="40" fill="url(#pb-sky)" />
+        <polygon points="0,30 18,12 30,26 44,8 72,30 72,40 0,40" fill="#5b7a63" opacity="0.8" />
+        <rect width="72" height="40" fill="#1b2538" opacity="0.28" />
+        <circle cx="14" cy="27" r="8" fill="#d9ccbf" stroke="#f4efe7" strokeWidth="1.5" />
+        <rect x="26" y="29" width="38" height="8" rx="3" fill="#1b2538" opacity="0.55" />
+        <rect x="29" y="31" width="22" height="2.2" rx="1.1" fill="#f4efe7" />
+        <rect x="29" y="34.5" width="14" height="1.8" rx="0.9" fill="#cfd4dd" />
+      </svg>
+    );
+  }
+  if (template === "centered-minimal") {
+    return (
+      <svg viewBox="0 0 72 40" className={common}>
+        <rect width="72" height="40" fill="#f1e9da" />
+        <circle cx="36" cy="14" r="8" fill="#ffffff" stroke="#d8c9b0" strokeWidth="1.3" />
+        <rect x="21" y="26" width="30" height="3" rx="1.5" fill="#4a4237" />
+        <rect x="26" y="31.5" width="20" height="2" rx="1" fill="#8b806e" />
+      </svg>
+    );
+  }
+  // cutout-spotlight
+  return (
+    <svg viewBox="0 0 72 40" className={common}>
+      <rect width="72" height="40" fill="#2f3a4f" />
+      <path d="M18 40 C18 27 15 23 15 17 a7 7 0 0 1 14 0 c0 6 -3 10 -3 23 Z" fill="#d9ccbf" />
+      <rect x="37" y="13" width="28" height="4.5" rx="2" fill="#f4efe7" />
+      <rect x="37" y="21" width="20" height="2.5" rx="1.25" fill="#aab2c2" />
+      <rect x="37" y="26" width="14" height="2" rx="1" fill="#7e8aa0" />
+    </svg>
+  );
+}
+
+function YoutubeLayoutIcon({ layout }: { layout: YoutubeBannerLayout }) {
+  const common = "h-10 w-[72px] rounded-md";
+  if (layout === "headshot-left") {
+    return (
+      <svg viewBox="0 0 72 40" className={common}>
+        <rect width="72" height="40" fill="#1b2538" />
+        <circle cx="13" cy="20" r="9" fill="#d9ccbf" stroke="#e0a9c4" strokeWidth="1.3" />
+        <rect x="26" y="14" width="22" height="4" rx="2" fill="#f4efe7" />
+        <rect x="26" y="21" width="16" height="2.2" rx="1.1" fill="#9aa5b8" />
+        <rect x="55" y="15" width="12" height="10" rx="1.5" fill="#2a3752" stroke="#49597a" strokeWidth="1" />
+      </svg>
+    );
+  }
+  // headshot-center
+  return (
+    <svg viewBox="0 0 72 40" className={common}>
+      <rect width="72" height="40" fill="#1b2538" />
+      <rect x="4" y="13" width="18" height="4" rx="2" fill="#f4efe7" />
+      <rect x="4" y="20" width="13" height="2.2" rx="1.1" fill="#9aa5b8" />
+      <rect x="29" y="8" width="14" height="24" rx="2" fill="#4a5a78" stroke="#6b7da0" strokeWidth="1" />
+      <rect x="50" y="14" width="18" height="2.4" rx="1.2" fill="#f4efe7" />
+      <rect x="50" y="20" width="14" height="2" rx="1" fill="#9aa5b8" />
+    </svg>
+  );
+}
+
+function YoutubeModeIcon({ mode }: { mode: YoutubeBannerMode }) {
+  const common = "h-10 w-[72px] rounded-md";
+  if (mode === "dark") {
+    return (
+      <svg viewBox="0 0 72 40" className={common}>
+        <rect width="72" height="40" fill="#141b29" />
+        <rect x="10" y="16" width="30" height="4" rx="2" fill="#f4efe7" />
+        <rect x="10" y="23" width="20" height="2.2" rx="1.1" fill="#8b96ab" />
+      </svg>
+    );
+  }
+  return (
+    <svg viewBox="0 0 72 40" className={common}>
+      <rect width="72" height="40" fill="#f5efe3" />
+      <rect x="10" y="16" width="30" height="4" rx="2" fill="#352f26" />
+      <rect x="10" y="23" width="20" height="2.2" rx="1.1" fill="#8b806e" />
+    </svg>
+  );
+}
+
 async function renderYouTubeBannerDeterministic(opts: {
   backgroundUrl: string;
   layout: YoutubeBannerLayout;
@@ -1287,6 +1397,16 @@ function VoiceWorkspace({
   // doing.
   const [draftPreviewOpen, setDraftPreviewOpen] = useState<BrandGraphicFormat | null>(null);
 
+  // Headshot-center background removal (2026-12-13) — see getHeadshotCutout
+  // above. headshotCutoutSource is the photo URL the cutout was MADE from —
+  // comparing it against the currently-selected photo is what tells
+  // getHeadshotCutout whether the cached headshotCutoutUrl is still valid
+  // or needs re-computing for a newly picked photo.
+  const [headshotCutoutUrl, setHeadshotCutoutUrl] = useState<string | null>(null);
+  const [headshotCutoutSource, setHeadshotCutoutSource] = useState<string | null>(null);
+  const [cutoutProcessing, setCutoutProcessing] = useState(false);
+  const [cutoutError, setCutoutError] = useState<string | null>(null);
+
   // Generate My Branding Kit (2026-11-13) — one-click orchestrator over the
   // 3 pieces above; see handleGenerateBrandKit.
   const [kitGenerating, setKitGenerating] = useState(false);
@@ -1812,11 +1932,80 @@ function VoiceWorkspace({
     setGraphicMasterUrl(imageUrl);
   }
 
+  // ADDED 2026-12-13 — per Mike, on a real render using headshot-center:
+  // "for the agent photo we need to cut out the headshot and remove all
+  // background... that's the only thing missing." headshot-center always
+  // composited the agent's photo AS-IS (drawImageContain into a rect) —
+  // which looks right for a photo that's already a clean cutout, but most
+  // uploaded photos aren't: they carry their OWN background (the blurred
+  // yard/room behind them), which then sits inside the rectangle as a
+  // second, unrelated photo stacked on top of the banner's own background.
+  // This runs real background removal — @imgly/background-removal, an
+  // established, widely-used client-side model (the same isnet-family model
+  // behind popular tools like rembg), entirely in the agent's own browser —
+  // so headshot-center gets an actual transparent-background cutout of just
+  // the person, which is what "cut out" has always meant here. Dynamically
+  // imported (not a top-level import) since it's a sizeable library plus a
+  // model download, and the vast majority of page loads never touch
+  // headshot-center at all.
+  //
+  // Deliberately NOT re-run on every single render: this is real model
+  // inference (a few seconds, not instant), so the result is cached by
+  // source photo URL (headshotCutoutSource/headshotCutoutUrl below) and
+  // only ever re-computed when the agent switches to a DIFFERENT photo.
+  // Uploaded to Storage (kind "headshotCutout") so the cutout itself is
+  // reusable the same way any other generated asset is, rather than
+  // re-running inference again next session for the same photo.
+  //
+  // Falls back to the original, uncut photo on any failure (model fails to
+  // load, an unusual image format, etc.) rather than blocking the whole
+  // banner on this one step — headshot-center looked exactly like this
+  // before today, so a fallback is a regression to "as it was," not new
+  // breakage.
+  async function getHeadshotCutout(sourceUrl: string): Promise<string> {
+    if (headshotCutoutSource === sourceUrl && headshotCutoutUrl) return headshotCutoutUrl;
+    setCutoutProcessing(true);
+    setCutoutError(null);
+    try {
+      const { removeBackground } = await import("@imgly/background-removal");
+      const blob = await removeBackground(sourceUrl);
+      const file = new File([blob], "headshot-cutout.png", { type: "image/png" });
+      const { path, token } = await createBrandAssetUploadUrl({
+        data: { agentId, fileName: file.name, kind: "headshotCutout" },
+      });
+      const { error: uploadErr } = await supabase.storage.from("media").uploadToSignedUrl(path, token, file);
+      if (uploadErr) throw uploadErr;
+      const result = await finalizeBrandAssetUpload({ data: { agentId, storagePath: path, kind: "headshotCutout" } });
+      setHeadshotCutoutUrl(result.url);
+      setHeadshotCutoutSource(sourceUrl);
+      return result.url;
+    } catch (e) {
+      setCutoutError(
+        `Couldn't remove the background from that photo (using it as-is instead): ${
+          e instanceof Error ? e.message : "something went wrong."
+        }`,
+      );
+      return sourceUrl;
+    } finally {
+      setCutoutProcessing(false);
+    }
+  }
+
   // YouTube (2026-12-11) — composites the real headshot/logo/text/Subscribe
   // badge onto the AI-generated background at fixed pixel coordinates. See
   // renderYouTubeBannerDeterministic above.
   async function applyYoutubeBanner(backgroundUrl: string) {
     const tagline = (graphicTagline ?? "Real Estate Agent").trim() || "Real Estate Agent";
+    const centerSourcePhoto = selectedHeaderPhoto || headshotUrl;
+    // headshot-center gets the background-removed cutout (see
+    // getHeadshotCutout above); headshot-left keeps using the photo as-is —
+    // it's cropped into a circular badge, where a visible background behind
+    // the subject reads as a normal portrait photo, not a stacked-rectangle
+    // problem the way headshot-center's rectangle was.
+    const effectiveHeadshotUrl =
+      youtubeLayout === "headshot-center" && centerSourcePhoto
+        ? await getHeadshotCutout(centerSourcePhoto)
+        : centerSourcePhoto;
     const blob = await renderYouTubeBannerDeterministic({
       backgroundUrl,
       layout: youtubeLayout,
@@ -1828,7 +2017,7 @@ function VoiceWorkspace({
       website: businessInfo.website,
       licenseNumber: businessInfo.licenseNumber,
       logoUrl,
-      headshotUrl: selectedHeaderPhoto || headshotUrl,
+      headshotUrl: effectiveHeadshotUrl,
     });
     const url = URL.createObjectURL(blob);
     setGraphicPreviews((prev) => {
@@ -3819,7 +4008,7 @@ function VoiceWorkspace({
               )}
               <div className="mt-4">
                 <span className="text-xs font-medium text-muted-foreground">Facebook cover style</span>
-                <div className="mt-1.5 flex flex-wrap gap-1 rounded-full border border-border bg-glass p-1 backdrop-blur-xl w-fit">
+                <div className="mt-1.5 flex flex-wrap gap-2">
                   {(
                     [
                       "bold-split",
@@ -3831,12 +4020,13 @@ function VoiceWorkspace({
                     <button
                       key={t}
                       onClick={() => setGraphicTemplate(t)}
-                      className={`rounded-full px-4 py-1.5 text-sm font-medium transition-colors ${
+                      className={`flex flex-col items-center gap-1.5 rounded-xl border p-2 text-xs font-medium transition-colors ${
                         graphicTemplate === t
-                          ? "bg-secondary text-foreground"
-                          : "text-muted-foreground hover:text-foreground"
+                          ? "border-primary bg-secondary text-foreground"
+                          : "border-border bg-glass text-muted-foreground backdrop-blur-xl hover:text-foreground"
                       }`}
                     >
+                      <FacebookTemplateIcon template={t} />
                       {t === "bold-split"
                         ? "Bold editorial"
                         : t === "photo-backdrop"
@@ -3855,17 +4045,18 @@ function VoiceWorkspace({
               there's a light and dark version of each." */}
               <div className="mt-4">
                 <span className="text-xs font-medium text-muted-foreground">YouTube banner layout</span>
-                <div className="mt-1.5 flex flex-wrap gap-1 rounded-full border border-border bg-glass p-1 backdrop-blur-xl w-fit">
+                <div className="mt-1.5 flex flex-wrap gap-2">
                   {(["headshot-left", "headshot-center"] as const satisfies YoutubeBannerLayout[]).map((l) => (
                     <button
                       key={l}
                       onClick={() => setYoutubeLayout(l)}
-                      className={`rounded-full px-4 py-1.5 text-sm font-medium transition-colors ${
+                      className={`flex flex-col items-center gap-1.5 rounded-xl border p-2 text-xs font-medium transition-colors ${
                         youtubeLayout === l
-                          ? "bg-secondary text-foreground"
-                          : "text-muted-foreground hover:text-foreground"
+                          ? "border-primary bg-secondary text-foreground"
+                          : "border-border bg-glass text-muted-foreground backdrop-blur-xl hover:text-foreground"
                       }`}
                     >
+                      <YoutubeLayoutIcon layout={l} />
                       {l === "headshot-left" ? "Headshot left" : "Headshot center"}
                     </button>
                   ))}
@@ -3873,17 +4064,18 @@ function VoiceWorkspace({
               </div>
               <div className="mt-4">
                 <span className="text-xs font-medium text-muted-foreground">YouTube background mode</span>
-                <div className="mt-1.5 flex flex-wrap gap-1 rounded-full border border-border bg-glass p-1 backdrop-blur-xl w-fit">
+                <div className="mt-1.5 flex flex-wrap gap-2">
                   {(["dark", "light"] as const satisfies YoutubeBannerMode[]).map((m) => (
                     <button
                       key={m}
                       onClick={() => setYoutubeMode(m)}
-                      className={`rounded-full px-4 py-1.5 text-sm font-medium transition-colors ${
+                      className={`flex flex-col items-center gap-1.5 rounded-xl border p-2 text-xs font-medium transition-colors ${
                         youtubeMode === m
-                          ? "bg-secondary text-foreground"
-                          : "text-muted-foreground hover:text-foreground"
+                          ? "border-primary bg-secondary text-foreground"
+                          : "border-border bg-glass text-muted-foreground backdrop-blur-xl hover:text-foreground"
                       }`}
                     >
+                      <YoutubeModeIcon mode={m} />
                       {m === "dark" ? "Dark" : "Light"}
                     </button>
                   ))}
@@ -4027,9 +4219,14 @@ function VoiceWorkspace({
                   disabled={graphicGenerating || !headshotUrl}
                   className="rounded-xl bg-primary px-4 py-2 text-xs font-semibold text-primary-foreground shadow-lg shadow-primary/30 transition-transform hover:-translate-y-0.5 disabled:opacity-60"
                 >
-                  {graphicGenerating ? "Designing your graphics…" : "Generate graphics"}
+                  {graphicGenerating
+                    ? cutoutProcessing
+                      ? "Removing background from photo…"
+                      : "Designing your graphics…"
+                    : "Generate graphics"}
                 </button>
                 {graphicError && <p className="text-xs text-destructive">{graphicError}</p>}
+                {cutoutError && !graphicGenerating && <p className="text-xs text-destructive">{cutoutError}</p>}
               </div>
               {(graphicPreviews.youtube || graphicPreviews.facebook) && (
                 <div className="mt-5 grid grid-cols-1 gap-4 sm:grid-cols-2">
@@ -4215,7 +4412,11 @@ function VoiceWorkspace({
                     disabled={graphicRefining || graphicGenerating}
                     className="mt-2 rounded-xl bg-primary px-4 py-2 text-xs font-semibold text-primary-foreground shadow-lg shadow-primary/30 transition-transform hover:-translate-y-0.5 disabled:opacity-60"
                   >
-                    {graphicRefining ? "Applying your change…" : "Apply this change"}
+                    {graphicRefining
+                      ? cutoutProcessing
+                        ? "Removing background from photo…"
+                        : "Applying your change…"
+                      : "Apply this change"}
                   </button>
                   {/* graphicError is shared with the main "Generate graphics"
                   button far above — repeated here too so a failed refine

@@ -15,6 +15,7 @@ import {
   emailCraftRules,
   marketUpdateDueThisMonth,
   monthlyEmailAudience,
+  contentCreatorEmailRole,
 } from "@/lib/monthly-emails";
 import { mediaToRelease } from "@/lib/media-release";
 import { rescanAvoidNote, rescanPostUpdate, type PreviousConcept } from "@/lib/rescan-concept";
@@ -1444,6 +1445,8 @@ export type EmailPhoto = {
   license?: string;
   licenseUrl?: string;
   rightsVerified?: boolean;
+  // First words of the paragraph an automatically picked photo sits under.
+  placeAfter?: string;
 };
 
 // Fetches a post, confirms it belongs to this agent AND is actually an
@@ -4836,7 +4839,16 @@ export const sendAgentChatMessage = createServerFn({ method: "POST" })
 
     const { data: assistantRow, error: assistantInsertErr } = await supabaseAdmin
       .from("agent_chat_messages")
-      .insert({ agent_id: data.agentId, role: "assistant", mode: data.mode, content: raw })
+      .insert({
+        agent_id: data.agentId,
+        role: "assistant",
+        mode: data.mode,
+        content: raw,
+        // A custom email gets the same photo treatment as the four email types.
+        ...(data.mode === "email"
+          ? { metadata: { email_photos: JSON.stringify(await emailPhotos(apiKey, raw, agentCity, "email")) } }
+          : {}),
+      })
       .select("id, role, content, mode, metadata, created_at")
       .single();
     if (assistantInsertErr)
@@ -4896,13 +4908,9 @@ export const generateTemplateEmail = createServerFn({ method: "POST" })
     const profession = getAgentProfession(agent.voice_answers)?.trim() || "real estate agent";
     const isRE = isRealEstateProfession(profession);
 
-    const audience = monthlyEmailAudience(getAgentProfession(agent.voice_answers));
-    if (!audience) {
-      throw new Error(
-        "These four emails are built for realtors and lenders. Choose Custom and say what the email is for instead.",
-      );
-    }
-    const role = emailAudienceRole(audience);
+    // Content Creator offers all four email types to everyone; only the monthly
+    // run is limited to realtors and lenders.
+    const role = contentCreatorEmailRole(getAgentProfession(agent.voice_answers));
     const topic = data.topic?.trim() || undefined;
 
     // Computed off the real current date, not a batch month — this is an
@@ -4959,7 +4967,7 @@ export const generateTemplateEmail = createServerFn({ method: "POST" })
     const body = cleanCopy(raw.trim());
     if (!body) throw new Error("Empty response from Claude — try again.");
 
-    const photos = data.template === "local_letter" ? await localLetterPhotos(apiKey, body, agentCity) : [];
+    const photos = await emailPhotos(apiKey, body, agentCity, EMAIL_KIND_LABEL[data.template] ?? "email");
     const { data: assistantRow, error: assistantInsertErr } = await supabaseAdmin
       .from("agent_chat_messages")
       .insert({ agent_id: data.agentId, role: "assistant", mode: "email", content: body, metadata: { email_photos: JSON.stringify(photos) } })
@@ -4986,7 +4994,7 @@ export const getEmailTemplateAccess = createServerFn({ method: "GET" })
       .maybeSingle();
     const monthIndex = new Date().getUTCMonth();
     return {
-      templates: monthlyEmailAudience(getAgentProfession(agent?.voice_answers)) !== null,
+      templates: true,
       holiday: HOLIDAY_GREETING_BY_MONTH.find((h) => h.monthIndex === monthIndex)?.holiday ?? null,
     };
   });
@@ -6115,12 +6123,25 @@ async function localPlaceTopics(apiKey: string, body: string, city: string): Pro
   return z.array(z.string().min(2).max(120)).max(3).parse(JSON.parse(match?.[0] ?? "[]"));
 }
 
-async function localLetterPhotos(apiKey: string, body: string, city: string): Promise<LocalPhoto[]> {
+// Up to three photos for a finished email, each with the paragraph it goes
+// under. Every email writer (monthly run and Content Creator) calls this.
+const EMAIL_KIND_LABEL: Record<string, string> = {
+  local_letter: "local newsletter",
+  holiday_greeting: "holiday greeting email",
+  market_update: "local market update email",
+  news_reaction: "news reaction email",
+};
+
+async function emailPhotos(apiKey: string, body: string, rawCity: string, kind: string): Promise<LocalPhoto[]> {
+  // "their market" is the stand-in used when a profile has no service area.
+  const city = rawCity === "their market" ? "" : rawCity.trim();
   try {
-    const topics = await localPlaceTopics(apiKey, body, city);
-    const { findLocalPhotos } = await import("./local-letter-photos.server");
-    return await findLocalPhotos(topics, city);
-  } catch (error) { console.error("Local Letter photo sourcing failed", error); return []; }
+    const { photoPlanPrompt, parsePhotoPlan } = await import("./email-photo-plan");
+    const slots = parsePhotoPlan(await callClaude(apiKey, photoPlanPrompt(body, city, kind), 700));
+    if (!slots.length) return [];
+    const { findPhotosForSlots } = await import("./local-letter-photos.server");
+    return await findPhotosForSlots(slots, city);
+  } catch (error) { console.error("Email photo sourcing failed", error); return []; }
 }
 
 // The Local Letter™ — generalized from Mike's own ChatGPT-written November
@@ -6716,7 +6737,7 @@ export const generateMonthlyBatch = createServerFn({ method: "POST" })
             status: "pending",
             month: data.month,
             scheduled_for: targetDateToScheduledFor(ed.targetDate),
-            metadata: { batch_id: batchId, month: data.month, goal: ed.goal, source: "content_calendar", ...(isLocalLetter ? { email_photos: await localLetterPhotos(anthropicKey, body, agentCity) } : {}) },
+            metadata: { batch_id: batchId, month: data.month, goal: ed.goal, source: "content_calendar", email_photos: await emailPhotos(anthropicKey, body, agentCity, isLocalLetter ? "local newsletter" : "email") },
           };
         } catch (err) {
           // Skip this email but keep generating the rest, same as the old app.
@@ -6872,7 +6893,7 @@ export const generateMonthlyBatch = createServerFn({ method: "POST" })
               month: data.month,
               goal: "Monthly relationship-building local newsletter",
               source: "auto_local_letter",
-              email_photos: await localLetterPhotos(anthropicKey, body, agentCity),
+              email_photos: await emailPhotos(anthropicKey, body, agentCity, "local newsletter"),
             },
           };
         } catch (err) {
@@ -6917,6 +6938,7 @@ export const generateMonthlyBatch = createServerFn({ method: "POST" })
               month: data.month,
               goal: `${thisMonthHoliday} client/database greeting`,
               source: "auto_holiday_greeting",
+              email_photos: await emailPhotos(anthropicKey, body, agentCity, "holiday greeting email"),
             },
           };
         } catch (err) {
@@ -6967,6 +6989,7 @@ export const generateMonthlyBatch = createServerFn({ method: "POST" })
               month: data.month,
               goal: "Monthly homeowner market update",
               source: "auto_market_update",
+              email_photos: await emailPhotos(anthropicKey, body, agentCity, "local market update email"),
             },
           };
         } catch (err) {
@@ -7017,6 +7040,7 @@ export const generateMonthlyBatch = createServerFn({ method: "POST" })
               month: data.month,
               goal: "Monthly national real estate/economic news reaction email",
               source: "auto_news_reaction",
+              email_photos: await emailPhotos(anthropicKey, body, agentCity, "news reaction email"),
             },
           };
         } catch (err) {

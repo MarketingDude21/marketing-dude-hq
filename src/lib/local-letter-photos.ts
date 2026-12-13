@@ -9,6 +9,8 @@ export type LocalPhoto = {
   license: string;
   licenseUrl: string;
   rightsVerified: boolean;
+  // First words of the paragraph this photo sits under, for automatic picks.
+  placeAfter?: string;
   // Small preview for the photo picker only; never saved with the email.
   thumbUrl?: string;
 };
@@ -67,4 +69,18 @@ export function normalizePickedPhoto(input: PickedPhotoInput, id: string): Local
     licenseUrl: sourceUrl, rightsVerified: false,
     publishingInstructions: "Get permission to reuse this photo before sending, and keep the source citation. If permission is unavailable, remove or replace it.",
   };
+}
+
+// Web photos from shops and paid stock libraries are never attached
+// automatically: they show products or watermarked images, not the place.
+const SHOP_OR_STOCK =
+  /(^|\.)(amazon|walmart|etsy|ebay|target|wayfair|homedepot|lowes|costco|michaels|temu|aliexpress|shutterstock|gettyimages|istockphoto|alamy|dreamstime|123rf|depositphotos|stock\.adobe|pinterest)\./i;
+export function shopOrStockPhoto(photo: Pick<LocalPhoto, "url" | "sourceUrl">): boolean {
+  return [photo.url, photo.sourceUrl].some((value) => {
+    try {
+      return SHOP_OR_STOCK.test(`${new URL(value).hostname}.`) || /\/(products?|shop|store|cart)\//i.test(new URL(value).pathname);
+    } catch {
+      return true;
+    }
+  });
 }

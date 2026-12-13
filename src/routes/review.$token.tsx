@@ -682,10 +682,12 @@ function PublicEmailPhotosPanel({
     }
   }
 
-  async function addFromSearch(p: LocalPhoto) {
+  async function addFromSearch(picked: LocalPhoto[]) {
     setBusy(true);
     setError(null);
     try {
+      // One at a time: each add rewrites the email's whole photo list.
+      for (const p of picked) {
       await addPublicReviewEmailPhotoFromSearch({
         data: {
           token,
@@ -693,6 +695,7 @@ function PublicEmailPhotosPanel({
           photo: { url: p.url, sourceUrl: p.sourceUrl, credit: p.credit, license: p.license, licenseUrl: p.licenseUrl },
         },
       });
+      }
       setPickerOpen(false);
       onChanged();
     } catch (e) {
@@ -1020,6 +1023,7 @@ function PublicEmailPhotosPanel({
             <LocalPhotoSearch
               search={(query) => searchPublicReviewEmailPhotos({ data: { token, postId: post.id, query } })}
               onPick={addFromSearch}
+              slotsLeft={Math.max(0, MAX_PHOTOS - photos.length)}
               addedUrls={photos.map((p) => p.url)}
               busy={busy}
             />

@@ -9,7 +9,7 @@ describe("marketUpdateDueThisMonth", () => {
   });
 });
 
-import { emailAudienceRole, monthlyEmailAudience } from "./monthly-emails";
+import { contentCreatorEmailRole, emailAudienceRole, monthlyEmailAudience } from "./monthly-emails";
 
 describe("monthlyEmailAudience", () => {
   it("writes the monthly emails for realtors", () => {
@@ -27,5 +27,13 @@ describe("monthlyEmailAudience", () => {
     for (const p of ["Attorney", "Marketer aka Marketing Dude", "Insurance agent", "Photographer"]) {
       expect(monthlyEmailAudience(p)).toBeNull();
     }
+  });
+});
+
+describe("contentCreatorEmailRole", () => {
+  it("lets every profession write the four email types in Content Creator", () => {
+    expect(contentCreatorEmailRole("Realtor")).toBe("real estate agent");
+    expect(contentCreatorEmailRole("Loan Officer")).toBe("mortgage lender");
+    expect(contentCreatorEmailRole("Marketer aka Marketing Dude")).toBe("Marketer aka Marketing Dude");
   });
 });

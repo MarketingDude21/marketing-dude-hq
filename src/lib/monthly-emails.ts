@@ -21,6 +21,15 @@ export function emailAudienceRole(audience: EmailAudience): string {
   return audience === "lender" ? "mortgage lender" : "real estate agent";
 }
 
+// Per Mike 2026-12-13: Content Creator lists all four email types for every
+// profile, so anyone can write one at any time. A profile that is neither a
+// realtor nor a lender is written for as its own profession.
+export function contentCreatorEmailRole(profession: string | undefined | null): string {
+  const audience = monthlyEmailAudience(profession);
+  if (audience) return emailAudienceRole(audience);
+  return (profession ?? "").replace(/\s+/g, " ").trim().slice(0, 80) || "real estate agent";
+}
+
 // Per Mike 2026-12-13: every email is written by an email copywriter and
 // storyteller working inside the agent's own voice, and always closes from
 // gratitude: a thank-you that keeps their name top of mind and credits the

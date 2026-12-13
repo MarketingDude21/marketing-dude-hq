@@ -1,3 +1,5 @@
+import { placementNote, type PhotoSlot } from "./email-photo-plan";
+import { shopOrStockPhoto } from "./local-letter-photos";
 import { chooseLocalPhotos, freePhotoLicense, mergePhotoSearch, safePhotoUrl, type LocalPhoto } from "./local-letter-photos";
 
 type CommonsPage = {
@@ -91,6 +93,42 @@ export async function findLocalPhotos(topics: string[], city: string): Promise<L
     photos.push(...chooseLocalPhotos(free, web));
   }
   return photos.filter((p, i, all) => all.findIndex((q) => q.url === p.url) === i).slice(0, 3);
+}
+
+async function imageLoads(url: string): Promise<boolean> {
+  try {
+    const response = await fetch(url, { headers: { Range: "bytes=0-2047" }, signal: AbortSignal.timeout(8000) });
+    const ok = response.ok && (response.headers.get("content-type") ?? "").startsWith("image/");
+    await response.body?.cancel();
+    return ok;
+  } catch { return false; }
+}
+
+// Automatic picks for a finished email: one photo per planned spot, free to
+// use first, a cited web photo only when no free photo shows the subject.
+export async function findPhotosForSlots(slots: PhotoSlot[], city: string): Promise<LocalPhoto[]> {
+  const place = city.trim();
+  const found = await Promise.all(
+    slots.slice(0, 3).map(async (slot): Promise<LocalPhoto | null> => {
+      const query = place && !slot.search.toLowerCase().includes(place.toLowerCase()) ? `${slot.search} ${place}` : slot.search;
+      let free: LocalPhoto[] = [];
+      try { free = (await commonsPhotos(query, slot.subject, 5, true)).map(({ named: _named, thumbUrl: _thumb, ...photo }) => photo); } catch (error) { console.error("Email free-photo search failed", error); }
+      let web: LocalPhoto[] = [];
+      if (!free.length) {
+        try { web = await webPhotos(query, slot.subject, 5); } catch (error) { console.error("Email web-photo search failed", error); }
+      }
+      let photo = chooseLocalPhotos(free, [])[0];
+      // A web photo is only attached when its file actually opens as an image.
+      if (!photo) {
+        for (const candidate of web) {
+          if (!shopOrStockPhoto(candidate) && (await imageLoads(candidate.url))) { photo = candidate; break; }
+        }
+      }
+      if (!photo) return null;
+      return { ...photo, placeAfter: slot.after, publishingInstructions: `${placementNote(slot)} ${photo.publishingInstructions}` };
+    }),
+  );
+  return found.filter((p): p is LocalPhoto => p !== null).filter((p, i, all) => all.findIndex((q) => q.url === p.url) === i);
 }
 
 // A person searching in the email photo picker: several choices. Free-to-use

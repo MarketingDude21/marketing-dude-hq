@@ -1,5 +1,7 @@
 import { EmailPhotoCredit } from "@/components/EmailPhotoCredit";
 import { LocalPhotoSearch } from "@/components/LocalPhotoSearch";
+import { EmailInlinePhoto } from "@/components/EmailInlinePhoto";
+import { photosByLine } from "@/lib/email-photo-plan";
 import type { LocalPhoto } from "@/lib/local-letter-photos";
 import { CAROUSEL_ASPECT, coverCrop } from "@/lib/carousel-frame";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -360,13 +362,36 @@ function isDividerLine(line: string): boolean {
 // instead of one plain-text blob carrying literal "**"/"---" characters.
 // Used by ChatMessageBubble and PostCard so what's ON SCREEN never shows
 // raw markdown syntax either, not just what gets copied.
-function FormattedContent({ content, className }: { content: string; className?: string }) {
+function FormattedContent({
+  content,
+  className,
+  photos,
+}: {
+  content: string;
+  className?: string;
+  // Email photos that were placed under a paragraph; each is drawn there.
+  photos?: EmailPhoto[] | undefined;
+}) {
   const lines = content.split("\n");
+  const placed = photos?.length ? photosByLine(lines, photos) : null;
+  const under = (i: number) => placed?.get(i)?.map((photo) => <EmailInlinePhoto key={photo.id} photo={photo} />);
   return (
     <div className={className}>
       {lines.map((line, i) => {
         if (isDividerLine(line)) return <hr key={i} className="my-3 border-border" />;
         if (!line.trim()) return <div key={i} className="h-2" aria-hidden="true" />;
+        if (placed?.has(i)) {
+          return (
+            <div key={i}>
+              <p className="mb-1.5">
+                {parseMarkdownLine(line).map((run, j) =>
+                  run.bold ? <strong key={j}>{run.text}</strong> : <span key={j}>{run.text}</span>,
+                )}
+              </p>
+              {under(i)}
+            </div>
+          );
+        }
         return (
           <p key={i} className="mb-1.5 last:mb-0">
             {parseMarkdownLine(line).map((run, j) =>
@@ -2032,14 +2057,29 @@ function ChatMessageBubble({ msg, agentId, onSaved }: { msg: ChatMessageRow; age
             <img src={meta.thumbnailUrl} alt="" className="max-h-64 w-full object-contain" />
           </div>
         )}
-        <FormattedContent content={msg.content} className="whitespace-pre-wrap" />
-        {isAssistant && msg.metadata?.["email_photos"] && (() => {
+        {(() => {
           let photos: EmailPhoto[] = [];
-          try { photos = JSON.parse(msg.metadata["email_photos"]); } catch { /* Older messages have no photos. */ }
-          return <div className="mt-3 grid gap-3 sm:grid-cols-3">{photos.map((photo) => <div key={photo.id}>
-            <img src={photo.url} alt={photo.credit ?? "Local place"} loading="lazy" className="aspect-[4/3] w-full rounded-xl object-contain" />
-            <EmailPhotoCredit photo={photo} />
-          </div>)}</div>;
+          if (isAssistant && msg.metadata?.["email_photos"]) {
+            try { photos = JSON.parse(msg.metadata["email_photos"]); } catch { /* Older messages have no photos. */ }
+          }
+          const placed = photosByLine(msg.content.split("\n"), photos);
+          const inline = new Set([...placed.values()].flat().map((p) => p.id));
+          const rest = photos.filter((p) => !inline.has(p.id));
+          return (
+            <>
+              <FormattedContent content={msg.content} className="whitespace-pre-wrap" photos={photos} />
+              {rest.length > 0 && (
+                <div className="mt-3 grid gap-3 sm:grid-cols-3">
+                  {rest.map((photo) => (
+                    <div key={photo.id}>
+                      <img src={photo.url} alt={photo.credit ?? "Local place"} loading="lazy" className="aspect-[4/3] w-full rounded-xl object-contain" />
+                      <EmailPhotoCredit photo={photo} />
+                    </div>
+                  ))}
+                </div>
+              )}
+            </>
+          );
         })()}
         {isAssistant && (
           <div className="mt-2 flex flex-wrap items-center gap-2">
@@ -3151,10 +3191,12 @@ function EmailPhotosPanel({
     }
   }
 
-  async function addFromSearch(p: LocalPhoto) {
+  async function addFromSearch(picked: LocalPhoto[]) {
     setBusy(true);
     setError(null);
     try {
+      // One at a time: each add rewrites the email's whole photo list.
+      for (const p of picked) {
       await addEmailPhotoFromSearch({
         data: {
           agentId,
@@ -3162,6 +3204,7 @@ function EmailPhotosPanel({
           photo: { url: p.url, sourceUrl: p.sourceUrl, credit: p.credit, license: p.license, licenseUrl: p.licenseUrl },
         },
       });
+      }
       setPickerOpen(false);
       onChanged();
     } catch (e) {
@@ -3592,6 +3635,7 @@ function EmailPhotosPanel({
             <LocalPhotoSearch
               search={(query) => searchEmailPhotos({ data: { agentId, postId: post.id, query } })}
               onPick={addFromSearch}
+              slotsLeft={Math.max(0, MAX_PHOTOS - photos.length)}
               addedUrls={photos.map((p) => p.url)}
               busy={busy}
             />
@@ -5318,7 +5362,11 @@ function PostCard({
             )}
           </div>
         )}
-        <FormattedContent content={post.content} className="whitespace-pre-wrap text-sm leading-relaxed" />
+        <FormattedContent
+          content={post.content}
+          className="whitespace-pre-wrap text-sm leading-relaxed"
+          photos={post.content_type === "email" ? post.metadata?.email_photos : undefined}
+        />
         <button
           onClick={handleCopy}
           className="mt-2 rounded-full border border-border bg-glass px-3 py-1 text-xs font-semibold transition-colors hover:bg-secondary"

@@ -9,11 +9,14 @@ type SearchResult = { results: LocalPhoto[]; topics: string[] };
 export function LocalPhotoSearch({
   search,
   onPick,
+  slotsLeft,
   addedUrls,
   busy,
 }: {
   search: (query: string) => Promise<SearchResult>;
-  onPick: (photo: LocalPhoto) => void;
+  onPick: (photos: LocalPhoto[]) => void;
+  /** How many more photos this email can take. */
+  slotsLeft: number;
   addedUrls: string[];
   busy: boolean;
 }) {
@@ -24,6 +27,7 @@ export function LocalPhotoSearch({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [broken, setBroken] = useState<Set<string>>(new Set());
+  const [chosen, setChosen] = useState<LocalPhoto[]>([]);
   const latest = useRef(0);
   const searchRef = useRef(search);
   searchRef.current = search;
@@ -33,6 +37,7 @@ export function LocalPhotoSearch({
     setLoading(true);
     setError(null);
     setResults(null);
+    setChosen([]);
     try {
       const res = await searchRef.current(q.trim());
       if (ticket !== latest.current) return;
@@ -55,6 +60,12 @@ export function LocalPhotoSearch({
   }, []);
 
   const shown = (results ?? []).filter((p) => !broken.has(p.id));
+  const picks = chosen.filter((c) => !addedUrls.includes(c.url) && !broken.has(c.id));
+  const full = picks.length >= slotsLeft;
+
+  function toggle(p: LocalPhoto) {
+    setChosen((cur) => (cur.some((c) => c.id === p.id) ? cur.filter((c) => c.id !== p.id) : [...cur, p]));
+  }
 
   return (
     <div className="mt-3">
@@ -98,13 +109,18 @@ export function LocalPhotoSearch({
         <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4">
           {shown.map((p) => {
             const added = addedUrls.includes(p.url);
+            const picked = picks.some((c) => c.id === p.id);
             return (
-              <div key={p.id} className={`overflow-hidden rounded-xl border ${added ? "border-primary" : "border-border"}`}>
+              <div
+                key={p.id}
+                className={`overflow-hidden rounded-xl border ${picked ? "border-primary ring-2 ring-primary" : added ? "border-primary" : "border-border"}`}
+              >
                 <button
                   type="button"
-                  onClick={() => onPick(p)}
-                  disabled={busy || added}
-                  aria-label={`Add photo: ${p.credit}`}
+                  onClick={() => toggle(p)}
+                  disabled={busy || added || (!picked && full)}
+                  aria-pressed={picked}
+                  aria-label={`${picked ? "Unselect" : "Select"} photo: ${p.credit}`}
                   className="relative block w-full transition-opacity hover:opacity-90 disabled:opacity-60"
                 >
                   <img
@@ -122,6 +138,11 @@ export function LocalPhotoSearch({
                   >
                     {p.rightsVerified ? "Free to use" : "Check rights"}
                   </span>
+                  {picked && (
+                    <span className="absolute right-1 top-1 flex h-5 w-5 items-center justify-center rounded-full bg-primary text-[11px] font-bold text-primary-foreground">
+                      ✓
+                    </span>
+                  )}
                   {added && (
                     <span className="absolute bottom-1 left-1 rounded-full bg-background/90 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-foreground">
                       Added
@@ -140,6 +161,26 @@ export function LocalPhotoSearch({
               </div>
             );
           })}
+        </div>
+      )}
+
+      {shown.length > 0 && (
+        <div className="mt-3 flex flex-wrap items-center gap-3">
+          <button
+            type="button"
+            onClick={() => onPick(picks)}
+            disabled={busy || picks.length === 0}
+            className="rounded-xl bg-primary px-4 py-1.5 text-sm font-semibold text-primary-foreground disabled:opacity-50"
+          >
+            {busy ? "Adding…" : picks.length > 1 ? `Add ${picks.length} photos` : "Add photo"}
+          </button>
+          <span className="text-xs text-muted-foreground">
+            {slotsLeft <= 0
+              ? "This email already has all its photos. Remove one to add another."
+              : picks.length === 0
+                ? `Tap photos to select them. This email has room for ${slotsLeft} more.`
+                : `${picks.length} of ${slotsLeft} selected`}
+          </span>
         </div>
       )}
 

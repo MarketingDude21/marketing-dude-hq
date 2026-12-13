@@ -36,3 +36,13 @@ describe("photo picker rules", () => {
     expect(normalizePickedPhoto({ ...free, sourceUrl: "javascript:alert(1)" }, "x")).toBeNull();
   });
 });
+
+import { shopOrStockPhoto } from "./local-letter-photos";
+describe("shopOrStockPhoto", () => {
+  it("keeps shop and paid stock photos out of automatic picks", () => {
+    expect(shopOrStockPhoto({ url: "https://m.media-amazon.com/x.jpg", sourceUrl: "https://www.amazon.com/dp/1" })).toBe(true);
+    expect(shopOrStockPhoto({ url: "https://cdn.example.com/a.jpg", sourceUrl: "https://example.com/products/pine-tree" })).toBe(true);
+    expect(shopOrStockPhoto({ url: "https://www.shutterstock.com/a.jpg", sourceUrl: "https://www.shutterstock.com/a" })).toBe(true);
+    expect(shopOrStockPhoto({ url: "https://sandiego.org/a.jpg", sourceUrl: "https://www.sandiego.org/explore/balboa-park" })).toBe(false);
+  });
+});

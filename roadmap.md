@@ -38,3 +38,7 @@
 - [x] Check every generator reads the whole My Brand profile and learned feedback; report gaps + suggestions
 - [x] Rescan on a post or reel keeps the same photo or video and only writes a new concept (caption and on-screen text); it must never swap the media
 - [x] Email photo picker: Stock Photos (Unsplash) replaced by Local Photos search, free first, web as backup
+- [x] Email Local Photos: select several photos and add them in one go (Mike 2026-12-13)
+- [x] Emails pull up to 3 photos automatically, placed where an email copywriter would put them; all four monthly emails and Content Creator emails (Mike 2026-12-13)
+- [x] Content Creator > Email must list the four email types plus "choose your own"; Mike doesn't see them (2026-12-13). Everything the monthly run makes must also be creatable one at a time in Content Creator under its category.
+- [ ] Review link: draw email photos inside the email text where they belong (workspace and Content Creator already do; the review link still lists them above the email)

@@ -1,3 +1,4 @@
+import { EmailPhotoCredit } from "@/components/EmailPhotoCredit";
 import { CAROUSEL_ASPECT, coverCrop } from "@/lib/carousel-frame";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -2031,6 +2032,14 @@ function ChatMessageBubble({ msg, agentId, onSaved }: { msg: ChatMessageRow; age
           </div>
         )}
         <FormattedContent content={msg.content} className="whitespace-pre-wrap" />
+        {isAssistant && msg.metadata?.["email_photos"] && (() => {
+          let photos: EmailPhoto[] = [];
+          try { photos = JSON.parse(msg.metadata["email_photos"]); } catch { /* Older messages have no photos. */ }
+          return <div className="mt-3 grid gap-3 sm:grid-cols-3">{photos.map((photo) => <div key={photo.id}>
+            <img src={photo.url} alt={photo.credit ?? "Local place"} loading="lazy" className="aspect-[4/3] w-full rounded-xl object-contain" />
+            <EmailPhotoCredit photo={photo} />
+          </div>)}</div>;
+        })()}
         {isAssistant && (
           <div className="mt-2 flex flex-wrap items-center gap-2">
             {/* Copy (2026-11-17) — per Mike: "we need the scripts to be
@@ -3313,7 +3322,7 @@ function EmailPhotosPanel({
                   )}
                 </div>
                 <p className="mt-1 text-[10px] uppercase tracking-wide text-muted-foreground">
-                  {p.source === "library" ? "Media Library" : p.source === "drive" ? "Google Drive" : "Stock photo"}
+                  {p.source === "library" ? "Media Library" : p.source === "drive" ? "Google Drive" : p.source === "commons" ? "Free local photo" : p.source === "web" ? "Web photo · check rights" : "Stock photo"}
                 </p>
                 {p.source === "unsplash" && p.unsplashPhotographer && (
                   <p className="text-[10px] text-muted-foreground">
@@ -3329,6 +3338,7 @@ function EmailPhotosPanel({
                     on Unsplash
                   </p>
                 )}
+                <EmailPhotoCredit photo={p} />
                 <textarea
                   value={drafts[p.id] ?? p.publishingInstructions}
                   onChange={(e) => setDrafts((d) => ({ ...d, [p.id]: e.target.value }))}
@@ -11345,6 +11355,12 @@ async function buildContentDocxBlob(batchPosts: Post[], monthLabel: string): Pro
             }
             if (photo.source === "unsplash" && photo.unsplashPhotographer) {
               runs.push(new TextRun({ text: `   (Photo by ${photo.unsplashPhotographer} on Unsplash)` }));
+            }
+            if (photo.sourceUrl) {
+              runs.push(new TextRun({ text: `   ${photo.credit ?? "Photo source"} · ${photo.license ?? "Reuse rights unverified"} ` }));
+              runs.push(new ExternalHyperlink({ link: photo.sourceUrl, children: [new TextRun({ text: "Source / credit", style: "Hyperlink" })] }));
+              if (photo.licenseUrl) runs.push(new ExternalHyperlink({ link: photo.licenseUrl, children: [new TextRun({ text: " License", style: "Hyperlink" })] }));
+              if (!photo.rightsVerified) runs.push(new TextRun({ text: " Check reuse permission before publishing; citation is not permission.", bold: true }));
             }
             children.push(new Paragraph({ spacing: { before: 60 }, children: runs }));
             if (photo.publishingInstructions.trim()) {

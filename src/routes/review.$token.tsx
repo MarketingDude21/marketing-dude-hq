@@ -1,3 +1,4 @@
+import { EmailPhotoCredit } from "@/components/EmailPhotoCredit";
 import { useEffect, useRef, useState } from "react";
 import { createFileRoute } from "@tanstack/react-router";
 import {
@@ -795,8 +796,9 @@ function PublicEmailPhotosPanel({
                   )}
                 </div>
                 <p className="mt-1 text-[10px] uppercase tracking-wide text-muted-foreground">
-                  {p.source === "library" ? "Media Library" : p.source === "drive" ? "Google Drive" : "Stock photo"}
+                  {p.source === "library" ? "Media Library" : p.source === "drive" ? "Google Drive" : p.source === "commons" ? "Free local photo" : p.source === "web" ? "Web photo · check rights" : "Stock photo"}
                 </p>
+                <EmailPhotoCredit photo={p} />
                 <textarea
                   value={drafts[p.id] ?? p.publishingInstructions}
                   onChange={(e) => setDrafts((d) => ({ ...d, [p.id]: e.target.value }))}

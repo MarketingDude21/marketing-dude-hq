@@ -34,5 +34,5 @@
 - [x] Emails: monthly emails for realtors and lenders only
 - [x] Rename "Individual Content" to "Content Creator" everywhere
 - [x] Content Creator: email offers the 4 templates + Custom (type or talk)
-- [ ] Local newsletter: free-to-use photos first, cited web-photo backup; preserve credits and flag unverified reuse rights
+- [x] Local newsletter: free-to-use photos first, cited web-photo backup; preserve credits and flag unverified reuse rights
 - [x] Check every generator reads the whole My Brand profile and learned feedback; report gaps + suggestions

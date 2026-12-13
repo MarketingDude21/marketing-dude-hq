@@ -8,6 +8,7 @@ import type { TablesInsert } from "@/integrations/supabase/types";
 // instead of two that could quietly drift apart.
 import type { BrandBioTone } from "@/lib/voice-dna";
 import { carouselPickCount } from "@/lib/carousel-concept";
+import { marketUpdateDueThisMonth } from "@/lib/monthly-emails";
 import { CLAUDE_NO_PRETHINKING, claudeTokenBudget, parseMonthInfo, resumableContent } from "@/lib/claude-options";
 
 // ============================================================================
@@ -5012,7 +5013,7 @@ export const generateTemplateEmail = createServerFn({ method: "POST" })
       webSearch = false;
     } else if (data.template === "market_update") {
       prompt = buildMarketUpdatePrompt({ agentName, agentCity, dna, learnedFeedback });
-      userLabel = "Write this quarter's Market Update.";
+      userLabel = "Write this month's Market Update.";
       maxTokens = 3200;
     } else {
       prompt = buildNewsReactionPrompt({ agentName, agentCity, dna, learnedFeedback, topic: data.topic!.trim() });
@@ -6157,7 +6158,8 @@ const HOLIDAY_GREETING_BY_MONTH: { monthIndex: number; holiday: string }[] = [
 // covers Q3), giving the prior quarter's closed-sales data time to actually
 // be reported before this runs. 0-based month indexes: Jan=0, Apr=3, Jul=6,
 // Oct=9.
-const MARKET_UPDATE_TRIGGER_MONTHS = new Set([0, 3, 6, 9]);
+// CHANGED 2026-12-13 per Mike: the Market Update now goes out every month
+// with the other three emails — see marketUpdateDueThisMonth.
 
 // The Local Letter™ — generalized from Mike's own ChatGPT-written November
 // master prompt (2026-12-10) into one reusable prompt that works for any
@@ -6262,17 +6264,17 @@ function buildMarketUpdatePrompt(params: {
 }): string {
   const { agentName, agentCity, dna, learnedFeedback } = params;
   return (
-    `You are ${agentName}, a real estate agent in ${agentCity}, writing a quarterly market update email to your own database — past clients, friends, family, and your sphere of influence. Think of yourself as a local real estate newscaster: report what's happening, explain what the numbers mean, and help homeowners understand how it may relate to their own property's value. You are not trying to convince anyone to buy or sell — you're reporting the news and letting the data tell the story.\n\n` +
+    `You are ${agentName}, a real estate agent in ${agentCity}, writing a monthly market update email to your own database — past clients, friends, family, and your sphere of influence. Think of yourself as a local real estate newscaster: report what's happening, explain what the numbers mean, and help homeowners understand how it may relate to their own property's value. You are not trying to convince anyone to buy or sell — you're reporting the news and letting the data tell the story.\n\n` +
     `VOICE DNA:\n${dna}\n\n` +
     "STEP 1 — RESEARCH. Use web search to find the most recent, real, verifiable residential real estate statistics for " +
     `${agentCity} and the communities roughly 15 miles around it (Redfin, Redfin Data Center, Zillow Research, Realtor.com Research, local/state/national Realtor association reports, and other credible public sources). Cover residential homes, condos, and townhomes only (never land, commercial, or rentals). Specifically find, for ${agentCity} itself and for several of the most relevant surrounding ZIP codes/communities: current active listings and median asking price; current pending/under-contract count; closed sales over the trailing three months with median sale price, days on market, and sale-to-list ratio where available; and how each of those compares to the preceding three months and to the same period a year ago. Never invent or estimate a number — if something can't be verified, leave it out rather than guess, and never present an old number as current. Never average separate ZIP medians together to invent a regional median. Never confuse an asking price with a closed sale price, or a newly pending property with total current pending inventory.\n\n` +
     "STEP 2 — FIND THE STORY. Before writing, decide what the single most interesting, genuinely homeowner-relevant finding in the verified data is (prices moving despite fewer sales, homes selling faster despite more inventory, one property type behaving very differently from another, a notable gap between neighboring ZIP codes, buyers paying closer to or further from asking price than before — only ever a story the actual numbers support, never a manufactured one). This finding drives the subject line, the opening line, and the throughline of the whole email. If the data is genuinely mixed or inconclusive, say so plainly rather than forcing a tidy narrative.\n\n" +
-    'STEP 3 — WRITE THE EMAIL. Roughly 400 to 700 words. Open by making it about THEIR home, not a greeting or an announcement that it\'s time for another market update — lead straight into the most interesting verified finding (never open with "I hope this finds you well," "it\'s that time again," or similar). Then, as flowing conversational paragraphs (not a dry list, never an HTML table or a rendered chart — real inboxes block images and this should read fine either way), cover: what\'s currently on the market and what that inventory level means in plain language; what\'s currently pending and what that suggests about buyer activity (never implying pending means already sold); what actually closed in the last three months, with the real verified numbers (median sale price, days on market, how it compares to last quarter and a year ago) explained the way you\'d explain it to a friend, not just listed; if the data supports it, how single-family homes are behaving differently from condos/townhomes right now; how this specific area compares to a few of its neighboring communities, called out by name, using the real numbers you found; and what the overall direction of the market looks like, pulling inventory, pending, and closed data together — using objective, non-promotional language ("the latest numbers suggest," "this is worth watching") and never a prediction or a claim that now is definitively a good or bad time to buy or sell. Close by bringing it back to their own property specifically: marketwide numbers are context, not a verdict on any one home, since condition, upgrades, and location still decide actual value — then a low-pressure, non-salesy invitation to reply if they\'re curious what homes specifically in their own neighborhood are doing (not a generic call to action).\n\n' +
+    'STEP 3 — WRITE THE EMAIL. Roughly 400 to 700 words. Open by making it about THEIR home, not a greeting or an announcement that it\'s time for another market update — lead straight into the most interesting verified finding (never open with "I hope this finds you well," "it\'s that time again," or similar). Then, as flowing conversational paragraphs (not a dry list, never an HTML table or a rendered chart — real inboxes block images and this should read fine either way), cover: what\'s currently on the market and what that inventory level means in plain language; what\'s currently pending and what that suggests about buyer activity (never implying pending means already sold); what actually closed in the last three months, with the real verified numbers (median sale price, days on market, how it compares to the three months before and a year ago) explained the way you\'d explain it to a friend, not just listed; if the data supports it, how single-family homes are behaving differently from condos/townhomes right now; how this specific area compares to a few of its neighboring communities, called out by name, using the real numbers you found; and what the overall direction of the market looks like, pulling inventory, pending, and closed data together — using objective, non-promotional language ("the latest numbers suggest," "this is worth watching") and never a prediction or a claim that now is definitively a good or bad time to buy or sell. Close by bringing it back to their own property specifically: marketwide numbers are context, not a verdict on any one home, since condition, upgrades, and location still decide actual value — then a low-pressure, non-salesy invitation to reply if they\'re curious what homes specifically in their own neighborhood are doing (not a generic call to action).\n\n' +
     'Include the real verified numbers directly in the sentences as you go (a median price, a days-on-market figure, a percent change) rather than saving them all for a table or a graphic — there are no graphics or tables in this email, every number that matters needs to live in the writing itself. End with one short line naming the data sources and the actual reporting period covered (for example: "Numbers above reflect closed sales from [month] through [month], based on Redfin and Realtor.com data pulled today.").\n\n' +
     "STYLE RULES: No hyphens anywhere (words or slashes instead, never a hyphen as a dash or in a compound modifier). No emojis, no hashtags. No corporate or salesy language, no artificial urgency, no promotional buttons or links, no generic AI-sounding phrases, no clickbait or exaggeration. Conversational, first person, complete paragraphs, roughly a sixth to eighth grade reading level — explain real estate terms in plain English rather than assuming the reader knows them. Never claim ${agentName} personally witnessed a sale or had a conversation that wasn't actually given to you as true. Match the Voice DNA above.\n" +
     learnedFeedback +
     EMOTIONAL_INTELLIGENCE_CHECK +
-    '\n\nOutput format:\nSUBJECT OPTIONS:\n1. [one subject line that leads with the actual verified finding — specific and curiosity-driven, never "Quarterly Market Update" or "[Month] Housing Report"]\n2. [a second option]\n3. [a third option]\n\nPREVIEW TEXT:\n[one short preview line under 100 characters that teases the finding without just repeating the subject]\n\nEMAIL BODY:\n[the complete email, written as flowing paragraphs with real numbers woven in, no section headings, no tables, no graphic placeholders]'
+    '\n\nOutput format:\nSUBJECT OPTIONS:\n1. [one subject line that leads with the actual verified finding — specific and curiosity-driven, never "Monthly Market Update", "Quarterly Market Update" or "[Month] Housing Report"]\n2. [a second option]\n3. [a third option]\n\nPREVIEW TEXT:\n[one short preview line under 100 characters that teases the finding without just repeating the subject]\n\nEMAIL BODY:\n[the complete email, written as flowing paragraphs with real numbers woven in, no section headings, no tables, no graphic placeholders]'
   );
 }
 
@@ -6950,7 +6952,7 @@ export const generateMonthlyBatch = createServerFn({ method: "POST" })
         // Real-estate-only (per buildMarketUpdatePrompt's own comment) and
         // only on a quarter-end trigger month — most months this is simply
         // a no-op, same shape as the Holiday Greeting check just above.
-        if (marketUpdateAlreadyDone || !batchIsRE || !MARKET_UPDATE_TRIGGER_MONTHS.has(monthInfo.monthIndex)) {
+        if (marketUpdateAlreadyDone || !batchIsRE || !marketUpdateDueThisMonth(monthInfo.monthIndex)) {
           return null;
         }
         try {
@@ -6986,7 +6988,7 @@ export const generateMonthlyBatch = createServerFn({ method: "POST" })
             metadata: {
               batch_id: batchId,
               month: data.month,
-              goal: "Quarterly homeowner market update",
+              goal: "Monthly homeowner market update",
               source: "auto_market_update",
             },
           };

@@ -279,6 +279,25 @@ export type VoiceDnaAnswers = {
   // equivalent instead, working it out case by case rather than from a
   // hardcoded script.
   profession?: string;
+  // ADDED 2026-12-13 — per Mike: "make the work able to be saved... save
+  // the last generated image even when I log off... you should be able to
+  // save a draft so you do not lose it." Before this, a generated YouTube
+  // banner or Facebook cover only ever lived as an in-memory blob: URL in
+  // the browser tab (see applyYoutubeBanner/applyFacebookMaster in
+  // voice.tsx) — a refresh, a closed tab, or just coming back tomorrow lost
+  // it entirely, with no way back to that exact result short of
+  // re-generating (and re-spending the AI call) from scratch. This is an
+  // explicit, separate save, not autosave — the agent clicks "Save draft" to
+  // snapshot everything needed to restore exactly what they're looking at:
+  // which template/layout/mode was picked, the tagline and background/
+  // header-photo choices that produced it, and the two FINAL generated
+  // images themselves (uploaded to Storage via createBrandAssetUploadUrl/
+  // finalizeBrandAssetUpload's new "generatedGraphic" kind below, so these
+  // are real permanent URLs, not blob: URLs that die with the tab). See
+  // saveGraphicsDraft below. GraphicsDraft itself is defined further down,
+  // next to BrandGraphicTemplate/YoutubeBannerLayout/YoutubeBannerMode (a
+  // forward type reference — fine for a type-only field like this).
+  graphicsDraft?: GraphicsDraft;
 };
 
 function buildVoiceDnaPrompt(name: string, city: string, answers: VoiceDnaAnswer[]): string {
@@ -684,6 +703,40 @@ export const saveAgentWritingSamples = createServerFn({ method: "POST" })
     const nextVoiceAnswers: VoiceDnaAnswers = {
       ...existing,
       writingSamples: data.text.trim(),
+    };
+
+    const { error } = await supabaseAdmin
+      .from("agents")
+      .update({ voice_answers: nextVoiceAnswers, updated_at: new Date().toISOString() })
+      .eq("id", data.agentId);
+    if (error) return { ok: false, error: error.message };
+    return { ok: true };
+  });
+
+// ADDED 2026-12-13 — see the GraphicsDraft comment above VoiceDnaAnswers for
+// why this exists. Same read-modify-write-into-voice_answers pattern as
+// saveAgentWritingSamples right above; this is purely storage, voice.tsx's
+// handleSaveGraphicsDraft is what decides when to call it (an explicit
+// "Save draft" click, not autosave) and what to upload first.
+export const saveGraphicsDraft = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .validator((data: { agentId: string; draft: GraphicsDraft }) => data)
+  .handler(async ({ data, context }): Promise<{ ok: true } | { ok: false; error: string }> => {
+    const email = (context.claims as { email?: string } | undefined)?.email;
+    await requireAgentAccess(context.userId, email, data.agentId);
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+
+    const { data: existingRow, error: readErr } = await supabaseAdmin
+      .from("agents")
+      .select("voice_answers")
+      .eq("id", data.agentId)
+      .maybeSingle();
+    if (readErr) return { ok: false, error: readErr.message };
+
+    const existing = (existingRow?.voice_answers as VoiceDnaAnswers | null) ?? { answers: [], serviceAreas: "" };
+    const nextVoiceAnswers: VoiceDnaAnswers = {
+      ...existing,
+      graphicsDraft: data.draft,
     };
 
     const { error } = await supabaseAdmin
@@ -1794,7 +1847,72 @@ export const clearBioFeedbackThread = createServerFn({ method: "POST" })
 // band of the frame: a Facebook cover is a much shorter/wider strip than
 // the model can generate directly, so the top and bottom have to be safe
 // to crop away.
+// ADDED 2026-12-13 — per Mike: "make any website automatically start with
+// www. and remove any / after a domain." Agents paste whatever their actual
+// URL bar shows ("https://pujayagnik.com/", "http://www.foo.com", bare
+// "foo.com", etc.) into Business Info, and that raw value is exactly right
+// to KEEP as-is there (it's a real URL used elsewhere, e.g. the website
+// scanner). This only reformats how it's DISPLAYED on a generated graphic —
+// strips the protocol, drops everything from the first "/" (or "?"/"#")
+// onward so no trailing slash or path ever shows, then prefixes "www." if
+// it isn't already there. Used by both the YouTube deterministic renderer
+// (voice.tsx) and Facebook's AI prompt builders below, so a banner always
+// shows the same clean "www.domain.com" regardless of what the agent typed.
+export function formatWebsiteDisplay(raw: string): string {
+  let v = raw.trim();
+  if (!v) return v;
+  v = v.replace(/^https?:\/\//i, "");
+  v = v.split(/[/?#]/)[0] ?? v;
+  if (!v) return v;
+  if (!/^www\./i.test(v)) v = `www.${v}`;
+  return v;
+}
+
 export type BrandGraphicTemplate = "bold-split" | "photo-backdrop" | "centered-minimal" | "cutout-spotlight";
+
+// YouTube-only simplification (2026-12-12) — per Mike, after looking at more
+// real renders: "there's not really too much difference between the bold
+// editorial and photo backdrop... why don't we just make this really
+// simple? Dark, you have headshot to the left, and then headshot in the
+// middle. Those are the two formats we have, and there's a light and dark
+// version of each." Confirmed via a direct scoping question that this
+// replaces the YouTube banner templates ONLY — Facebook keeps its 4
+// templates (BrandGraphicTemplate, immediately above) completely
+// untouched. These two new, independent axes replace the old 4-way
+// `template` choice for YouTube everywhere below: the deterministic
+// compositor in voice.tsx, the background-art prompt builders, and the
+// generateYouTubeBannerBackground server function.
+export type YoutubeBannerLayout = "headshot-left" | "headshot-center";
+export type YoutubeBannerMode = "light" | "dark";
+
+// ADDED 2026-12-13 — the full snapshot saveGraphicsDraft (below, near
+// createBrandAssetUploadUrl/finalizeBrandAssetUpload) writes into
+// voice_answers.graphicsDraft, and getAgentVoiceProfile reads back out
+// unchanged (it already returns the whole voice_answers object). The two
+// image URLs are real Storage URLs (the "generatedGraphic" upload kind
+// below), not blob: URLs, specifically so they still resolve after the
+// browser tab that generated them is long gone.
+export type GraphicsDraft = {
+  template: BrandGraphicTemplate;
+  youtubeLayout: YoutubeBannerLayout;
+  youtubeMode: YoutubeBannerMode;
+  tagline: string;
+  backgroundImageUrl: string | null;
+  headerPhotoUrl: string | null;
+  // The two FINAL rendered images (Facebook's cropped cover, YouTube's full
+  // composite) — uploaded to Storage via the "generatedGraphic" kind so
+  // these are real permanent URLs, not the blob: URLs they start as.
+  facebookImageUrl: string | null;
+  youtubeImageUrl: string | null;
+  // graphicMasterUrl/ytBackgroundUrl in voice.tsx are already permanent,
+  // non-blob URLs (the AI generation call's own returned imageUrl) — saved
+  // here too, for free, purely so "Apply this change" (handleRefineGraphics)
+  // still has something to edit after a reload instead of silently no-oping
+  // because those two pieces of state came back empty.
+  facebookMasterUrl: string | null;
+  youtubeBackgroundMasterUrl: string | null;
+  savedAt: string;
+};
 
 // Profession (2026-12-02) — these 3 briefs used to say "real estate brand,"
 // "real estate team," and "brokerage" by name, baked into pure style/flavor
@@ -1899,7 +2017,7 @@ function buildBrandGraphicPrompt(opts: {
   // outright would work against.
   const phoneLine = opts.phone.trim();
   const emailLine = opts.email.trim();
-  const websiteLine = opts.website.trim();
+  const websiteLine = formatWebsiteDisplay(opts.website);
   // DROPPED 2026-12-11 per Mike, looking at Puja Yagnik's actual rendered
   // banner: "You have two, you don't need the call me twice. You already
   // have the call text there, so there's no reason to have the phone
@@ -1978,7 +2096,7 @@ function buildBrandGraphicRefinementPrompt(opts: {
   // duplicating the phone number already on the Call/Text line).
   const phoneLine = opts.phone.trim();
   const emailLine = opts.email.trim();
-  const websiteLine = opts.website.trim();
+  const websiteLine = formatWebsiteDisplay(opts.website);
 
   const personLabel = isRealEstateProfession(opts.profession)
     ? "real estate agent"
@@ -2249,20 +2367,35 @@ export const generateBrandGraphicAI = createServerFn({ method: "POST" })
 // graphics"/"Apply this change" click — a real, worthwhile tradeoff given
 // four rounds of the shared-prompt approach never once landing inside the
 // box on a real client's banner.
-const YOUTUBE_BACKGROUND_TEMPLATE_BRIEFS: Record<BrandGraphicTemplate, string> = {
-  "bold-split":
-    "STYLE: Bold modern editorial. Deep, rich dark background in the brand color — a moody gradient, a subtle diagonal light streak, soft geometric shapes for depth. Never flat or empty. Do NOT depict any person, any circular frame, any badge, any text, or any logo anywhere in the image — this is pure background art. Keep the vertical-center third of the frame relatively calm and uncluttered (soft gradient or gentle shapes only, nothing with hard edges or fine detail) since a real photo and real text get placed there afterward by a separate, precise process — a busy or detailed background right through the middle will fight with that content once it's added.",
-  "photo-backdrop":
-    "STYLE: Lifestyle photo backdrop. Use the provided website photo as a full-bleed background, subtly darkened/color-graded toward the brand color with a soft gradient overlay. Never leave it bright/uncolored. Do NOT depict any person's headshot, any circular frame, any badge, any text, or any logo anywhere in the image — and if the reference photo itself already has any text, words, a tagline, a watermark, or a logo baked into it (many real estate website hero photos do), paint over and remove it completely, since this is background art only and must end up with zero readable text or lettering anywhere. Keep the vertical-center third of the frame reasonably calm within the photo's own natural look (favor a part of the photo with simpler/softer detail through that band if the photo allows it) since real text gets placed there afterward.",
-  "centered-minimal":
-    "STYLE: Clean minimal. Soft, airy, light background in a gentle tint of the brand color (warm cream, soft sage, or pale sand depending on the brand color given — never stark white, never a hard gradient). Tasteful, generous whitespace. Do NOT depict any person, any circular frame, any badge, any text, or any logo anywhere in the image — pure background art, calm and uncluttered all the way through, especially through the vertical-center band, since a real photo and real text get placed there afterward by a separate, precise process.",
-  "cutout-spotlight":
-    "STYLE: Bold photographic cutout spotlight. The agent (half-body or full-body, standing, confident, true to the header photo provided) IS the one thing you should depict — cut cleanly out and placed CENTERED in the middle of the frame (horizontally centered, not bled to either edge), with NO visible background behind them (as if placed on a solid or gradient-color backdrop in the agent's brand color). Keep them roughly within the middle third of the frame's height — not spilling to the very top or bottom edge — but exact pixel placement isn't critical here; a real precise text layout gets placed on BOTH the left and right sides of the frame afterward by a separate process, flanking the person, so keep both the left third and the right third of the frame (and the strips directly beside the person) simple and uncluttered — no competing shapes or detail on either side. Do NOT render any text, any logo, or any circular badge anywhere in the image — the person themselves is the only subject.",
+// REBUILT 2026-12-12 — see the YoutubeBannerLayout/YoutubeBannerMode comment
+// above BrandGraphicTemplate for the full context on why this collapsed
+// from 4 templates to 2 axes. One real consequence for this file
+// specifically: NEITHER new YouTube layout ever asks the model to draw the
+// agent's person anymore — "headshot-center" (the old cutout-spotlight)
+// used to have the AI redraw a cutout figure of the agent into the
+// background, which is exactly the thing that kept bleeding off-canvas no
+// matter how the prompt was worded (see renderYouTubeBannerDeterministic's
+// changelog in voice.tsx). Mike's own fix for that was to stop asking the
+// AI to draw the person at all: "cut out should just take the person's
+// headshot and make all parts of them appear within that box" — so now
+// BOTH layouts get a pure background (mood/color art, or the agent's real
+// uploaded photo used literally) with zero depicted person, and the real
+// headshot/header photo gets composited afterward by
+// renderYouTubeBannerDeterministic at hard pixel coordinates — the same
+// "arithmetic, not a request" approach already proven out for text/logo
+// placement. That also means the background brief no longer needs to vary
+// by LAYOUT at all (layout only matters once the deterministic compositor
+// decides where to place things) — only by MODE (light vs dark), so this
+// is 2 briefs now, not 4.
+const YOUTUBE_BACKGROUND_MODE_BRIEFS: Record<YoutubeBannerMode, string> = {
+  dark: "STYLE: Bold modern editorial, dark mode. Deep, rich dark background in the brand color — a moody gradient, a subtle diagonal light streak, soft geometric shapes for depth. Never flat or empty.",
+  light:
+    "STYLE: Clean minimal, light mode. Soft, airy, light background in a gentle tint of the brand color (warm cream, soft sage, or pale sand depending on the brand color given — never stark white, never a hard gradient). Tasteful, generous whitespace.",
 };
 
 function buildYouTubeBannerBackgroundPrompt(opts: {
   brandColorHex: string | null;
-  template: BrandGraphicTemplate;
+  mode: YoutubeBannerMode;
   hasBackgroundPhoto: boolean;
   profession?: string | undefined;
 }): string {
@@ -2270,47 +2403,45 @@ function buildYouTubeBannerBackgroundPrompt(opts: {
   const personLabel = isRE ? "real estate agent" : (opts.profession ?? "").trim() || "real estate agent";
   return `You are a senior graphic designer creating ONLY the background art for a YouTube channel banner for a ${personLabel} — a separate, precise process will add their real photo, logo, and every line of text afterward, so your entire job here is the backdrop, nothing else.
 
-${YOUTUBE_BACKGROUND_TEMPLATE_BRIEFS[opts.template]}
+${
+  opts.hasBackgroundPhoto
+    ? `STYLE: Use the provided real photo from this agent's own website as a full-bleed background. ${opts.mode === "dark" ? "Subtly darken/color-grade it toward the brand color with a soft gradient overlay — never leave it bright/uncolored." : "Lighten and soften it with a gentle pale/translucent color-graded overlay toward the brand color — airy and bright, never left dark or high-contrast."} If the reference photo itself already has any text, words, a tagline, a watermark, or a logo baked into it (many real estate website hero photos do), paint over and remove it completely — this is background art only and must end up with zero readable text or lettering anywhere.`
+    : YOUTUBE_BACKGROUND_MODE_BRIEFS[opts.mode]
+}
+
+Do NOT depict any person, any circular frame, any badge, any text, or any logo anywhere in the image — this is pure background art, nothing else. Keep the vertical-center third of the frame relatively calm and uncluttered (soft gradient, gentle shapes, or the photo's own simplest/softest detail — nothing with hard edges or fine detail right through that band) since a real photo and real text get placed there afterward by a separate, precise process — a busy or detailed background right through the middle will fight with that content once it's added.
 
 ${opts.brandColorHex ? `BRAND COLOR: Build the entire palette around ${opts.brandColorHex} — this is this agent's real brand color, pulled from their own website. Use it with confidence, not as a token accent.` : `BRAND COLOR: No brand color was given — choose a sophisticated, trustworthy palette (deep navy, warm charcoal, or an editorial green/teal all work well for ${isRE ? "real estate" : "most professional brands"}) and commit to it fully.`}
 
-${
-  opts.hasBackgroundPhoto && opts.template === "photo-backdrop"
-    ? "IMAGE PROVIDED: a real photo from this agent's own website — use it exactly as instructed above, as the full background."
-    : opts.template === "cutout-spotlight"
-      ? "IMAGE PROVIDED: this agent's real headshot/header photo — use their actual likeness for the cutout figure described above, do not alter their face or replace it with a generic person."
-      : ""
-}
+${opts.hasBackgroundPhoto ? "IMAGE PROVIDED: a real photo from this agent's own website — use it exactly as instructed above, as the full background." : ""}
 
-Landscape orientation, wide banner proportions (roughly 16:9 or wider). No text of any kind, anywhere — no name, no placeholder text, no watermark, no stock-photo text. No logos. No circular frames or badges. This is backdrop art only.`;
+Landscape orientation, wide banner proportions (roughly 16:9 or wider). No text of any kind, anywhere — no name, no placeholder text, no watermark, no stock-photo text. No logos. No circular frames or badges. No person, no headshot, no silhouette, no figure of any kind. This is backdrop art only.`;
 }
 
 function buildYouTubeBannerBackgroundRefinementPrompt(opts: {
   brandColorHex: string | null;
-  template: BrandGraphicTemplate;
+  mode: YoutubeBannerMode;
   hasBackgroundPhoto: boolean;
   refinementNote: string;
   profession?: string | undefined;
 }): string {
   const isRE = isRealEstateProfession(opts.profession);
   const personLabel = isRE ? "real estate agent" : (opts.profession ?? "").trim() || "real estate agent";
-  return `You are a senior graphic designer. The first image attached is YouTube banner BACKGROUND art you designed previously for this same ${personLabel} — do not start over, keep everything about it except what the requested change below asks for. This is background art only — there is no text, logo, or badge in it to edit, because a separate, precise process draws all of that afterward; ignore any instruction that sounds like it's about moving/resizing text, a logo, or a badge, since none of that exists in this image at all.
+  return `You are a senior graphic designer. The first image attached is YouTube banner BACKGROUND art you designed previously for this same ${personLabel} — do not start over, keep everything about it except what the requested change below asks for. This is background art only — there is no text, logo, badge, or person in it to edit, because a separate, precise process draws all of that afterward; ignore any instruction that sounds like it's about moving/resizing text, a logo, a badge, or a person, since none of that exists in this image at all.
 
 REQUESTED CHANGE: "${opts.refinementNote.trim()}"
 
-${YOUTUBE_BACKGROUND_TEMPLATE_BRIEFS[opts.template]}
+${
+  opts.hasBackgroundPhoto
+    ? `STYLE: Use the provided real photo from this agent's own website as a full-bleed background. ${opts.mode === "dark" ? "Subtly darken/color-grade it toward the brand color with a soft gradient overlay." : "Lighten and soften it with a gentle pale/translucent color-graded overlay toward the brand color."}`
+    : YOUTUBE_BACKGROUND_MODE_BRIEFS[opts.mode]
+}
 
 ${opts.brandColorHex ? `BRAND COLOR: ${opts.brandColorHex} — keep using this unless the requested change says otherwise.` : ""}
 
-${
-  opts.hasBackgroundPhoto && opts.template === "photo-backdrop"
-    ? "IMAGE PROVIDED: a real photo from this agent's own website — use it only if the requested change calls for a new or different background, otherwise ignore it."
-    : opts.template === "cutout-spotlight"
-      ? "IMAGE PROVIDED: this agent's real headshot/header photo — use their actual likeness for the cutout figure if the requested change touches it, otherwise keep the existing figure as it already is."
-      : ""
-}
+${opts.hasBackgroundPhoto ? "IMAGE PROVIDED: a real photo from this agent's own website — use it only if the requested change calls for a new or different background, otherwise ignore it." : ""}
 
-No text of any kind, anywhere. No logos. No circular frames or badges. This is backdrop art only.`;
+No text of any kind, anywhere. No logos. No circular frames or badges. No person, no headshot, no silhouette, no figure of any kind. This is backdrop art only.`;
 }
 
 export const generateYouTubeBannerBackground = createServerFn({ method: "POST" })
@@ -2318,9 +2449,8 @@ export const generateYouTubeBannerBackground = createServerFn({ method: "POST" }
   .validator(
     (data: {
       agentId: string;
-      template: BrandGraphicTemplate;
+      mode: YoutubeBannerMode;
       backgroundImageUrl: string | null;
-      headshotOverrideUrl?: string | null;
       refinementNote?: string;
       baseImageUrl?: string | null;
     }) => data,
@@ -2336,9 +2466,19 @@ export const generateYouTubeBannerBackground = createServerFn({ method: "POST" }
     }
 
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+    // NOTE (2026-12-12 YouTube-only simplification): no longer selects
+    // headshot_url here — the old "headshot-center" (cutout-spotlight)
+    // needed the agent's real likeness as a reference image so the AI
+    // could redraw a cutout figure of them. That's gone: neither layout
+    // ever asks the AI to draw a person anymore (see the comment above
+    // YOUTUBE_BACKGROUND_MODE_BRIEFS), so this background-only generator
+    // has no use for the headshot at all. The real headshot/header photo
+    // is still used — just client-side, by renderYouTubeBannerDeterministic
+    // in voice.tsx, which composites it deterministically after this call
+    // returns.
     const { data: row, error } = await supabaseAdmin
       .from("agents")
-      .select("headshot_url, voice_answers")
+      .select("voice_answers")
       .eq("id", data.agentId)
       .maybeSingle();
     if (error) throw new Error(supabaseErrorMessage(error, "Something went wrong saving this."));
@@ -2346,36 +2486,33 @@ export const generateYouTubeBannerBackground = createServerFn({ method: "POST" }
 
     const voiceAnswers = (row.voice_answers as VoiceDnaAnswers | null) ?? null;
     const profession = getAgentProfession(voiceAnswers);
-    const effectiveHeadshotUrl = data.headshotOverrideUrl?.trim() || row.headshot_url || null;
 
     const isRefinement = Boolean(data.refinementNote?.trim() && data.baseImageUrl);
-    const needsHeadshotRef = data.template === "cutout-spotlight";
-    const needsBackgroundRef = data.template === "photo-backdrop" && Boolean(data.backgroundImageUrl);
+    const needsBackgroundRef = Boolean(data.backgroundImageUrl);
 
     const prompt = isRefinement
       ? buildYouTubeBannerBackgroundRefinementPrompt({
           brandColorHex: voiceAnswers?.websiteScan?.brandColor ?? null,
-          template: data.template,
+          mode: data.mode,
           hasBackgroundPhoto: needsBackgroundRef,
           refinementNote: data.refinementNote ?? "",
           profession,
         })
       : buildYouTubeBannerBackgroundPrompt({
           brandColorHex: voiceAnswers?.websiteScan?.brandColor ?? null,
-          template: data.template,
+          mode: data.mode,
           hasBackgroundPhoto: needsBackgroundRef,
           profession,
         });
 
     const imageModel = process.env["OPENAI_IMAGE_MODEL"] || "gpt-image-2.5-sunburst";
     // Reference images are only ever needed for refinement (editing a
-    // previous background), cutout-spotlight (needs the agent's real
-    // likeness), or photo-backdrop (needs the real site photo as the
-    // backdrop). bold-split/centered-minimal with no refinement need no
-    // reference image at all — pure text-to-image via the generations
-    // endpoint, so nothing nudges the model toward drawing a face it was
-    // just told not to draw.
-    const needsAnyImage = isRefinement || needsHeadshotRef || needsBackgroundRef;
+    // previous background) or a real website/uploaded photo used as the
+    // literal backdrop. With no layout ever needing the agent's likeness as
+    // an AI reference anymore, a from-scratch generation with no background
+    // photo needs no reference image at all — pure text-to-image via the
+    // generations endpoint.
+    const needsAnyImage = isRefinement || needsBackgroundRef;
 
     let res: Response;
     if (needsAnyImage) {
@@ -2390,9 +2527,6 @@ export const generateYouTubeBannerBackground = createServerFn({ method: "POST" }
           await fetchAsBlob(data.baseImageUrl, "previous YouTube background"),
           "previous-bg.png",
         );
-      }
-      if (needsHeadshotRef && effectiveHeadshotUrl) {
-        formData.append("image[]", await fetchAsBlob(effectiveHeadshotUrl, "header photo"), "headshot.png");
       }
       if (needsBackgroundRef && data.backgroundImageUrl) {
         formData.append("image[]", await fetchAsBlob(data.backgroundImageUrl, "background photo"), "background.png");
@@ -2451,8 +2585,16 @@ export const generateYouTubeBannerBackground = createServerFn({ method: "POST" }
 export const createBrandAssetUploadUrl = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .validator(
-    (data: { agentId: string; fileName: string; kind: "headshot" | "logo" | "customBackground" | "headerPhoto" }) =>
-      data,
+    (data: {
+      agentId: string;
+      fileName: string;
+      // "generatedGraphic" added 2026-12-13 for saveGraphicsDraft (see
+      // GraphicsDraft above) — uploads the FINAL rendered YouTube banner/
+      // Facebook cover PNG (a canvas.toBlob() result client-side) so a saved
+      // draft points at a real Storage URL, not a blob: URL that dies with
+      // the tab.
+      kind: "headshot" | "logo" | "customBackground" | "headerPhoto" | "generatedGraphic";
+    }) => data,
   )
   .handler(async ({ data, context }): Promise<{ path: string; token: string }> => {
     const email = (context.claims as { email?: string } | undefined)?.email;
@@ -2468,8 +2610,11 @@ export const createBrandAssetUploadUrl = createServerFn({ method: "POST" })
 export const finalizeBrandAssetUpload = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .validator(
-    (data: { agentId: string; storagePath: string; kind: "headshot" | "logo" | "customBackground" | "headerPhoto" }) =>
-      data,
+    (data: {
+      agentId: string;
+      storagePath: string;
+      kind: "headshot" | "logo" | "customBackground" | "headerPhoto" | "generatedGraphic";
+    }) => data,
   )
   .handler(async ({ data, context }): Promise<{ ok: true; url: string }> => {
     const email = (context.claims as { email?: string } | undefined)?.email;
@@ -2489,7 +2634,7 @@ export const finalizeBrandAssetUpload = createServerFn({ method: "POST" })
     // just more images the agent can pick from for a graphic, so this skips
     // the agents-table update entirely and just hands back the public URL
     // for the client to use directly.
-    if (data.kind === "customBackground" || data.kind === "headerPhoto") {
+    if (data.kind === "customBackground" || data.kind === "headerPhoto" || data.kind === "generatedGraphic") {
       return { ok: true, url: pub.publicUrl };
     }
     // Explicit branches rather than a computed { [column]: ... } key — the

@@ -7,6 +7,7 @@ import type { TablesInsert } from "@/integrations/supabase/types";
 // captionPhotoInVoice below share one definition of the 4 tone labels
 // instead of two that could quietly drift apart.
 import type { BrandBioTone } from "@/lib/voice-dna";
+import { CLAUDE_NO_PRETHINKING, claudeTokenBudget, parseMonthInfo, resumableContent } from "@/lib/claude-options";
 
 // ============================================================================
 // Monthly Marketing — native integration
@@ -2108,6 +2109,7 @@ export const sendPostFeedbackMessage = createServerFn({ method: "POST" })
       headers: { "Content-Type": "application/json", "x-api-key": apiKey, "anthropic-version": "2023-06-01" },
       body: JSON.stringify({
         model: "claude-sonnet-5-5",
+        thinking: CLAUDE_NO_PRETHINKING,
         max_tokens: existing.content_type === "email" ? 2200 : existing.content_type === "video" ? 900 : 700,
         system: systemPrompt,
         messages: claudeMessages,
@@ -4545,6 +4547,7 @@ export const generateMarketingContent = createServerFn({ method: "POST" })
       },
       body: JSON.stringify({
         model: "claude-sonnet-5-5",
+        thinking: CLAUDE_NO_PRETHINKING,
         max_tokens: data.contentType === "video" ? 600 : data.contentType === "email" ? 2000 : 800,
         messages: [{ role: "user", content: prompt }],
       }),
@@ -4884,6 +4887,7 @@ export const sendAgentChatMessage = createServerFn({ method: "POST" })
       },
       body: JSON.stringify({
         model: "claude-sonnet-5-5",
+        thinking: CLAUDE_NO_PRETHINKING,
         // Bumped 1200 -> 1800 alongside adding web search below — a real
         // search-then-write turn needs more response budget than pure text
         // generation, same reasoning as the video-script bump in
@@ -5944,10 +5948,18 @@ export async function callClaude(
   // resumes) so a confused/looping model can't run away on cost or time —
   // plenty of headroom for the handful of pauses a heavy research brief
   // actually needs.
-  for (let attempt = 0; attempt < 3; attempt++) {
+  // FIXED 2026-12-13 — this model can't pick a cut-off reply back up (it
+  // rejects a conversation that ends on an assistant message), so a reply
+  // that runs out of room is asked for again from the start with twice the
+  // room, once. A paused search is resumed with a short user turn instead.
+  const firstMessage = messages[0]!;
+  let budget = claudeTokenBudget(maxTokens, Boolean(opts?.webSearch));
+  let grew = false;
+  for (let attempt = 0; attempt < 4; attempt++) {
     const body: Record<string, unknown> = {
       model: "claude-sonnet-5-5",
-      max_tokens: maxTokens,
+      thinking: CLAUDE_NO_PRETHINKING,
+      max_tokens: budget,
       messages,
     };
     if (opts?.webSearch) body["tools"] = [WEB_SEARCH_TOOL];
@@ -5976,25 +5988,19 @@ export async function callClaude(
     };
     if (!res.ok) throw new Error(json.error?.message ?? `Claude API error (${res.status})`);
     const content = json.content ?? [];
-    // Non-text blocks Claude can emit mid-search (server_tool_use,
-    // web_search_tool_result) have no `.text`, so they fall out of this join
-    // on their own — no special-casing needed to skip them.
+    if (json.stop_reason === "max_tokens" && !grew) {
+      grew = true;
+      budget *= 2;
+      messages.length = 0;
+      messages.push(firstMessage);
+      textParts.length = 0;
+      continue;
+    }
     textParts.push(content.map((b) => b.text ?? "").join(""));
-    // WIDENED 2026-12-02 per Mike's screenshot of a video script cut off
-    // mid-sentence ("Sellers still listed right now usually have a") with no
-    // CLOSE section at all. This only ever resumed on "pause_turn" — but a
-    // video script prompt always runs with webSearch on (see the video loop
-    // below), and the search round-trip itself eats into the same maxTokens
-    // budget as the actual script text, so the model can run out of its
-    // output budget (stop_reason "max_tokens") partway through writing,
-    // which isn't a pause at all — just a plain cutoff this loop never
-    // noticed or resumed from, same root shape as the pause_turn email bug
-    // from round 37, different trigger. Resuming works the exact same way
-    // for both: Anthropic's API continues an assistant turn fed back as the
-    // last message regardless of why it stopped, so this now retries on
-    // either stop_reason, still capped at 3 total requests.
-    if (json.stop_reason !== "pause_turn" && json.stop_reason !== "max_tokens") break;
-    messages.push({ role: "assistant", content });
+    if (json.stop_reason !== "pause_turn") break;
+    const resumable = resumableContent(content);
+    if (!resumable.length) break;
+    messages.push({ role: "assistant", content: resumable }, { role: "user", content: "Continue." });
   }
   return textParts.join("").trim();
 }
@@ -6110,14 +6116,7 @@ function targetDateToScheduledFor(targetDate: string | null): string | null {
 // Local Letter prompt can say "December 2026" instead of the raw string, and
 // so firstWeekdayOfMonth below has real month math to work with.
 function monthInfoFromYyyyMm(ym: string): { monthName: string; year: number; monthIndex: number } {
-  const [yStr, mStr] = ym.split("-");
-  const year = Number(yStr);
-  const monthIndex = Number(mStr) - 1;
-  const monthName = new Date(Date.UTC(year, monthIndex, 1)).toLocaleString("en-US", {
-    month: "long",
-    timeZone: "UTC",
-  });
-  return { monthName, year, monthIndex };
+  return parseMonthInfo(ym);
 }
 
 // Per Mike: "The local letter should always be tentatively placed for ideal
@@ -6810,7 +6809,9 @@ export const generateMonthlyBatch = createServerFn({ method: "POST" })
           // with the word "HOOK" (anchored to line-start so it can't match
           // "hook" used conversationally mid-sentence in narration) and
           // keeps everything from there on, colon or no colon.
-          const hookLineMatch = videoRaw.match(/^[ \t]*HOOK\b.*$/im);
+          // The model sometimes writes a short "let me look that up" note right before
+          // HOOK with no line break, so look for the label itself first.
+          const hookLineMatch = videoRaw.match(/\bHOOK\b[ \t]*[(:]/) ?? videoRaw.match(/^[ \t]*HOOK\b.*$/im);
           const vraw = cleanCopy((hookLineMatch ? videoRaw.slice(hookLineMatch.index!) : videoRaw).trim());
           // Same empty-content guard as the email loop just above, added
           // 2026-12-01 for the same reason — nothing here ever checked that
@@ -7896,6 +7897,7 @@ async function captionPhotoInVoice(
     headers: { "Content-Type": "application/json", "x-api-key": anthropicKey, "anthropic-version": "2023-06-01" },
     body: JSON.stringify({
       model: "claude-sonnet-5-5",
+      thinking: CLAUDE_NO_PRETHINKING,
       max_tokens: 450,
       messages: [
         {
@@ -8133,6 +8135,7 @@ async function captionVideoFramesInVoice(
       headers: { "Content-Type": "application/json", "x-api-key": anthropicKey, "anthropic-version": "2023-06-01" },
       body: JSON.stringify({
         model: "claude-sonnet-5-5",
+        thinking: CLAUDE_NO_PRETHINKING,
         max_tokens: 450,
         messages: [
           {
@@ -8964,6 +8967,7 @@ export const captionReelSequence = createServerFn({ method: "POST" })
       headers: { "Content-Type": "application/json", "x-api-key": anthropicKey, "anthropic-version": "2023-06-01" },
       body: JSON.stringify({
         model: "claude-sonnet-5-5",
+        thinking: CLAUDE_NO_PRETHINKING,
         max_tokens: 400,
         messages: [{ role: "user", content }],
       }),
@@ -9257,6 +9261,7 @@ async function buildCarouselConcept(
         headers: { "Content-Type": "application/json", "x-api-key": anthropicKey, "anthropic-version": "2023-06-01" },
         body: JSON.stringify({
           model: "claude-sonnet-5-5",
+          thinking: CLAUDE_NO_PRETHINKING,
           max_tokens: 700,
           messages: [{ role: "user", content: [...imageBlocks, { type: "text", text: prompt }] }],
         }),
@@ -9730,6 +9735,7 @@ export const pickMonthlyCarouselCandidates = createServerFn({ method: "POST" })
           headers: { "Content-Type": "application/json", "x-api-key": anthropicKey, "anthropic-version": "2023-06-01" },
           body: JSON.stringify({
             model: "claude-sonnet-5-5",
+            thinking: CLAUDE_NO_PRETHINKING,
             max_tokens: 1200,
             messages: [{ role: "user", content: [...validBlocks, { type: "text", text: prompt }] }],
           }),

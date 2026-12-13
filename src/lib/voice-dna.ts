@@ -10,6 +10,7 @@ import {
   supabaseErrorMessage,
   type ChatMessageRow,
 } from "@/lib/marketing";
+import { CLAUDE_NO_PRETHINKING } from "@/lib/claude-options";
 
 // The 16-question Voice DNA interview. Ported verbatim from the standalone
 // voice-dna Netlify app (marketing-dude-platform/voice-dna/index.html) so
@@ -408,6 +409,7 @@ export const generateVoiceDnaProfile = createServerFn({ method: "POST" })
       },
       body: JSON.stringify({
         model: "claude-sonnet-5-5",
+        thinking: CLAUDE_NO_PRETHINKING,
         max_tokens: 2000,
         messages: [{ role: "user", content: prompt }],
       }),
@@ -1539,6 +1541,7 @@ export const generateBrandBios = createServerFn({ method: "POST" })
       headers: { "Content-Type": "application/json", "x-api-key": apiKey, "anthropic-version": "2023-06-01" },
       body: JSON.stringify({
         model: "claude-sonnet-5-5",
+        thinking: CLAUDE_NO_PRETHINKING,
         max_tokens: 2000,
         messages: [{ role: "user", content: prompt }],
       }),
@@ -1628,6 +1631,7 @@ export const regenerateBrandBio = createServerFn({ method: "POST" })
       headers: { "Content-Type": "application/json", "x-api-key": apiKey, "anthropic-version": "2023-06-01" },
       body: JSON.stringify({
         model: "claude-sonnet-5-5",
+        thinking: CLAUDE_NO_PRETHINKING,
         max_tokens: 800,
         messages: [{ role: "user", content: prompt }],
       }),
@@ -1769,6 +1773,7 @@ export const sendBioFeedbackMessage = createServerFn({ method: "POST" })
       headers: { "Content-Type": "application/json", "x-api-key": apiKey, "anthropic-version": "2023-06-01" },
       body: JSON.stringify({
         model: "claude-sonnet-5-5",
+        thinking: CLAUDE_NO_PRETHINKING,
         max_tokens: 1000,
         system: systemPrompt,
         messages: claudeMessages,

@@ -2514,13 +2514,27 @@ export const generateYouTubeBannerBackground = createServerFn({ method: "POST" }
     // generations endpoint.
     const needsAnyImage = isRefinement || needsBackgroundRef;
 
+    // SPEED FIX (2026-12-13) — per Mike: "any way to speed up image
+    // generation?" Facebook's generateBrandGraphicAI call (elsewhere in this
+    // file) stays on "high" because the model draws the agent's actual name,
+    // tagline, phone, etc. directly onto that image, and lower quality
+    // settings measurably hurt text fidelity there. This YouTube background
+    // call is different: ever since the deterministic-compositor rebuild,
+    // the AI step here ONLY ever paints abstract background art (see
+    // YOUTUBE_BACKGROUND_MODE_BRIEFS below) — no text, no logo, no person is
+    // ever drawn by the model itself, all of that is composited afterward in
+    // voice.tsx. So the text-fidelity reason for "high" doesn't apply here,
+    // and "medium" renders meaningfully faster for a background that's
+    // getting covered by a legibility tint overlay anyway.
+    const imageQuality = "medium";
+
     let res: Response;
     if (needsAnyImage) {
       const formData = new FormData();
       formData.append("model", imageModel);
       formData.append("prompt", prompt);
       formData.append("size", "1536x1024");
-      formData.append("quality", "high");
+      formData.append("quality", imageQuality);
       if (isRefinement && data.baseImageUrl) {
         formData.append(
           "image[]",
@@ -2540,7 +2554,7 @@ export const generateYouTubeBannerBackground = createServerFn({ method: "POST" }
       res = await fetch("https://api.openai.com/v1/images/generations", {
         method: "POST",
         headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
-        body: JSON.stringify({ model: imageModel, prompt, size: "1536x1024", quality: "high" }),
+        body: JSON.stringify({ model: imageModel, prompt, size: "1536x1024", quality: imageQuality }),
       });
     }
     const json = (await res.json()) as { data?: { b64_json?: string }[]; error?: { message?: string } };
@@ -2592,8 +2606,10 @@ export const createBrandAssetUploadUrl = createServerFn({ method: "POST" })
       // GraphicsDraft above) — uploads the FINAL rendered YouTube banner/
       // Facebook cover PNG (a canvas.toBlob() result client-side) so a saved
       // draft points at a real Storage URL, not a blob: URL that dies with
-      // the tab.
-      kind: "headshot" | "logo" | "customBackground" | "headerPhoto" | "generatedGraphic";
+      // the tab. "headshotCutout" added same day, same reasoning, for the
+      // background-removed PNG getHeadshotCutout (voice.tsx) produces — see
+      // the comment there for why headshot-center needs this at all.
+      kind: "headshot" | "logo" | "customBackground" | "headerPhoto" | "generatedGraphic" | "headshotCutout";
     }) => data,
   )
   .handler(async ({ data, context }): Promise<{ path: string; token: string }> => {
@@ -2613,7 +2629,7 @@ export const finalizeBrandAssetUpload = createServerFn({ method: "POST" })
     (data: {
       agentId: string;
       storagePath: string;
-      kind: "headshot" | "logo" | "customBackground" | "headerPhoto" | "generatedGraphic";
+      kind: "headshot" | "logo" | "customBackground" | "headerPhoto" | "generatedGraphic" | "headshotCutout";
     }) => data,
   )
   .handler(async ({ data, context }): Promise<{ ok: true; url: string }> => {
@@ -2634,7 +2650,12 @@ export const finalizeBrandAssetUpload = createServerFn({ method: "POST" })
     // just more images the agent can pick from for a graphic, so this skips
     // the agents-table update entirely and just hands back the public URL
     // for the client to use directly.
-    if (data.kind === "customBackground" || data.kind === "headerPhoto" || data.kind === "generatedGraphic") {
+    if (
+      data.kind === "customBackground" ||
+      data.kind === "headerPhoto" ||
+      data.kind === "generatedGraphic" ||
+      data.kind === "headshotCutout"
+    ) {
       return { ok: true, url: pub.publicUrl };
     }
     // Explicit branches rather than a computed { [column]: ... } key — the

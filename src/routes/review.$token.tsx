@@ -1,4 +1,6 @@
 import { EmailPhotoCredit } from "@/components/EmailPhotoCredit";
+import { LocalPhotoSearch } from "@/components/LocalPhotoSearch";
+import type { LocalPhoto } from "@/lib/local-letter-photos";
 import { useEffect, useRef, useState } from "react";
 import { createFileRoute } from "@tanstack/react-router";
 import {
@@ -17,14 +19,14 @@ import {
   getPublicReviewDriveThumbnails,
   addPublicReviewEmailPhotoFromLibrary,
   addPublicReviewEmailPhotoFromDrive,
-  addPublicReviewEmailPhotoFromUnsplash,
+  addPublicReviewEmailPhotoFromSearch,
   updatePublicReviewEmailPhotoInstructions,
   removePublicReviewEmailPhoto,
   addPublicReviewReelPhotoFromLibrary,
   addPublicReviewReelPhotoFromDrive,
   updatePublicReviewReelPhotoInstructions,
   removePublicReviewReelPhoto,
-  searchPublicReviewUnsplashPhotos,
+  searchPublicReviewEmailPhotos,
   getPublicReviewMonthlyPerformance,
   parseMonthLabel,
   type PostRow,
@@ -32,7 +34,6 @@ import {
   type DriveFile,
   type EmailPhoto,
   type ReelPhoto,
-  type UnsplashResult,
 } from "@/lib/marketing";
 
 // Public, unauthenticated review page — added 2026-09-22 per Mike: "it is
@@ -588,7 +589,7 @@ function PublicEmailPhotosPanel({
   const [error, setError] = useState<string | null>(null);
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [pickerOpen, setPickerOpen] = useState(false);
-  const [pickerTab, setPickerTab] = useState<"library" | "drive" | "unsplash">("library");
+  const [pickerTab, setPickerTab] = useState<"library" | "drive" | "local">("library");
   const [mediaOptions, setMediaOptions] = useState<MediaRow[] | null>(null);
   const [mediaError, setMediaError] = useState<string | null>(null);
   const [driveOptions, setDriveOptions] = useState<DriveFile[] | null>(null);
@@ -600,10 +601,6 @@ function PublicEmailPhotosPanel({
   // decode (almost always an iPhone HEIC upload), even though it's a real,
   // working photo underneath.
   const [failedLibraryThumbs, setFailedLibraryThumbs] = useState<Set<string>>(new Set());
-  const [unsplashQuery, setUnsplashQuery] = useState(post.title || "lifestyle real estate");
-  const [unsplashResults, setUnsplashResults] = useState<UnsplashResult[] | null>(null);
-  const [unsplashLoading, setUnsplashLoading] = useState(false);
-  const [unsplashError, setUnsplashError] = useState<string | null>(null);
 
   // Authenticated thumbnails for photos ALREADY ATTACHED to this email —
   // mirrors admin's EmailPhotosPanel (marketing.tsx) and PublicPostCard's
@@ -654,24 +651,6 @@ function PublicEmailPhotosPanel({
     }
   }
 
-  async function runUnsplashSearch(query: string) {
-    setUnsplashLoading(true);
-    setUnsplashError(null);
-    try {
-      const res = await searchPublicReviewUnsplashPhotos({ data: { token, query } });
-      setUnsplashResults(res.results);
-    } catch (e) {
-      setUnsplashResults([]);
-      setUnsplashError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setUnsplashLoading(false);
-    }
-  }
-
-  function openUnsplashTab() {
-    setPickerTab("unsplash");
-    if (!unsplashResults) runUnsplashSearch(unsplashQuery);
-  }
 
   async function addFromLibrary(mediaId: string) {
     setBusy(true);
@@ -703,17 +682,15 @@ function PublicEmailPhotosPanel({
     }
   }
 
-  async function addFromUnsplash(r: UnsplashResult) {
+  async function addFromSearch(p: LocalPhoto) {
     setBusy(true);
     setError(null);
     try {
-      await addPublicReviewEmailPhotoFromUnsplash({
+      await addPublicReviewEmailPhotoFromSearch({
         data: {
           token,
           postId: post.id,
-          photoUrl: r.fullUrl,
-          photographerName: r.photographerName,
-          photographerProfileUrl: r.photographerProfileUrl,
+          photo: { url: p.url, sourceUrl: p.sourceUrl, credit: p.credit, license: p.license, licenseUrl: p.licenseUrl },
         },
       });
       setPickerOpen(false);
@@ -879,14 +856,14 @@ function PublicEmailPhotosPanel({
               </button>
             )}
             <button
-              onClick={openUnsplashTab}
+              onClick={() => setPickerTab("local")}
               className={`rounded-full px-3 py-1 text-xs font-semibold transition-colors ${
-                pickerTab === "unsplash"
+                pickerTab === "local"
                   ? "bg-primary text-primary-foreground"
                   : "bg-muted text-muted-foreground hover:text-foreground"
               }`}
             >
-              Stock Photos
+              Local Photos
             </button>
           </div>
 
@@ -1039,56 +1016,13 @@ function PublicEmailPhotosPanel({
             </div>
           )}
 
-          {pickerTab === "unsplash" && (
-            <div className="mt-3">
-              <div className="flex gap-2">
-                <input
-                  value={unsplashQuery}
-                  onChange={(e) => setUnsplashQuery(e.target.value)}
-                  onKeyDown={(e) => e.key === "Enter" && runUnsplashSearch(unsplashQuery)}
-                  placeholder="Search stock photos — coffee, fall, neighborhood…"
-                  className="flex-1 rounded-xl border border-border bg-glass px-3 py-1.5 text-sm outline-none"
-                />
-                <Button variant="secondary" onClick={() => runUnsplashSearch(unsplashQuery)} disabled={unsplashLoading}>
-                  {unsplashLoading ? "Searching…" : "Search"}
-                </Button>
-              </div>
-              {unsplashError && <p className="mt-2 text-xs text-destructive">{unsplashError}</p>}
-              {!unsplashError && unsplashResults !== null && unsplashResults.length === 0 && !unsplashLoading && (
-                <p className="mt-2 text-xs text-muted-foreground">No results — try a different search.</p>
-              )}
-              {unsplashResults !== null && unsplashResults.length > 0 && (
-                <div className="mt-3 grid grid-cols-3 gap-2 sm:grid-cols-4">
-                  {/* Same "already selected" greying as the Library/Drive
-                      tabs above (2026-09-29) — mirrors admin's
-                      EmailPhotosPanel. */}
-                  {unsplashResults.map((r) => {
-                    const isSelected = photos.some((p) => p.source === "unsplash" && p.url === r.fullUrl);
-                    return (
-                      <button
-                        key={r.id}
-                        onClick={() => addFromUnsplash(r)}
-                        disabled={busy}
-                        title={`Photo by ${r.photographerName} on Unsplash`}
-                        className={`relative overflow-hidden rounded-xl border transition-colors disabled:opacity-50 ${
-                          isSelected ? "border-primary" : "border-border hover:border-primary"
-                        }`}
-                      >
-                        <img src={r.thumbUrl} alt="" className="aspect-square w-full object-cover" />
-                        {isSelected && (
-                          <span className="absolute bottom-1 left-1 rounded-full bg-background/90 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-foreground">
-                            Added
-                          </span>
-                        )}
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-              <p className="mt-2 text-[11px] text-muted-foreground">
-                Photos via Unsplash — credit is added automatically.
-              </p>
-            </div>
+          {pickerTab === "local" && (
+            <LocalPhotoSearch
+              search={(query) => searchPublicReviewEmailPhotos({ data: { token, postId: post.id, query } })}
+              onPick={addFromSearch}
+              addedUrls={photos.map((p) => p.url)}
+              busy={busy}
+            />
           )}
         </div>
       )}

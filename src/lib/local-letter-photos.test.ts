@@ -11,3 +11,28 @@ describe("Local Letter photo policy", () => {
   it("flags web citations as needing reuse permission", () => expect(photoCreditText(photo("web"))).toContain("citation is not permission"));
   it("rejects unsafe source links", () => { expect(safePhotoUrl("javascript:alert(1)")).toBeNull(); expect(safePhotoUrl("https://example.com/photo")).toBe("https://example.com/photo"); });
 });
+
+import { mergePhotoSearch, normalizePickedPhoto } from "./local-letter-photos";
+describe("photo picker rules", () => {
+  const free = { url: "https://upload.wikimedia.org/a.jpg", sourceUrl: "https://commons.wikimedia.org/wiki/File:A.jpg", credit: "Ann", license: "CC BY-SA 4.0", licenseUrl: "https://creativecommons.org/licenses/by-sa/4.0/" };
+  it("lists free-to-use photos before web photos", () => {
+    const f: LocalPhoto = { ...photo("commons"), url: "https://example.com/f.jpg" };
+    const w: LocalPhoto = { ...photo("web"), url: "https://example.com/w.jpg" };
+    expect(mergePhotoSearch([f], [w, w]).map((p) => p.source)).toEqual(["commons", "web"]);
+  });
+  it("keeps credit and license for a free Commons photo", () => {
+    expect(normalizePickedPhoto(free, "x")).toMatchObject({ source: "commons", rightsVerified: true, credit: "Ann", license: "CC BY-SA 4.0" });
+  });
+  it("never trusts the browser that a web photo is free to reuse", () => {
+    const picked = normalizePickedPhoto({ ...free, url: "https://venue.example/a.jpg" }, "x");
+    expect(picked).toMatchObject({ source: "web", rightsVerified: false, license: "Reuse rights unverified" });
+    expect(picked?.publishingInstructions).toContain("permission");
+  });
+  it("treats a non-commercial Commons license as unverified", () => {
+    expect(normalizePickedPhoto({ ...free, license: "CC BY-NC 4.0" }, "x")?.rightsVerified).toBe(false);
+  });
+  it("rejects links that are not https", () => {
+    expect(normalizePickedPhoto({ ...free, url: "http://upload.wikimedia.org/a.jpg" }, "x")).toBeNull();
+    expect(normalizePickedPhoto({ ...free, sourceUrl: "javascript:alert(1)" }, "x")).toBeNull();
+  });
+});

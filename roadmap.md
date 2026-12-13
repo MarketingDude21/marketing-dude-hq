@@ -36,3 +36,5 @@
 - [x] Content Creator: email offers the 4 templates + Custom (type or talk)
 - [x] Local newsletter: free-to-use photos first, cited web-photo backup; preserve credits and flag unverified reuse rights
 - [x] Check every generator reads the whole My Brand profile and learned feedback; report gaps + suggestions
+- [x] Rescan on a post or reel keeps the same photo or video and only writes a new concept (caption and on-screen text); it must never swap the media
+- [x] Email photo picker: Stock Photos (Unsplash) replaced by Local Photos search, free first, web as backup

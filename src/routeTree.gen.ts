@@ -22,6 +22,7 @@ import { Route as SweetAssistRouteImport } from './routes/sweet-assist'
 import { Route as VoiceRouteImport } from './routes/voice'
 import { Route as MediaUploadTokenRouteImport } from './routes/media-upload.$token'
 import { Route as ReviewTokenRouteImport } from './routes/review.$token'
+import { Route as ApiPublicShotstackCallbackRouteImport } from './routes/api/public/shotstack/callback'
 import { Route as ApiPublicSsoExchangeRouteImport } from './routes/api/public/sso/exchange'
 
 const IndexRoute = IndexRouteImport.update({
@@ -89,6 +90,12 @@ const ReviewTokenRoute = ReviewTokenRouteImport.update({
   path: '/review/$token',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApiPublicShotstackCallbackRoute =
+  ApiPublicShotstackCallbackRouteImport.update({
+    id: '/api/public/shotstack/callback',
+    path: '/api/public/shotstack/callback',
+    getParentRoute: () => rootRouteImport,
+  } as any)
 const ApiPublicSsoExchangeRoute = ApiPublicSsoExchangeRouteImport.update({
   id: '/api/public/sso/exchange',
   path: '/api/public/sso/exchange',
@@ -109,6 +116,7 @@ export interface FileRoutesByFullPath {
   '/voice': typeof VoiceRoute
   '/media-upload/$token': typeof MediaUploadTokenRoute
   '/review/$token': typeof ReviewTokenRoute
+  '/api/public/shotstack/callback': typeof ApiPublicShotstackCallbackRoute
   '/api/public/sso/exchange': typeof ApiPublicSsoExchangeRoute
 }
 export interface FileRoutesByTo {
@@ -125,6 +133,7 @@ export interface FileRoutesByTo {
   '/voice': typeof VoiceRoute
   '/media-upload/$token': typeof MediaUploadTokenRoute
   '/review/$token': typeof ReviewTokenRoute
+  '/api/public/shotstack/callback': typeof ApiPublicShotstackCallbackRoute
   '/api/public/sso/exchange': typeof ApiPublicSsoExchangeRoute
 }
 export interface FileRoutesById {
@@ -142,6 +151,7 @@ export interface FileRoutesById {
   '/voice': typeof VoiceRoute
   '/media-upload/$token': typeof MediaUploadTokenRoute
   '/review/$token': typeof ReviewTokenRoute
+  '/api/public/shotstack/callback': typeof ApiPublicShotstackCallbackRoute
   '/api/public/sso/exchange': typeof ApiPublicSsoExchangeRoute
 }
 export interface FileRouteTypes {
@@ -160,6 +170,7 @@ export interface FileRouteTypes {
     | '/voice'
     | '/media-upload/$token'
     | '/review/$token'
+    | '/api/public/shotstack/callback'
     | '/api/public/sso/exchange'
   fileRoutesByTo: FileRoutesByTo
   to:
@@ -176,6 +187,7 @@ export interface FileRouteTypes {
     | '/voice'
     | '/media-upload/$token'
     | '/review/$token'
+    | '/api/public/shotstack/callback'
     | '/api/public/sso/exchange'
   id:
     | '__root__'
@@ -192,6 +204,7 @@ export interface FileRouteTypes {
     | '/voice'
     | '/media-upload/$token'
     | '/review/$token'
+    | '/api/public/shotstack/callback'
     | '/api/public/sso/exchange'
   fileRoutesById: FileRoutesById
 }
@@ -209,6 +222,7 @@ export interface RootRouteChildren {
   VoiceRoute: typeof VoiceRoute
   MediaUploadTokenRoute: typeof MediaUploadTokenRoute
   ReviewTokenRoute: typeof ReviewTokenRoute
+  ApiPublicShotstackCallbackRoute: typeof ApiPublicShotstackCallbackRoute
   ApiPublicSsoExchangeRoute: typeof ApiPublicSsoExchangeRoute
 }
 
@@ -305,6 +319,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ReviewTokenRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/public/shotstack/callback': {
+      id: '/api/public/shotstack/callback'
+      path: '/api/public/shotstack/callback'
+      fullPath: '/api/public/shotstack/callback'
+      preLoaderRoute: typeof ApiPublicShotstackCallbackRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/public/sso/exchange': {
       id: '/api/public/sso/exchange'
       path: '/api/public/sso/exchange'
@@ -329,6 +350,7 @@ const rootRouteChildren: RootRouteChildren = {
   VoiceRoute: VoiceRoute,
   MediaUploadTokenRoute: MediaUploadTokenRoute,
   ReviewTokenRoute: ReviewTokenRoute,
+  ApiPublicShotstackCallbackRoute: ApiPublicShotstackCallbackRoute,
   ApiPublicSsoExchangeRoute: ApiPublicSsoExchangeRoute,
 }
 export const routeTree = rootRouteImport

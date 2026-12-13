@@ -14,6 +14,15 @@ import { mediaToRelease } from "@/lib/media-release";
 import { renderWidthPct, toRenderPosition } from "@/lib/overlay-render-position";
 import { musicTrackClips, musicTrackPath } from "@/lib/music-samples";
 import { editorLookSchema, parseEditorLook, type EditorLook } from "@/lib/editor-look";
+import {
+  overlayEdgeOffsets,
+  overlayRenderCss,
+  OVERLAY_STYLE_SPECS,
+  parseOverlayStyle,
+  type OverlayStyleId,
+} from "@/lib/overlay-styles";
+import { parseRenderTarget } from "@/lib/reel-render-jobs";
+import type { RenderJobView } from "@/lib/reel-render.server";
 import { restoreContractions, stripQuotesKeepApostrophes } from "@/lib/overlay-text";
 import { CLAUDE_NO_PRETHINKING, claudeTokenBudget, parseMonthInfo, resumableContent } from "@/lib/claude-options";
 
@@ -1717,7 +1726,7 @@ export type CarouselSlide = {
   // Missing/undefined (every slide saved before this existed) falls back to
   // "box" wherever it's read, the one style every carousel slide has always
   // used.
-  style?: "white" | "box" | "yellow" | "outline" | null | undefined;
+  style?: OverlayStyleId | null | undefined;
 };
 
 // Fetches a post, confirms it belongs to this agent AND is actually a
@@ -10309,7 +10318,7 @@ type ReelClipInput =
       texts: VideoTextSegmentInput[];
     };
 
-function shotstackBase(): string {
+export function shotstackBase(): string {
   const env = (process.env["SHOTSTACK_ENV"] ?? "stage").trim() || "stage";
   // Shotstack's real Edit API path is
   // https://api.shotstack.io/edit/{stage|v1}/render, with an "/edit/"
@@ -10327,7 +10336,7 @@ function shotstackBase(): string {
   return `https://api.shotstack.io/edit/${env}`;
 }
 
-function shotstackKey(): string {
+export function shotstackKey(): string {
   const key = process.env["SHOTSTACK_API_KEY"]?.trim();
   if (!key) {
     throw new Error(
@@ -10444,7 +10453,7 @@ function toShotstackPosition(
 // nothing else about how a text block is built/positioned/timed changes.
 function shotstackTextAsset(
   text: string,
-  style: "white" | "box" | "yellow" | "outline",
+  style: OverlayStyleId,
   scale: number,
   outputWidthPx: number,
   outputHeightPx: number,
@@ -10458,6 +10467,9 @@ function shotstackTextAsset(
   // are needed and the ceiling math right below for how they're used.
   anchorCol?: "left" | "center" | "right",
   anchorRow?: "top" | "center" | "bottom",
+  // "edge" is one flat copy of the text in the style's edge colour; the
+  // renderer ignores strokes and shadows, so outlines are built from copies.
+  layer: "main" | "edge" = "main",
 ) {
   const escaped = text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
   // FIXED 2026-12-07 per Mike: "the text you see on screen here was nowhere
@@ -10474,13 +10486,7 @@ function shotstackTextAsset(
   // clip's actual resolution, and — paired with the matching preview fix in
   // marketing.tsx's overlayTextStyle — so what's previewed while editing
   // actually matches what comes out.
-  const fontSize = Math.max(24, Math.round((outputWidthPx || 1280) * 0.065 * Math.min(3, Math.max(0.4, scale || 1))));
-  const cssByStyle: Record<"white" | "box" | "yellow" | "outline", string> = {
-    white: `p { font-family: 'Montserrat ExtraBold', Arial, sans-serif; font-weight: 800; font-size: ${fontSize}px; color: #ffffff; text-shadow: 0 2px 10px rgba(0,0,0,0.85); text-align: center; }`,
-    box: `p { font-family: 'Montserrat ExtraBold', Arial, sans-serif; font-weight: 800; font-size: ${fontSize}px; color: #15171c; background: rgba(255,255,255,0.95); border-radius: 10px; padding: 0.3em 0.6em; display: inline-block; text-align: center; }`,
-    yellow: `p { font-family: 'Montserrat ExtraBold', Arial, sans-serif; font-weight: 800; font-size: ${fontSize}px; color: #15171c; background: #ffd400; border-radius: 10px; padding: 0.3em 0.6em; display: inline-block; text-align: center; }`,
-    outline: `p { font-family: 'Montserrat ExtraBold', Arial, sans-serif; font-weight: 900; font-size: ${fontSize}px; color: #ffffff; -webkit-text-stroke: 2px #000000; text-shadow: 0 0 6px rgba(0,0,0,0.6); text-align: center; }`,
-  };
+  const fontSize = overlayRenderFontPx(outputWidthPx, scale);
   // FIXED 2026-12-11 per Mike: "anything in the video needs to display
   // within the video." Unlike the photo editor's free x/y drag, Shotstack
   // only supports 9 named anchors plus a small nudge (toShotstackPosition
@@ -10503,10 +10509,54 @@ function shotstackTextAsset(
   return {
     type: "html" as const,
     html: `<p>${escaped}</p>`,
-    css: cssByStyle[style],
+    css: overlayRenderCss(style, fontSize, layer),
     width: frameWidth,
     height: frameHeight,
   };
+}
+
+function overlayRenderFontPx(outputWidthPx: number, scale: number): number {
+  return Math.max(24, Math.round((outputWidthPx || 1280) * 0.065 * Math.min(3, Math.max(0.4, scale || 1))));
+}
+
+// One text block as the clips that draw it: the text itself first, then the
+// flat copies that form its outline or halo (see overlay-styles.ts), each
+// shifted by a few pixels. Every copy wraps identically because it is the
+// same box with the same text.
+function shotstackTextLayers(
+  text: string,
+  style: OverlayStyleId,
+  block: { xPct: number; yPct: number; fontScale: number; widthPct?: number | undefined },
+  out: { width: number; height: number },
+): Record<string, unknown>[] {
+  const { position, offset, col, row } = toShotstackPosition(block.xPct, block.yPct);
+  const asset = (layer: "main" | "edge") =>
+    shotstackTextAsset(
+      text,
+      style,
+      block.fontScale,
+      out.width,
+      out.height,
+      renderWidthPct(block.xPct, block.widthPct),
+      col,
+      row,
+      layer,
+    );
+  const layers: Record<string, unknown>[] = [{ asset: asset("main"), position, offset }];
+  const edge = OVERLAY_STYLE_SPECS[style].edge;
+  if (edge) {
+    const round = (n: number) => Math.round(n * 100000) / 100000;
+    for (const o of overlayEdgeOffsets(style, overlayRenderFontPx(out.width, block.fontScale))) {
+      layers.push({
+        asset: asset("edge"),
+        position,
+        // Up is positive for the renderer; down is positive for the offsets.
+        offset: { x: round(offset.x + o.dx / out.width), y: round(offset.y - o.dy / out.height) },
+        opacity: edge.opacity,
+      });
+    }
+  }
+  return layers;
 }
 
 // Step 1: submits the render job and returns immediately with Shotstack's
@@ -10527,7 +10577,12 @@ export const submitReelRender = createServerFn({ method: "POST" })
   .inputValidator(
     (data: {
       agentId: string;
-      style: "white" | "box" | "yellow" | "outline";
+      style: OverlayStyleId;
+      // Where the finished video goes (a post's photo, or one Reel or email
+      // slot) and its Media Library caption. The server saves and attaches
+      // the video itself, so closing the page does not lose it.
+      target?: unknown;
+      caption?: string | undefined;
       outputWidthPx: number;
       outputHeightPx: number;
       clips: ReelClipInput[];
@@ -10564,6 +10619,18 @@ export const submitReelRender = createServerFn({ method: "POST" })
     const email = (context.claims as { email?: string } | undefined)?.email;
     await requireAgentAccess(context.userId, email, data.agentId);
 
+    const target = data.target == null ? null : parseRenderTarget(data.target);
+    if (data.target != null && !target) throw new Error("Couldn't tell which post this video is for.");
+    if (target) {
+      const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+      const { data: post } = await supabaseAdmin
+        .from("generated_posts")
+        .select("agent_id")
+        .eq("id", target.postId)
+        .maybeSingle();
+      if (!post || post.agent_id !== data.agentId) throw new Error("Post not found for this agent.");
+    }
+
     if (!data.clips.length) throw new Error("Add at least one photo or video first.");
     if (data.clips.length > MAX_REEL_CLIPS) {
       throw new Error(`Up to ${MAX_REEL_CLIPS} clips in one Reel, for now.`);
@@ -10578,7 +10645,22 @@ export const submitReelRender = createServerFn({ method: "POST" })
     const base = shotstackBase();
 
     const backgroundClips: Record<string, unknown>[] = [];
-    const textTracks: Record<string, unknown>[] = [];
+    const style = parseOverlayStyle(data.style, "white");
+    // Text tracks are shared by clips that follow each other: one track per
+    // (block number within its clip, layer). Blocks on the same clip can be
+    // on screen together, so each gets its own tracks; the text sits above
+    // its own outline copies. An outline costs 12 copies per block, so
+    // without sharing a long Reel would need hundreds of tracks.
+    const textSlots = new Map<number, Record<string, unknown>[]>();
+    const addTextBlock = (blockIndex: number, layers: Record<string, unknown>[], start: number, length: number) => {
+      layers.forEach((layer, layerIndex) => {
+        const slot = blockIndex * 100 + layerIndex;
+        const clipsInSlot = textSlots.get(slot) ?? [];
+        // A plain fade in and out instead of a hard cut (Clip.transition).
+        clipsInSlot.push({ ...layer, start, length, transition: { in: "fade", out: "fade" } });
+        textSlots.set(slot, clipsInSlot);
+      });
+    };
     let cursor = 0;
     let totalTexts = 0;
 
@@ -10627,38 +10709,17 @@ export const submitReelRender = createServerFn({ method: "POST" })
           // its own shape.
           fit: "crop",
         });
-        for (const seg of clip.texts) {
+        for (const [segIndex, seg] of clip.texts.entries()) {
           if (!seg.text.trim()) throw new Error("Every text block needs some text.");
           if (seg.startSec < 0 || seg.endSec > length + 0.25 || seg.endSec <= seg.startSec) {
             throw new Error("A text block's timing doesn't fit within its own clip.");
           }
-          const { position, offset, col, row } = toShotstackPosition(seg.xPct, seg.yPct);
-          textTracks.push({
-            clips: [
-              {
-                asset: shotstackTextAsset(
-                  seg.text.trim(),
-                  data.style,
-                  seg.fontScale,
-                  outputSize.width,
-                  outputSize.height,
-                  renderWidthPct(seg.xPct, seg.widthPct),
-                  col,
-                  row,
-                ),
-                start: Math.round((cursor + seg.startSec) * 100) / 100,
-                length: Math.round((seg.endSec - seg.startSec) * 100) / 100,
-                position,
-                offset,
-                // Added 2026-12-01 per Mike's "animated text" ask — a plain
-                // fade in/out instead of each block just hard-cutting on
-                // and off screen. Confirmed against Shotstack's own Edit
-                // API schema (Clip.transition.{in,out}); their own examples
-                // use exactly this "fade" value.
-                transition: { in: "fade", out: "fade" },
-              },
-            ],
-          });
+          addTextBlock(
+            segIndex,
+            shotstackTextLayers(seg.text.trim(), style, seg, outputSize),
+            Math.round((cursor + seg.startSec) * 100) / 100,
+            Math.round((seg.endSec - seg.startSec) * 100) / 100,
+          );
         }
         cursor += length;
       } else {
@@ -10669,36 +10730,21 @@ export const submitReelRender = createServerFn({ method: "POST" })
           length: Math.round(length * 100) / 100,
           fit: "crop",
         });
-        for (const t of clip.texts) {
+        for (const [textIndex, t] of clip.texts.entries()) {
           if (!t.text.trim()) throw new Error("Every text box needs some text.");
-          const { position, offset, col, row } = toShotstackPosition(t.xPct, t.yPct);
-          textTracks.push({
-            clips: [
-              {
-                asset: shotstackTextAsset(
-                  t.text.trim(),
-                  data.style,
-                  t.fontScale,
-                  outputSize.width,
-                  outputSize.height,
-                  renderWidthPct(t.xPct, t.widthPct),
-                  col,
-                  row,
-                ),
-                start: Math.round(cursor * 100) / 100,
-                length: Math.round(length * 100) / 100,
-                position,
-                offset,
-                transition: { in: "fade", out: "fade" },
-              },
-            ],
-          });
+          addTextBlock(
+            textIndex,
+            shotstackTextLayers(t.text.trim(), style, t, outputSize),
+            Math.round(cursor * 100) / 100,
+            Math.round(length * 100) / 100,
+          );
         }
         cursor += length;
       }
     }
 
     if (!totalTexts) throw new Error("Add at least one text block before rendering.");
+    const textTracks = [...textSlots.entries()].sort((a, b) => a[0] - b[0]).map(([, clips]) => ({ clips }));
 
     // Added 2026-12-01 per Mike: "we're going to need music too." One
     // AI-generated track, on its own track so it never competes with the
@@ -10758,6 +10804,11 @@ export const submitReelRender = createServerFn({ method: "POST" })
       ];
     }
 
+    const callbackToken = `${crypto.randomUUID()}${crypto.randomUUID()}`.replace(/-/g, "");
+    const { getRequest } = await import("@tanstack/react-start/server");
+    const origin = publicOrigin(getRequest());
+    const callbackUrl = origin ? `${origin}/api/public/shotstack/callback?token=${callbackToken}` : null;
+
     const body = {
       timeline: {
         tracks: [...textTracks, ...musicTracks, { clips: backgroundClips }],
@@ -10778,6 +10829,9 @@ export const submitReelRender = createServerFn({ method: "POST" })
       // didn't report videoWidth/videoHeight, or a photo-only Reel) falls
       // back to a safe 1280x720 rather than sending 0.
       output: { format: "mp4", size: outputSize },
+      // The video service tells the app when it is done, so the video is
+      // saved even with the app closed. Not sent from a local address.
+      ...(callbackUrl ? { callback: callbackUrl } : {}),
     };
 
     const res = await fetch(`${base}/render`, {
@@ -10799,7 +10853,92 @@ export const submitReelRender = createServerFn({ method: "POST" })
     if (!res.ok || !json.response?.id) {
       throw new Error(shotstackErrorMessage(json, res.status, "render"));
     }
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+    const { error: jobErr } = await supabaseAdmin.from("reel_render_jobs").insert({
+      agent_id: data.agentId,
+      render_id: json.response.id,
+      callback_token: callbackToken,
+      caption: (data.caption ?? "").slice(0, 2000) || null,
+      target: target as Json,
+    });
+    if (jobErr) throw new Error(supabaseErrorMessage(jobErr, "Couldn't start saving this video."));
     return { renderId: json.response.id };
+  });
+
+/** The app's public address for this request, or null on a local address. */
+function publicOrigin(request: Request): string | null {
+  const host = (request.headers.get("x-forwarded-host") ?? request.headers.get("host") ?? "").split(",")[0]?.trim();
+  if (!host || /^(localhost|127\.|\[::1\]|0\.0\.0\.0)/.test(host)) return null;
+  return `https://${host}`;
+}
+
+// Progress of one video being finished. Each check also saves the video and
+// puts it on its post once it is ready, so the browser never has to.
+export const checkReelRenderJob = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((data: unknown) =>
+    z.object({ agentId: z.string().uuid(), renderId: z.string().min(8).max(100) }).parse(data),
+  )
+  .handler(async ({ data, context }): Promise<RenderJobView> => {
+    const email = (context.claims as { email?: string } | undefined)?.email;
+    await requireAgentAccess(context.userId, email, data.agentId);
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+    const { RENDER_JOB_COLUMNS, settleRenderJob } = await import("@/lib/reel-render.server");
+    const { data: job, error } = await supabaseAdmin
+      .from("reel_render_jobs")
+      .select(RENDER_JOB_COLUMNS)
+      .eq("render_id", data.renderId)
+      .eq("agent_id", data.agentId)
+      .maybeSingle();
+    if (error) throw new Error(supabaseErrorMessage(error, "Couldn't check on this video."));
+    if (!job) throw new Error("Couldn't find this video.");
+    return settleRenderJob(job, { base: shotstackBase(), key: shotstackKey() });
+  });
+
+// Every video still being finished for this agent, plus any that finished or
+// failed without the agent having been told. Called when the page opens, so
+// a video started before leaving is picked up again.
+export const listReelRenderJobs = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((data: unknown) => z.object({ agentId: z.string().uuid() }).parse(data))
+  .handler(async ({ data, context }): Promise<{ jobs: RenderJobView[] }> => {
+    const email = (context.claims as { email?: string } | undefined)?.email;
+    await requireAgentAccess(context.userId, email, data.agentId);
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+    const { RENDER_JOB_COLUMNS, settleRenderJob } = await import("@/lib/reel-render.server");
+    const { data: rows, error } = await supabaseAdmin
+      .from("reel_render_jobs")
+      .select(RENDER_JOB_COLUMNS)
+      .eq("agent_id", data.agentId)
+      .eq("seen", false)
+      .order("created_at", { ascending: false })
+      .limit(10);
+    if (error) throw new Error(supabaseErrorMessage(error, "Couldn't check on your videos."));
+    const shotstack = { base: shotstackBase(), key: shotstackKey() };
+    const jobs: RenderJobView[] = [];
+    for (const row of rows ?? []) jobs.push(await settleRenderJob(row, shotstack));
+    return { jobs };
+  });
+
+// Marks finished or failed videos as shown to the agent.
+export const ackReelRenderJobs = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((data: unknown) =>
+    z.object({ agentId: z.string().uuid(), renderIds: z.array(z.string().min(8).max(100)).max(20) }).parse(data),
+  )
+  .handler(async ({ data, context }): Promise<{ ok: true }> => {
+    const email = (context.claims as { email?: string } | undefined)?.email;
+    await requireAgentAccess(context.userId, email, data.agentId);
+    if (data.renderIds.length) {
+      const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+      await supabaseAdmin
+        .from("reel_render_jobs")
+        .update({ seen: true })
+        .eq("agent_id", data.agentId)
+        .in("render_id", data.renderIds)
+        .in("status", ["done", "failed"]);
+    }
+    return { ok: true };
   });
 
 // The agent's saved editor look (2026-12-13): text style, music and volumes
@@ -10963,41 +11102,3 @@ export const checkVideoTextRenderStatus = createServerFn({ method: "POST" })
     };
   });
 
-// Step 3: once status is "done," pulls the finished mp4 into this app's own
-// Supabase storage (rather than pointing the post at Shotstack's own output
-// URL indefinitely — every other piece of media in this app lives in our
-// Storage, and Shotstack's hosted output isn't guaranteed to stay around
-// forever) and records it exactly like any other uploaded video.
-export const finalizeVideoTextRender = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
-  .inputValidator((data: { agentId: string; outputUrl: string; caption?: string }) => data)
-  .handler(async ({ data, context }): Promise<{ ok: true; id: string; url: string }> => {
-    const email = (context.claims as { email?: string } | undefined)?.email;
-    await requireAgentAccess(context.userId, email, data.agentId);
-    const res = await fetch(data.outputUrl);
-    if (!res.ok) throw new Error("Couldn't download the rendered video from Shotstack.");
-    const bytes = new Uint8Array(await res.arrayBuffer());
-    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
-    const path = `${data.agentId}/${crypto.randomUUID()}-text-overlay.mp4`;
-    const { error: uploadErr } = await supabaseAdmin.storage
-      .from("media")
-      .upload(path, bytes, { contentType: "video/mp4" });
-    if (uploadErr) throw new Error(supabaseErrorMessage(uploadErr, "Couldn't upload this file."));
-    const { data: pub } = supabaseAdmin.storage.from("media").getPublicUrl(path);
-    const { data: row, error } = await supabaseAdmin
-      .from("agent_photos")
-      .insert({
-        agent_id: data.agentId,
-        url: pub.publicUrl,
-        storage_path: path,
-        media_type: "video",
-        source: "upload",
-        status: "available",
-        caption: data.caption ?? null,
-        tags: [],
-      })
-      .select("id")
-      .single();
-    if (error) throw new Error(supabaseErrorMessage(error, "Something went wrong saving this."));
-    return { ok: true, id: row.id, url: pub.publicUrl };
-  });

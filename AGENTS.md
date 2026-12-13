@@ -4,6 +4,8 @@
 - New or auto-placed text blocks go through src/lib/overlay-layout.ts (stackBlocks, placeNewBlock); never give a block a fixed default spot. Why: blocks must never start on top of each other.
 - On-screen text lines are cleaned by cleanOverlayLine, which keeps apostrophes via src/lib/overlay-text.ts. Why: stripping every quote mark produced "theyve" and "Im" on finished videos.
 - An agent's editor look lives in agents.metadata.editor_look, validated by src/lib/editor-look.ts.
+- On-screen text styles (colors, box, outline) come only from src/lib/overlay-styles.ts; preview, saved photo and render all read it. An outline or halo is drawn as shifted flat copies of the text, never a CSS stroke or shadow. Why: the video renderer's HTML text ignores text-shadow and text-stroke, so those showed in the preview but not in the video.
+- A video render is a row in reel_render_jobs (RLS on, no policies); only settleRenderJob in src/lib/reel-render.server.ts saves the file and attaches it to its post, reading the result from the render service itself. It is called by the editor's progress check, the page watcher and /api/public/shotstack/callback (per-render token). Why: the browser used to do the saving, so leaving the page lost the video; a browser-supplied output URL must never be fetched.
 - Deleting generated content releases its media through releaseMediaOfDeletedPosts (rule in src/lib/media-release.ts); any new delete path must call it. Why: a deleted run must never leave photos locked as used.
 
 <!-- LOVABLE:BEGIN -->

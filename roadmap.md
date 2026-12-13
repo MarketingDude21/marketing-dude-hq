@@ -22,3 +22,6 @@
 - [x] Editor 6: phone-first layout
 - [x] Editor 7: undo + apply style to every clip
 - [x] Editor 8: save a look per agent
+- [x] Editor: Outline style shows in the finished video (was plain white)
+- [x] Editor: Black text style, picked automatically on very light photos
+- [x] Editor: a finishing video is saved and put on its post even when the page is closed

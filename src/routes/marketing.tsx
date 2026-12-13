@@ -82,7 +82,9 @@ import {
   getEditorLook,
   saveEditorLook,
   checkVideoTextRenderStatus,
-  finalizeVideoTextRender,
+  checkReelRenderJob,
+  listReelRenderJobs,
+  ackReelRenderJobs,
   scheduleAgentPostToSocial,
   cancelAgentPostSchedule,
   refreshAgentPostScheduleStatus,
@@ -120,6 +122,15 @@ import { getStoredAdminAgent, setStoredAdminAgent } from "@/lib/admin-agent-sele
 import { MUSIC_MOODS, musicTrackPath, pickMusicMood } from "@/lib/music-samples";
 import { placeNewBlock, snapPosition, stackBlocks } from "@/lib/overlay-layout";
 import { pickTextStyle, type EditorLook } from "@/lib/editor-look";
+import {
+  OVERLAY_BOX,
+  OVERLAY_STYLES,
+  OVERLAY_STYLE_SPECS,
+  overlayEdgeOffsets,
+  overlayTextShadow,
+  type OverlayStyleId,
+} from "@/lib/overlay-styles";
+import type { RenderTarget } from "@/lib/reel-render-jobs";
 // Connect status lives in voice-dna.ts (the "Connect Facebook & Instagram"
 // card on My Brand writes it) — read-only here, just to know whether the
 // schedule box below should show platform options or a "connect first"
@@ -1799,6 +1810,7 @@ export function PostsTab({ agentId }: { agentId: string; isAdmin: boolean }) {
 
   return (
     <div className="space-y-4">
+      <RenderJobsWatcher agentId={agentId} onFinished={reload} />
       <ChatHub agentId={agentId} driveFolderId={driveFolderId} onSavedPost={reload} />
 
       <div className="flex flex-wrap items-center gap-2">
@@ -2393,7 +2405,7 @@ function CarouselCreatorPanel({ agentId, onSaved }: { agentId: string; onSaved: 
           <div>
             <span className="text-xs font-medium text-muted-foreground">Text style</span>
             <div className="mt-1.5 flex flex-wrap gap-1 rounded-full border border-border bg-glass p-1 w-fit">
-              {(["white", "box", "yellow", "outline"] as TextOverlayStyle[]).map((s) => (
+              {OVERLAY_STYLES.map((s) => (
                 <button
                   key={s}
                   onClick={() => setOverlayStyle(s)}
@@ -3253,6 +3265,11 @@ function EmailPhotosPanel({
                     mediaUrl={p.url}
                     mediaType={p.mediaType === "video" ? "video" : "photo"}
                     suggestions={[]}
+                    renderTarget={{ kind: "email", postId: post.id, photoId: p.id }}
+                    onRendered={() => {
+                      setEditingPhotoId(null);
+                      onChanged();
+                    }}
                     onClose={() => setEditingPhotoId(null)}
                     onReplaced={(result) => replacePhoto(p, result)}
                   />
@@ -3827,6 +3844,11 @@ function ReelPhotosPanel({
                     mediaUrl={p.url}
                     mediaType={p.mediaType === "video" ? "video" : "photo"}
                     suggestions={[]}
+                    renderTarget={{ kind: "reel", postId: post.id, photoId: p.id }}
+                    onRendered={() => {
+                      setEditingPhotoId(null);
+                      onChanged();
+                    }}
                     onClose={() => setEditingPhotoId(null)}
                     onReplaced={(result) => replacePhoto(p, result)}
                   />
@@ -4705,6 +4727,7 @@ function PostCard({
                           {(
                             [
                               { id: "white", label: "See-through" },
+                              { id: "black", label: "Black" },
                               { id: "box", label: "White box" },
                               { id: "yellow", label: "Yellow box" },
                               { id: "outline", label: "Outline" },
@@ -4719,10 +4742,12 @@ function PostCard({
                                   : "border-border text-muted-foreground"
                               }`}
                             >
-                              <span className="flex h-4 items-center rounded bg-neutral-800 px-1">
+                              <span
+                                className={`flex h-4 items-center rounded px-1 ${opt.id === "black" ? "bg-neutral-200" : "bg-neutral-800"}`}
+                              >
                                 <span
                                   className="text-[9px] font-extrabold leading-none"
-                                  style={overlayTextStyle(opt.id, 1)}
+                                  style={overlayTextStyle(opt.id, 1, 170)}
                                 >
                                   Aa
                                 </span>
@@ -4917,6 +4942,11 @@ function PostCard({
                 // catch an old, never-cleaned label on a post scanned
                 // before that generation-time fix existed.
                 suggestions={(post.metadata?.text_overlay_suggestions ?? []).map(cleanOverlayLine).filter(Boolean)}
+                renderTarget={{ kind: "post", postId: post.id }}
+                onRendered={() => {
+                  setEditingPhotoOpen(false);
+                  onChanged();
+                }}
                 onClose={() => setEditingPhotoOpen(false)}
                 onReplaced={replaceSinglePhoto}
               />
@@ -5738,7 +5768,7 @@ async function resizeImage(file: File, maxEdge = 2000, quality = 0.85): Promise<
 // "meme text" look). Kept as 4 named presets rather than free color/font
 // pickers, same reasoning as the original 2 — a handful of real choices,
 // not another settings panel.
-type TextOverlayStyle = "white" | "box" | "yellow" | "outline";
+type TextOverlayStyle = OverlayStyleId;
 
 // ADDED 2026-12-11 per Mike, off a real posted Instagram photo where a text
 // block's left edge was visibly sliced off: "on photos, everything should
@@ -5823,6 +5853,7 @@ async function compositeTextOnPhoto(
     const trimmed = entry.text.trim();
     if (!trimmed) continue;
 
+    const spec = OVERLAY_STYLE_SPECS[style];
     const clampedFontScale = Math.min(3, Math.max(0.4, entry.fontScale || 1));
     const fontSize = Math.max(22, Math.round(width * 0.065 * clampedFontScale));
     const lineHeight = fontSize * 1.25;
@@ -5832,8 +5863,8 @@ async function compositeTextOnPhoto(
     // Only "box"/"yellow" add this background padding around the text, but
     // it's computed either way (cheap, fontSize-only) so the edge-safety
     // math below can account for it regardless of style.
-    const padX = fontSize * 0.55;
-    const padY = fontSize * 0.35;
+    const padX = fontSize * OVERLAY_BOX.padXEm;
+    const padY = fontSize * OVERLAY_BOX.padYEm;
 
     // Clamped xPct/yPct moved up here (was computed further down, after the
     // wrap) — FIXED 2026-12-11, see safeOverlayWidthPct's own comment above
@@ -5877,54 +5908,41 @@ async function compositeTextOnPhoto(
     // "automatically on screen" the same way the horizontal fix is, not a
     // hard cutoff.
     const marginY = Math.max(fontSize * 0.4, height * 0.03);
-    const halfBlockHeight = totalTextHeight / 2 + (style === "box" || style === "yellow" ? padY : 0);
+    const halfBlockHeight = totalTextHeight / 2 + (spec.background ? padY : 0);
     const minCenterY = marginY + halfBlockHeight;
     const maxCenterY = height - marginY - halfBlockHeight;
     const rawCenterY = height * (Math.min(95, Math.max(5, entry.yPct)) / 100);
     const centerY = minCenterY <= maxCenterY ? Math.min(maxCenterY, Math.max(minCenterY, rawCenterY)) : height / 2;
     const startY = centerY - totalTextHeight / 2 + lineHeight / 2;
 
-    if (style === "box" || style === "yellow") {
+    if (spec.background) {
       const maxMeasured = Math.max(...lines.map((l) => ctx.measureText(l).width));
       const boxW = maxMeasured + padX * 2;
       const boxH = totalTextHeight + padY * 2;
       const boxX = centerX - boxW / 2;
       const boxY = startY - lineHeight / 2 - padY;
-      ctx.fillStyle = style === "yellow" ? "#ffd400" : "rgba(255,255,255,0.95)";
+      ctx.fillStyle = spec.background;
       if (typeof ctx.roundRect === "function") {
         ctx.beginPath();
-        ctx.roundRect(boxX, boxY, boxW, boxH, fontSize * 0.2);
+        ctx.roundRect(boxX, boxY, boxW, boxH, fontSize * OVERLAY_BOX.radiusEm);
         ctx.fill();
       } else {
         ctx.fillRect(boxX, boxY, boxW, boxH);
       }
-      ctx.fillStyle = "#15171c";
-      lines.forEach((l, i) => ctx.fillText(l, centerX, startY + i * lineHeight));
-    } else if (style === "outline") {
+    }
+    // The edge (outline or halo) is the same set of shifted flat copies the
+    // preview and the finished video draw.
+    if (spec.edge) {
       ctx.save();
-      ctx.lineWidth = fontSize * 0.16;
-      ctx.strokeStyle = "#000000";
-      ctx.fillStyle = "#ffffff";
-      ctx.lineJoin = "round";
-      lines.forEach((l, i) => {
-        ctx.strokeText(l, centerX, startY + i * lineHeight);
-        ctx.fillText(l, centerX, startY + i * lineHeight);
-      });
-      ctx.restore();
-    } else {
-      ctx.save();
-      ctx.shadowColor = "rgba(0,0,0,0.85)";
-      ctx.shadowBlur = fontSize * 0.14;
-      ctx.shadowOffsetY = fontSize * 0.04;
-      ctx.lineWidth = fontSize * 0.1;
-      ctx.strokeStyle = "rgba(0,0,0,0.55)";
-      ctx.fillStyle = "#ffffff";
-      lines.forEach((l, i) => {
-        ctx.strokeText(l, centerX, startY + i * lineHeight);
-        ctx.fillText(l, centerX, startY + i * lineHeight);
-      });
+      ctx.globalAlpha = spec.edge.opacity;
+      ctx.fillStyle = spec.edge.color;
+      for (const o of overlayEdgeOffsets(style, fontSize)) {
+        lines.forEach((l, i) => ctx.fillText(l, centerX + o.dx, startY + i * lineHeight + o.dy));
+      }
       ctx.restore();
     }
+    ctx.fillStyle = spec.color;
+    lines.forEach((l, i) => ctx.fillText(l, centerX, startY + i * lineHeight));
   }
 
   const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.9));
@@ -6051,6 +6069,104 @@ async function sampleBrightness(url: string, yPct: number): Promise<{ mean: numb
 
 const RENDER_STEPS = ["Sending your clips", "Building your video", "Saving to your library"] as const;
 
+// Videos an open editor is already showing progress for, so the page notice
+// below does not show a second one for them.
+const editorTrackedRenders = new Set<string>();
+const RENDER_JOBS_EVENT = "ymd-render-jobs-changed";
+
+// Watches videos that are finishing without an editor open: one started
+// before the editor was closed, or before the page was left. The server
+// saves each one and puts it on its post; this shows that it is happening,
+// says when it is done and refreshes the list.
+function RenderJobsWatcher({ agentId, onFinished }: { agentId: string; onFinished: () => void }) {
+  const [pending, setPending] = useState(0);
+  const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null);
+  const onFinishedRef = useRef(onFinished);
+  useEffect(() => {
+    onFinishedRef.current = onFinished;
+  }, [onFinished]);
+
+  useEffect(() => {
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let running = false;
+    async function check() {
+      if (running) return;
+      running = true;
+      if (timer) clearTimeout(timer);
+      try {
+        const { jobs } = await listReelRenderJobs({ data: { agentId } });
+        if (stopped) return;
+        const mine = jobs.filter((j) => !editorTrackedRenders.has(j.renderId));
+        const finished = mine.filter((j) => j.status === "done" || j.status === "failed");
+        const waiting = mine.filter((j) => j.status === "rendering" || j.status === "saving");
+        setPending(waiting.length);
+        if (finished.length) {
+          await ackReelRenderJobs({ data: { agentId, renderIds: finished.map((j) => j.renderId) } });
+          const failed = finished.find((j) => j.status === "failed");
+          const loose = finished.find((j) => j.status === "done" && !j.attached);
+          setNotice(
+            failed
+              ? { ok: false, text: failed.error ?? "A video could not be finished. Please try again." }
+              : loose
+                ? { ok: true, text: "Your video is ready. It is saved in your Media Library." }
+                : { ok: true, text: "Your video is ready and on its post." },
+          );
+          if (finished.some((j) => j.status === "done")) onFinishedRef.current();
+        }
+        if (waiting.length && !stopped) timer = setTimeout(check, 4000);
+      } catch {
+        if (!stopped) timer = setTimeout(check, 15000);
+      } finally {
+        running = false;
+      }
+    }
+    void check();
+    const onChange = () => void check();
+    window.addEventListener(RENDER_JOBS_EVENT, onChange);
+    return () => {
+      stopped = true;
+      if (timer) clearTimeout(timer);
+      window.removeEventListener(RENDER_JOBS_EVENT, onChange);
+    };
+  }, [agentId]);
+
+  if (!pending && !notice) return null;
+  return createPortal(
+    <div
+      role="status"
+      aria-live="polite"
+      className="fixed bottom-4 left-4 z-[100] w-72 max-w-[calc(100vw-2rem)] rounded-2xl border border-border bg-background p-3 shadow-2xl"
+    >
+      {pending > 0 && (
+        <>
+          <span className="block text-xs font-semibold">
+            {pending > 1 ? `Finishing ${pending} videos…` : "Finishing your video…"}
+          </span>
+          <span className="mt-1.5 block h-1.5 w-full overflow-hidden rounded-full bg-border">
+            <span className="block h-full w-1/3 animate-pulse rounded-full bg-primary" />
+          </span>
+          <span className="mt-1.5 block text-[11px] text-muted-foreground">
+            You can keep working or leave. It will be saved on its post.
+          </span>
+        </>
+      )}
+      {notice && (
+        <div className={`flex items-start justify-between gap-2 ${pending > 0 ? "mt-2" : ""}`}>
+          <span className={`text-xs font-semibold ${notice.ok ? "" : "text-destructive"}`}>{notice.text}</span>
+          <button
+            onClick={() => setNotice(null)}
+            className="shrink-0 text-xs font-semibold text-muted-foreground hover:text-foreground"
+          >
+            Close
+          </button>
+        </div>
+      )}
+    </div>,
+    document.body,
+  );
+}
+
 // Shown while a video is being finished: the three steps, a bar and a time
 // estimate, plus a way to keep working while it runs (Mike, 2026-12-13).
 function RenderProgress({
@@ -6123,7 +6239,7 @@ function MusicSamplePlayer({ src, volume, autoPlay }: { src: string; volume: num
 // Matches TextOverlayStyle's 4 presets (marketing.ts's shotstackTextAsset and
 // this file's compositeTextOnPhoto both mirror the same 4 looks so what's
 // previewed here matches what actually renders).
-type OverlayStyle = "white" | "box" | "yellow" | "outline";
+type OverlayStyle = OverlayStyleId;
 
 // The finished video draws on-screen text in Montserrat ExtraBold (see
 // shotstackTextAsset), so the preview and the saved photo use it too and the
@@ -6150,27 +6266,20 @@ const OVERLAY_FONT_FAMILY = '"Montserrat", system-ui, Arial, sans-serif';
 // real photo resolution and at any size this editor happens to be drawn.
 function overlayTextStyle(style: OverlayStyle, fontScale: number, previewFrameWidthPx = 300): React.CSSProperties {
   const fontSize = `${Math.max(10, Math.round((previewFrameWidthPx || 300) * 0.065 * Math.min(3, Math.max(0.4, fontScale || 1))))}px`;
-  if (style === "box" || style === "yellow") {
+  // Colours, box and edge all come from the shared style table, the same
+  // one the saved photo and the finished video use.
+  const spec = OVERLAY_STYLE_SPECS[style];
+  const base: React.CSSProperties = { color: spec.color, fontSize, fontFamily: OVERLAY_FONT_FAMILY };
+  if (spec.background) {
     return {
-      color: "#15171c",
-      background: style === "yellow" ? "#ffd400" : "rgba(255,255,255,0.95)",
-      borderRadius: "6px",
-      padding: "0.25em 0.5em",
-      fontSize,
-      fontFamily: OVERLAY_FONT_FAMILY,
+      ...base,
+      background: spec.background,
+      borderRadius: `${OVERLAY_BOX.radiusEm}em`,
+      padding: `${OVERLAY_BOX.padYEm}em ${OVERLAY_BOX.padXEm}em`,
     };
   }
-  if (style === "outline") {
-    return {
-      color: "#fff",
-      // Scaled with the text so a small preview is not swallowed by the stroke.
-      WebkitTextStroke: `${Math.max(0.5, Math.round(parseFloat(fontSize) * 0.05 * 10) / 10)}px #000`,
-      textShadow: "0 0 4px rgba(0,0,0,0.5)",
-      fontSize,
-      fontFamily: OVERLAY_FONT_FAMILY,
-    };
-  }
-  return { color: "#fff", textShadow: "0 2px 6px rgba(0,0,0,0.85)", fontSize, fontFamily: OVERLAY_FONT_FAMILY };
+  const textShadow = overlayTextShadow(style, parseFloat(fontSize));
+  return textShadow ? { ...base, textShadow } : base;
 }
 
 // A small "–"/"+" font-size control shared by the photo and video editors —
@@ -6302,12 +6411,9 @@ type ReelClip =
 // Used to probe every video clip added to the Reel — not just whichever
 // one is currently active/visible — so trim bounds and output size are
 // ready before a render needs them.
-const OVERLAY_STYLE_LABELS: Record<OverlayStyle, string> = {
-  white: "White",
-  box: "White box",
-  yellow: "Yellow box",
-  outline: "Outline",
-};
+const OVERLAY_STYLE_LABELS = Object.fromEntries(
+  OVERLAY_STYLES.map((id) => [id, OVERLAY_STYLE_SPECS[id].label]),
+) as Record<OverlayStyle, string>;
 
 /** A clip's shape as width / height; a tall phone shape until it has been read. */
 function clipAspect(c: ReelClip): number {
@@ -6389,13 +6495,20 @@ function TextOverlayEditor({
   mediaUrl,
   mediaType,
   suggestions,
+  renderTarget,
   onClose,
   onReplaced,
+  onRendered,
 }: {
   agentId: string;
   mediaUrl: string;
   mediaType: "photo" | "video";
   suggestions: string[];
+  // Where a finished video goes. The server saves it and puts it there
+  // itself, so it is not lost when this page is closed.
+  renderTarget: RenderTarget;
+  // Called once a finished video is saved and on its post.
+  onRendered: () => void;
   onClose: () => void;
   // Called once the edited photo/video is saved into the Media Library, so
   // the caller (PostCard/EmailPhotosPanel/ReelPhotosPanel) can swap whatever
@@ -7522,10 +7635,17 @@ function TextOverlayEditor({
   const [renderState, setRenderState] = useState<"idle" | "submitting" | "rendering" | "error">("idle");
   const [renderStatusLabel, setRenderStatusLabel] = useState("");
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const trackedRenderRef = useRef<string | null>(null);
 
+  // Closing the editor only stops watching; the server still finishes and
+  // saves the video, and the page notice takes over from here.
   useEffect(() => {
     return () => {
       if (pollRef.current) clearInterval(pollRef.current);
+      if (trackedRenderRef.current) {
+        editorTrackedRenders.delete(trackedRenderRef.current);
+        window.dispatchEvent(new Event(RENDER_JOBS_EVENT));
+      }
     };
   }, []);
 
@@ -7620,6 +7740,11 @@ function TextOverlayEditor({
         data: {
           agentId,
           style,
+          target: renderTarget,
+          caption: clips
+            .flatMap((c) => c.texts.map((t) => t.text.trim()))
+            .filter(Boolean)
+            .join(" / "),
           outputWidthPx,
           outputHeightPx,
           musicPrompt: musicPrompt.trim() || undefined,
@@ -7668,31 +7793,40 @@ function TextOverlayEditor({
       setRenderState("rendering");
       setRenderPhase(1);
       setRenderStatusLabel("Rendering — this usually takes under a minute…");
+      trackedRenderRef.current = renderId;
+      editorTrackedRenders.add(renderId);
+      const stopTracking = () => {
+        if (pollRef.current) clearInterval(pollRef.current);
+        editorTrackedRenders.delete(renderId);
+        trackedRenderRef.current = null;
+      };
+      let checking = false;
       pollRef.current = setInterval(async () => {
+        // One check at a time: a check that saves the video can take a while.
+        if (checking) return;
+        checking = true;
         try {
-          const status = await checkVideoTextRenderStatus({ data: { agentId, renderId } });
-          if (status.status === "done" && status.url) {
-            if (pollRef.current) clearInterval(pollRef.current);
+          const job = await checkReelRenderJob({ data: { agentId, renderId } });
+          if (job.status === "done") {
+            stopTracking();
+            await ackReelRenderJobs({ data: { agentId, renderIds: [renderId] } }).catch(() => {});
+            setRenderState("idle");
+            onRendered();
+          } else if (job.status === "failed") {
+            stopTracking();
+            await ackReelRenderJobs({ data: { agentId, renderIds: [renderId] } }).catch(() => {});
+            setRenderState("error");
+            setError(job.error ?? "The video could not be finished. Please try again.");
+          } else if (job.status === "saving") {
             setRenderPhase(2);
             setRenderStatusLabel("Saving to your Media Library…");
-            const caption = clips
-              .flatMap((c) => c.texts.map((t) => t.text.trim()))
-              .filter(Boolean)
-              .join(" / ");
-            const result = await finalizeVideoTextRender({ data: { agentId, outputUrl: status.url, caption } });
-            setRenderState("idle");
-            onReplaced({ id: result.id, url: result.url });
-          } else if (status.status === "failed") {
-            if (pollRef.current) clearInterval(pollRef.current);
-            setRenderState("error");
-            setError(status.error ?? "The render failed on Shotstack's end.");
-          } else {
-            setRenderStatusLabel(`Rendering (${status.status})…`);
           }
         } catch (e) {
-          if (pollRef.current) clearInterval(pollRef.current);
+          stopTracking();
           setRenderState("error");
           setError(e instanceof Error ? e.message : String(e));
+        } finally {
+          checking = false;
         }
       }, 2000);
     } catch (e) {
@@ -7868,6 +8002,7 @@ function TextOverlayEditor({
           {(
             [
               { id: "white", label: "White" },
+              { id: "black", label: "Black" },
               { id: "box", label: "White box" },
               { id: "yellow", label: "Yellow box" },
               { id: "outline", label: "Outline" },
@@ -7880,8 +8015,10 @@ function TextOverlayEditor({
                 style === opt.id ? "border-primary bg-primary/10 text-primary" : "border-border text-muted-foreground"
               }`}
             >
-              <span className="flex h-5 items-center rounded bg-neutral-800 px-1.5">
-                <span className="text-[10px] font-extrabold leading-none" style={overlayTextStyle(opt.id, 1)}>
+              <span
+                className={`flex h-5 items-center rounded px-1.5 ${opt.id === "black" ? "bg-neutral-200" : "bg-neutral-800"}`}
+              >
+                <span className="text-[10px] font-extrabold leading-none" style={overlayTextStyle(opt.id, 1, 170)}>
                   Aa
                 </span>
               </span>
@@ -8727,7 +8864,7 @@ function TextOverlayEditor({
               />
             </span>
             <span className="mt-1.5 block text-[11px] text-muted-foreground">
-              Keep this page open. Tap to see progress.
+              You can leave this page. It will still be saved. Tap to see progress.
             </span>
           </button>,
           document.body,
@@ -11850,6 +11987,7 @@ function MonthWorkspace({
 
   return (
     <div className="space-y-4">
+      <RenderJobsWatcher agentId={agentId} onFinished={loadPosts} />
       <button onClick={onBack} className="text-xs font-semibold text-muted-foreground hover:text-foreground">
         ← All months
       </button>

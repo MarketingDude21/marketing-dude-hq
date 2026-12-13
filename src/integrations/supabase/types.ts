@@ -416,6 +416,66 @@ export type Database = {
           },
         ]
       }
+      reel_render_jobs: {
+        Row: {
+          agent_id: string
+          attached: boolean
+          callback_token: string
+          caption: string | null
+          created_at: string
+          error: string | null
+          id: string
+          media_id: string | null
+          media_url: string | null
+          render_id: string
+          seen: boolean
+          status: string
+          target: Json | null
+          updated_at: string
+        }
+        ComputedFields: never
+        Insert: {
+          agent_id: string
+          attached?: boolean
+          callback_token: string
+          caption?: string | null
+          created_at?: string
+          error?: string | null
+          id?: string
+          media_id?: string | null
+          media_url?: string | null
+          render_id: string
+          seen?: boolean
+          status?: string
+          target?: Json | null
+          updated_at?: string
+        }
+        Update: {
+          agent_id?: string
+          attached?: boolean
+          callback_token?: string
+          caption?: string | null
+          created_at?: string
+          error?: string | null
+          id?: string
+          media_id?: string | null
+          media_url?: string | null
+          render_id?: string
+          seen?: boolean
+          status?: string
+          target?: Json | null
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "reel_render_jobs_agent_id_fkey"
+            columns: ["agent_id"]
+            isOneToOne: false
+            referencedRelation: "agents"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       sso_nonces: {
         Row: {
           created_at: string

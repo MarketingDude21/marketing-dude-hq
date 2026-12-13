@@ -34,6 +34,8 @@ import {
   generateYouTubeBannerBackground,
   getAgentSocialConnectStatus,
   generateAgentSocialConnectLink,
+  formatWebsiteDisplay,
+  saveGraphicsDraft,
   type VoiceDnaAnswer,
   type VoiceDnaAnswers,
   type AgentBusinessInfo,
@@ -45,6 +47,7 @@ import {
   type BrandGraphicTemplate,
   type YoutubeBannerLayout,
   type YoutubeBannerMode,
+  type GraphicsDraft,
   type AgentSocialConnectStatus,
 } from "@/lib/voice-dna";
 // Reused from Monthly Marketing (2026-09-28) — same admin_allowlist +
@@ -386,6 +389,29 @@ async function renderYouTubeBannerDeterministic(opts: {
   const isCenter = opts.layout === "headshot-center";
   const isDark = opts.mode === "dark";
 
+  // ADDED 2026-12-13 — per Mike, on a real render that used his own
+  // uploaded website photo (a literal skyline/pool photo, not AI-generated
+  // art) as the background: "the text here is not even legible... also the
+  // light background isn't that light, the background is still pretty
+  // dark." The AI-generated background art is always authored to already
+  // match the chosen mode (see YOUTUBE_BACKGROUND_MODE_BRIEFS in
+  // voice-dna.ts), but this picker can ALSO use an agent's own literal
+  // photo directly, unprocessed — which has no relationship to "mode" at
+  // all, so selecting light mode did nothing to make a photo of a sunset
+  // skyline look light, and nothing guaranteed contrast against the
+  // palette text colors below either way. This tints the whole canvas
+  // toward the chosen mode's tone BEFORE anything else is drawn on top, so
+  // "light mode" always actually looks light and "dark mode" always
+  // actually looks dark regardless of what photo is underneath, and the
+  // fixed palette text colors below are guaranteed to read against it.
+  // Applied uniformly (AI art included, not just literal photos) since
+  // it's cheap insurance and a mode-matched AI background barely changes
+  // under its own same-toned tint.
+  ctx.save();
+  ctx.fillStyle = isDark ? "rgba(8, 14, 26, 0.5)" : "rgba(250, 244, 233, 0.65)";
+  ctx.fillRect(0, 0, YT_CANVAS_W, YT_CANVAS_H);
+  ctx.restore();
+
   // Both layouts want the real headshot/header photo whenever one's been
   // uploaded — unlike the old scheme, there's no case where it's skipped.
   const [logo, headshot] = await Promise.all([
@@ -575,7 +601,12 @@ async function renderYouTubeBannerDeterministic(opts: {
   const tagline = opts.tagline.trim();
   const phone = opts.phone.trim();
   const email = opts.email.trim();
-  const website = opts.website.trim();
+  // formatWebsiteDisplay (2026-12-13) — per Mike: "make any website
+  // automatically start with www. and remove any / after a domain." See
+  // the comment above that helper in voice-dna.ts — this only affects how
+  // the website is DRAWN on the banner, never the actual stored Business
+  // Info value (still whatever full URL the agent typed in).
+  const website = formatWebsiteDisplay(opts.website);
   const license = opts.licenseNumber.trim();
 
   if (!isCenter) {
@@ -1237,6 +1268,25 @@ function VoiceWorkspace({
   // handleRefineGraphics below.
   const [graphicMasterHeaderPhoto, setGraphicMasterHeaderPhoto] = useState<string | null>(null);
 
+  // Explicit "Save draft" (2026-12-13, not autosave) — per Mike: "make the
+  // work able to be saved... save the last generated image even when I log
+  // off... you should be able to save a draft so you do not lose it and
+  // it's just saved below with a preview button so user can compare." See
+  // GraphicsDraft (voice-dna.ts) and handleSaveGraphicsDraft below.
+  // savedDraft is deliberately separate from the live graphicPreviews
+  // above — graphicPreviews changes with every generate/refine, savedDraft
+  // only changes when the agent explicitly clicks Save, so the comparison
+  // panel below always shows the last thing they chose to keep.
+  const [savedDraft, setSavedDraft] = useState<GraphicsDraft | null>(null);
+  const [draftSaving, setDraftSaving] = useState(false);
+  const [draftStatus, setDraftStatus] = useState<string | null>(null);
+  // Which saved-draft format (if any) the full-size comparison dialog is
+  // currently showing — same open/closed-by-format pattern as
+  // graphicPreviewOpen above, just a second, independent dialog so viewing
+  // the saved draft never clobbers whatever the live preview dialog is
+  // doing.
+  const [draftPreviewOpen, setDraftPreviewOpen] = useState<BrandGraphicFormat | null>(null);
+
   // Generate My Branding Kit (2026-11-13) — one-click orchestrator over the
   // 3 pieces above; see handleGenerateBrandKit.
   const [kitGenerating, setKitGenerating] = useState(false);
@@ -1279,6 +1329,39 @@ function VoiceWorkspace({
           setSocialHandles(stored?.socialHandles ?? EMPTY_SOCIAL_HANDLES);
           setWebsiteScan(stored?.websiteScan ?? null);
           setGraphicTagline(data.market_area ? `Real Estate Agent — ${data.market_area}` : "Real Estate Agent");
+          // ADDED 2026-12-13 — restores a saved graphics draft (see
+          // GraphicsDraft/saveGraphicsDraft in voice-dna.ts and
+          // handleSaveGraphicsDraft below). Two things happen here, on
+          // purpose: the EDITING state (layout/mode/template/tagline/
+          // background/header-photo picks) is restored so "Generate"/
+          // "Apply this change" behave exactly as if the agent never left,
+          // AND the live preview thumbnails are set directly to the saved
+          // images — this is literally "the last generated image" Mike
+          // asked not to lose, so returning to this page shows it again
+          // immediately rather than a blank slate demanding a fresh
+          // (re-paid) generation. savedDraft itself is tracked separately
+          // below it so the "Saved draft" comparison panel always reflects
+          // the last explicit save, even after the agent tweaks something
+          // and regenerates without saving again.
+          const draft = stored?.graphicsDraft ?? null;
+          setSavedDraft(draft);
+          if (draft) {
+            setGraphicTemplate(draft.template);
+            setYoutubeLayout(draft.youtubeLayout);
+            setYoutubeMode(draft.youtubeMode);
+            setGraphicTagline(draft.tagline);
+            setSelectedBackgroundImage(draft.backgroundImageUrl);
+            setSelectedHeaderPhoto(draft.headerPhotoUrl);
+            setGraphicMasterBackground(draft.backgroundImageUrl);
+            setGraphicMasterHeaderPhoto(draft.headerPhotoUrl);
+            setGraphicMasterUrl(draft.facebookMasterUrl);
+            setYtBackgroundUrl(draft.youtubeBackgroundMasterUrl);
+            setGraphicPreviews((prev) => ({
+              ...prev,
+              ...(draft.facebookImageUrl ? { facebook: draft.facebookImageUrl } : {}),
+              ...(draft.youtubeImageUrl ? { youtube: draft.youtubeImageUrl } : {}),
+            }));
+          }
           if (stored?.answers?.length) {
             const restored = emptyAnswers();
             // Matched by the saved QUESTION TEXT, not array position
@@ -1905,6 +1988,91 @@ function VoiceWorkspace({
       setGraphicError(e instanceof Error ? e.message : "Something went wrong applying that change.");
     } finally {
       setGraphicRefining(false);
+    }
+  }
+
+  // ADDED 2026-12-13 — uploads one generated preview (if it's still a
+  // blob: URL — ephemeral, dies with the tab) to Storage so it gets a real,
+  // permanent URL, via the same signed-upload-URL pattern as
+  // handleUploadHeaderPhoto above, just with kind "generatedGraphic". A
+  // preview that's ALREADY a real URL (e.g. restored from a previously
+  // saved draft and never regenerated since) is returned as-is — no reason
+  // to re-upload an image that's already durable.
+  async function uploadGeneratedGraphicIfNeeded(url: string | undefined, label: string): Promise<string | null> {
+    if (!url) return null;
+    if (!url.startsWith("blob:")) return url;
+    const res = await fetch(url);
+    const blob = await res.blob();
+    const file = new File([blob], `${label}.png`, { type: blob.type || "image/png" });
+    const { path, token } = await createBrandAssetUploadUrl({
+      data: { agentId, fileName: file.name, kind: "generatedGraphic" },
+    });
+    const { error: uploadErr } = await supabase.storage.from("media").uploadToSignedUrl(path, token, file);
+    if (uploadErr) throw uploadErr;
+    const result = await finalizeBrandAssetUpload({ data: { agentId, storagePath: path, kind: "generatedGraphic" } });
+    return result.url;
+  }
+
+  // Explicit "Save draft" (2026-12-13) — per Mike: "make the work able to
+  // be saved... save the last generated image even when I log off...
+  // you should be able to save a draft so you do not lose it." Snapshots
+  // everything needed to restore exactly what's on screen right now: the
+  // editing choices (template/layout/mode/tagline/background/header photo)
+  // plus the two generated images themselves, first promoted off blob:
+  // URLs to permanent Storage ones via uploadGeneratedGraphicIfNeeded
+  // above. See GraphicsDraft/saveGraphicsDraft in voice-dna.ts.
+  async function handleSaveGraphicsDraft() {
+    if (!graphicPreviews.facebook && !graphicPreviews.youtube) {
+      setDraftStatus("Generate a graphic first.");
+      return;
+    }
+    setDraftSaving(true);
+    setDraftStatus(null);
+    try {
+      const [facebookImageUrl, youtubeImageUrl] = await Promise.all([
+        uploadGeneratedGraphicIfNeeded(graphicPreviews.facebook, "facebook-cover"),
+        uploadGeneratedGraphicIfNeeded(graphicPreviews.youtube, "youtube-banner"),
+      ]);
+      const draft: GraphicsDraft = {
+        template: graphicTemplate,
+        youtubeLayout,
+        youtubeMode,
+        tagline: (graphicTagline ?? "Real Estate Agent").trim() || "Real Estate Agent",
+        backgroundImageUrl: selectedBackgroundImage,
+        headerPhotoUrl: selectedHeaderPhoto,
+        facebookImageUrl,
+        youtubeImageUrl,
+        facebookMasterUrl: graphicMasterUrl,
+        youtubeBackgroundMasterUrl: ytBackgroundUrl,
+        savedAt: new Date().toISOString(),
+      };
+      const result = await saveGraphicsDraft({ data: { agentId, draft } });
+      if (result.ok) {
+        setSavedDraft(draft);
+        // The live preview may have still been pointing at a blob: URL —
+        // swap in the now-permanent one so a later Save doesn't re-upload
+        // the same image again, and so the preview survives this tab
+        // closing too.
+        setGraphicPreviews((prev) => {
+          const next = { ...prev };
+          if (facebookImageUrl && prev.facebook?.startsWith("blob:")) {
+            URL.revokeObjectURL(prev.facebook);
+            next.facebook = facebookImageUrl;
+          }
+          if (youtubeImageUrl && prev.youtube?.startsWith("blob:")) {
+            URL.revokeObjectURL(prev.youtube);
+            next.youtube = youtubeImageUrl;
+          }
+          return next;
+        });
+        setDraftStatus("Draft saved.");
+      } else {
+        setDraftStatus(`Could not save: ${result.error}`);
+      }
+    } catch (e) {
+      setDraftStatus(e instanceof Error ? e.message : "Could not save this draft.");
+    } finally {
+      setDraftSaving(false);
     }
   }
 
@@ -3934,6 +4102,89 @@ function VoiceWorkspace({
                       </button>
                     </>
                   )}
+                </DialogContent>
+              </Dialog>
+              {/* ADDED 2026-12-13 — per Mike: "make the work able to be
+                  saved... you should be able to save a draft so you do not
+                  lose it and it's just saved below with a preview button
+                  so user can compare." Explicit save, separate from the
+                  live previews above — see handleSaveGraphicsDraft. */}
+              {(graphicPreviews.youtube || graphicPreviews.facebook) && (
+                <div className="mt-4 flex items-center gap-3">
+                  <button
+                    onClick={() => void handleSaveGraphicsDraft()}
+                    disabled={draftSaving}
+                    className="rounded-full border border-border bg-glass px-4 py-2 text-xs font-semibold transition-colors hover:bg-secondary disabled:opacity-60"
+                  >
+                    {draftSaving ? "Saving draft…" : "Save draft"}
+                  </button>
+                  {draftStatus && <p className="text-xs text-muted-foreground">{draftStatus}</p>}
+                </div>
+              )}
+              {savedDraft && (
+                <div className="mt-5 rounded-2xl border border-border bg-background/30 p-4">
+                  <p className="text-sm font-semibold">Saved draft</p>
+                  <p className="mt-0.5 text-[11px] text-muted-foreground">
+                    Saved {new Date(savedDraft.savedAt).toLocaleString()} — kept separately from whatever you're
+                    currently editing above, so you always have something to come back to and compare against.
+                  </p>
+                  <div className="mt-3 grid grid-cols-1 gap-4 sm:grid-cols-2">
+                    {(
+                      [
+                        { key: "youtube" as const, label: "YouTube banner", url: savedDraft.youtubeImageUrl },
+                        { key: "facebook" as const, label: "Facebook cover", url: savedDraft.facebookImageUrl },
+                      ] satisfies { key: BrandGraphicFormat; label: string; url: string | null }[]
+                    ).map((item) => {
+                      if (!item.url) return null;
+                      return (
+                        <div key={item.key} className="rounded-xl border border-border bg-background/40 p-3">
+                          <p className="text-xs font-semibold">{item.label}</p>
+                          <button
+                            onClick={() => setDraftPreviewOpen(item.key)}
+                            className="mt-2 block w-full overflow-hidden rounded-lg border border-border bg-muted"
+                            title="Click to preview full size"
+                          >
+                            <img src={item.url} alt={item.label} className="w-full object-cover" />
+                          </button>
+                          <button
+                            onClick={() => setDraftPreviewOpen(item.key)}
+                            className="mt-2 rounded-full border border-border bg-glass px-3 py-1.5 text-xs font-semibold transition-colors hover:bg-secondary"
+                          >
+                            Preview
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+              <Dialog open={draftPreviewOpen !== null} onOpenChange={(open) => !open && setDraftPreviewOpen(null)}>
+                <DialogContent className="max-w-4xl">
+                  {draftPreviewOpen &&
+                    savedDraft &&
+                    (() => {
+                      const url =
+                        draftPreviewOpen === "youtube" ? savedDraft.youtubeImageUrl : savedDraft.facebookImageUrl;
+                      if (!url) return null;
+                      const label = draftPreviewOpen === "youtube" ? "YouTube banner" : "Facebook cover";
+                      return (
+                        <>
+                          <DialogHeader>
+                            <DialogTitle>
+                              Saved draft — {label} — {BRAND_GRAPHIC_SIZES[draftPreviewOpen].width}×
+                              {BRAND_GRAPHIC_SIZES[draftPreviewOpen].height}
+                            </DialogTitle>
+                          </DialogHeader>
+                          <div className="overflow-hidden rounded-xl border border-border bg-muted">
+                            <img src={url} alt={label} className="w-full" />
+                          </div>
+                          <p className="text-xs text-muted-foreground">
+                            Compare this against the live preview above — saved{" "}
+                            {new Date(savedDraft.savedAt).toLocaleString()}.
+                          </p>
+                        </>
+                      );
+                    })()}
                 </DialogContent>
               </Dialog>
               {/* Refine/re-prompt (2026-11-16) — per Mike: "you need the

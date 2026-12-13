@@ -17,6 +17,10 @@ export type BannerMode = "light" | "dark";
 
 export type BannerRect = { x: number; y: number; w: number; h: number };
 
+// A logo stacked above the name uses at most this share of its column's
+// width, so a wide logo never overpowers the name underneath it.
+const LOGO_MAX_WIDTH = 0.6;
+
 // Share of the safe area's height kept clear on every side of it.
 export const EDGE_MARGIN_RATIO = 0.05;
 
@@ -255,6 +259,26 @@ function trimTransparent(img: Drawable): Drawable {
   return out;
 }
 
+// A cut-out photo that stops at the chest ends in a hard straight line.
+// Fading its last stretch lets the person settle into the banner instead
+// of floating above it.
+function fadeBottom(img: Drawable, w: number, h: number): Drawable {
+  const c = document.createElement("canvas");
+  c.width = Math.max(1, Math.round(w));
+  c.height = Math.max(1, Math.round(h));
+  const cctx = c.getContext("2d");
+  if (!cctx) return img;
+  cctx.drawImage(img, 0, 0, c.width, c.height);
+  const fade = Math.round(c.height * 0.16);
+  const g = cctx.createLinearGradient(0, c.height - fade, 0, c.height);
+  g.addColorStop(0, "rgba(0, 0, 0, 0)");
+  g.addColorStop(1, "rgba(0, 0, 0, 1)");
+  cctx.globalCompositeOperation = "destination-out";
+  cctx.fillStyle = g;
+  cctx.fillRect(0, c.height - fade, c.width, fade);
+  return c;
+}
+
 const luma = (r: number, g: number, b: number) => (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
 
 // Average brightness of the visible pixels of a logo, or null if unreadable.
@@ -468,6 +492,14 @@ export async function renderBrandBanner(
     ctx.drawImage(logo, r.x, r.y, r.w, r.h);
   }
 
+  // Height the logo (with its plate, if any) really takes inside a box.
+  function logoHeightIn(boxW: number, boxH: number): number {
+    if (!logo) return 0;
+    const pad = logoPlate === "none" ? 0 : Math.min(Math.round(16 * u), boxH * 0.16, boxW * 0.08);
+    const scale = Math.min((boxW - pad * 2) / widthOf(logo), (boxH - pad * 2) / heightOf(logo), 3);
+    return Math.ceil(heightOf(logo) * scale + pad * 2);
+  }
+
   // One vertically centered column: optional logo on top, then name,
   // tagline, contact lines. Shrinks as a whole until it fits the zone's
   // height, so nothing is ever cut off.
@@ -475,6 +507,8 @@ export async function renderBrandBanner(
     zone: BannerRect;
     align: "left" | "center";
     withLogo: boolean;
+    // Share of the column height the logo may use (default 0.3).
+    logoShare?: number;
     head: Line[];
     tagline: string;
     taglineSize: number;
@@ -498,7 +532,7 @@ export async function renderBrandBanner(
         ? wrapTagline(args.tagline, args.taglineSize * shrink, zone.w, Math.round(14 * u * shrink))
         : [];
       lines = [...head, ...tag, ...tail];
-      logoH = wantLogo ? Math.round(zone.h * 0.3 * shrink) : 0;
+      logoH = wantLogo ? logoHeightIn(zone.w * LOGO_MAX_WIDTH, Math.round(zone.h * (args.logoShare ?? 0.3) * shrink)) : 0;
       logoGap = wantLogo && lines.length ? Math.round(18 * u * shrink) : 0;
       const total = logoH + logoGap + blockHeight(lines);
       if (total <= zone.h) break;
@@ -508,7 +542,8 @@ export async function renderBrandBanner(
     const total = logoH + logoGap + blockHeight(lines);
     let y = zone.y + Math.max(0, (zone.h - total) / 2);
     if (wantLogo) {
-      drawLogoIn({ x: zone.x, y, w: zone.w, h: logoH }, align);
+      const logoW = zone.w * LOGO_MAX_WIDTH;
+      drawLogoIn({ x: align === "left" ? zone.x : zone.x + (zone.w - logoW) / 2, y, w: logoW, h: logoH }, align);
       y += logoH + logoGap;
     }
     for (const line of lines) {
@@ -632,7 +667,7 @@ export async function renderBrandBanner(
       const r = containRect(headshot, { x: middleX, y: C.y, w: middleW, h: photoH }, 4, "center");
       // Stand the person on the bottom of their area.
       const y = C.y + photoH - r.h;
-      ctx.drawImage(headshot, r.x, y, r.w, r.h);
+      ctx.drawImage(fadeBottom(headshot, r.w, r.h), r.x, y, r.w, r.h);
       note("headshot", { x: r.x, y, w: r.w, h: r.h });
     }
     const wide = C.w / C.h > 3;
@@ -641,6 +676,7 @@ export async function renderBrandBanner(
         zone: { x: C.x, y: C.y, w: sideW, h: C.h },
         align: "center",
         withLogo: true,
+        logoShare: 0.38,
         head: [nameLine],
         tagline,
         taglineSize: 30 * u,

@@ -6,3 +6,6 @@
 - [x] Modules: embed all 3 live tools in the same window
 - [x] SOI Builder native integration at src/lib/soi-builder.ts (email identity bridge, team/client access, uploads, process, review flags, export)
 - [x] Sweet Assist SSO endpoint POST /api/public/sso/exchange (HMAC, nonce, rate limits, magic link) — test on preview only with test accounts, do not publish
+- [x] Banners: enforce edge margin, light/dark and logo-on-every-banner rules for YouTube + Facebook; verify by generating and downloading each as a user
+- [x] Banners: add LinkedIn banner (same rules)
+- [x] Reset the QA test account (qaqctest@mailinator.com) after banner testing

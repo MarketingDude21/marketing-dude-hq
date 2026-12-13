@@ -1947,7 +1947,8 @@ function VoiceWorkspace({
   // the person, which is what "cut out" has always meant here. Dynamically
   // imported (not a top-level import) since it's a sizeable library plus a
   // model download, and the vast majority of page loads never touch
-  // headshot-center at all.
+  // headshot-center at all. The package must stay in dependencies even
+  // though it is loaded lazily: the bundler still resolves this import.
   //
   // Deliberately NOT re-run on every single render: this is real model
   // inference (a few seconds, not instant), so the result is cached by

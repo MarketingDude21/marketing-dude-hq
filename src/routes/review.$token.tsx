@@ -780,7 +780,7 @@ function PublicEmailPhotosPanel({
               <div key={p.id} className="rounded-2xl border border-border bg-muted p-2">
                 <div className="overflow-hidden rounded-xl border border-border">
                   {p.mediaType === "video" ? (
-                    <video src={p.url} controls className="aspect-square w-full object-cover" />
+                    <video src={p.url} controls className="aspect-square w-full object-contain" />
                   ) : thisPhotoFailed ? (
                     <div className="flex aspect-square w-full flex-col items-center justify-center gap-1 p-2 text-center text-[10px] text-muted-foreground">
                       <span>Couldn't load this photo from Drive</span>
@@ -789,7 +789,7 @@ function PublicEmailPhotosPanel({
                     <img
                       src={displayUrl}
                       alt=""
-                      className="aspect-square w-full object-cover"
+                      className="aspect-square w-full object-contain"
                       onError={() => p.driveFileId && setFailedDriveThumbs((s) => new Set(s).add(p.driveFileId!))}
                     />
                   )}
@@ -1276,7 +1276,7 @@ function PublicReelPhotosPanel({
               <div key={p.id} className="rounded-2xl border border-border bg-muted p-2">
                 <div className="overflow-hidden rounded-xl border border-border">
                   {p.mediaType === "video" ? (
-                    <video src={p.url} controls className="aspect-square w-full object-cover" />
+                    <video src={p.url} controls className="aspect-square w-full object-contain" />
                   ) : thisPhotoFailed ? (
                     <div className="flex aspect-square w-full flex-col items-center justify-center gap-1 p-2 text-center text-[10px] text-muted-foreground">
                       <span>Couldn't load this photo from Drive</span>
@@ -1289,7 +1289,7 @@ function PublicReelPhotosPanel({
                     <img
                       src={displayUrl}
                       alt=""
-                      className="aspect-square w-full object-cover"
+                      className="aspect-square w-full object-contain"
                       onError={() => {
                         if (p.driveFileId) setFailedDriveThumbs((s) => new Set(s).add(p.driveFileId!));
                         else setFailedLibraryThumbs((s) => new Set(s).add(p.id));

@@ -1904,6 +1904,8 @@ export type GraphicsDraft = {
   // these are real permanent URLs, not the blob: URLs they start as.
   facebookImageUrl: string | null;
   youtubeImageUrl: string | null;
+  // Added with the LinkedIn banner; absent on drafts saved before it existed.
+  linkedinImageUrl?: string | null;
   // graphicMasterUrl/ytBackgroundUrl in voice.tsx are already permanent,
   // non-blob URLs (the AI generation call's own returned imageUrl) — saved
   // here too, for free, purely so "Apply this change" (handleRefineGraphics)

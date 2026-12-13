@@ -4499,6 +4499,46 @@ function PostCard({
   const [slidePhotoPickerOpen, setSlidePhotoPickerOpen] = useState(false);
   const [slideBusy, setSlideBusy] = useState(false);
   const [slideError, setSlideError] = useState<string | null>(null);
+  // Live preview of the slide being edited: the same drawing the Save
+  // button uploads, redrawn whenever the text or style changes, so a style
+  // tap shows at once instead of only after saving.
+  const [slidePreviewUrl, setSlidePreviewUrl] = useState<string | null>(null);
+  const editingSlide =
+    editingSlideIndex === null ? undefined : (post.metadata?.carousel_slides ?? [])[editingSlideIndex];
+  const editingSlideRawUrl = editingSlide?.mediaId
+    ? (carouselMedia?.find((m) => m.id === editingSlide.mediaId)?.url ?? null)
+    : null;
+  const editingSlideText = slideTextDraft.trim() || editingSlide?.text || "";
+  useEffect(() => {
+    if (!editingSlideRawUrl || !editingSlideText) {
+      setSlidePreviewUrl(null);
+      return;
+    }
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      compositeTextOnPhoto(
+        editingSlideRawUrl,
+        [{ text: editingSlideText, xPct: 50, yPct: 85, fontScale: 1.1, widthPct: 92 }],
+        slideStyleDraft,
+        { aspect: CAROUSEL_ASPECT },
+      )
+        .then((blob) => {
+          if (cancelled) return;
+          setSlidePreviewUrl(URL.createObjectURL(blob));
+        })
+        .catch(() => {
+          if (!cancelled) setSlidePreviewUrl(null);
+        });
+    }, 120);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [editingSlideRawUrl, editingSlideText, slideStyleDraft]);
+  useEffect(() => {
+    if (!slidePreviewUrl) return;
+    return () => URL.revokeObjectURL(slidePreviewUrl);
+  }, [slidePreviewUrl]);
   // "Rescan this carousel" — added 2026-12-07 directly per Mike: "what if
   // they just don't like that photo in general... rescan the carousel and
   // the whole concept. No differently than we can rescan a photo." A
@@ -4695,15 +4735,32 @@ function PostCard({
                 // recognizable instead of a guess.
                 return (
                   <div key={i} className="w-56 shrink-0">
-                    <a
-                      href={slide.imageUrl}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="block w-full overflow-hidden rounded-xl border border-border bg-muted"
-                      title="Open full size"
-                    >
-                      <img src={slide.imageUrl} alt={`Slide ${i + 1}`} className="aspect-[4/5] w-full object-contain" />
-                    </a>
+                    {isEditing && slidePreviewUrl ? (
+                      <div className="relative w-full overflow-hidden rounded-xl border-2 border-primary bg-muted">
+                        <img
+                          src={slidePreviewUrl}
+                          alt={`Slide ${i + 1} preview`}
+                          className="aspect-[4/5] w-full object-contain"
+                        />
+                        <span className="absolute left-1.5 top-1.5 rounded-full bg-background/80 px-1.5 py-0.5 text-[10px] font-semibold text-foreground">
+                          Preview · not saved yet
+                        </span>
+                      </div>
+                    ) : (
+                      <a
+                        href={slide.imageUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="block w-full overflow-hidden rounded-xl border border-border bg-muted"
+                        title="Open full size"
+                      >
+                        <img
+                          src={slide.imageUrl}
+                          alt={`Slide ${i + 1}`}
+                          className="aspect-[4/5] w-full object-contain"
+                        />
+                      </a>
+                    )}
                     {!isEditing ? (
                       <button
                         onClick={() => openSlideEditor(i, slide.text)}

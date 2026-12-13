@@ -28,3 +28,4 @@
 
 - [x] Carousel: slide text stays inside the slide (slides built at 4:5), and slide edits work, per Mike 2026-12-13
 - [x] Email cards: make the edit button visible (was hidden under "Feedback"); original: add a way to edit the email text, per Mike 2026-12-13
+- [x] Carousel slide editor: live preview when the style or text changes, per Mike 2026-12-13

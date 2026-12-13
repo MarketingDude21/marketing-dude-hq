@@ -1,3 +1,4 @@
+import { CAROUSEL_ASPECT, coverCrop } from "@/lib/carousel-frame";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { createFileRoute, Link } from "@tanstack/react-router";
@@ -2272,6 +2273,7 @@ function CarouselCreatorPanel({ agentId, onSaved }: { agentId: string; onSaved: 
           // wrap than the Reels-editor default (84) reads better here.
           [{ text: result.slides[i]!.text, xPct: 50, yPct: 85, fontScale: 1.1, widthPct: 92 }],
           overlayStyle,
+          { aspect: CAROUSEL_ASPECT },
         );
         const { path, token } = await createMediaUploadUrl({
           data: { agentId, fileName: `carousel-slide-${i + 1}.jpg` },
@@ -2434,7 +2436,7 @@ function CarouselCreatorPanel({ agentId, onSaved }: { agentId: string; onSaved: 
           <div className="flex gap-3 overflow-x-auto pb-1">
             {slides.map((s, i) => (
               <div key={i} className="w-32 shrink-0 overflow-hidden rounded-xl border border-border bg-muted">
-                <img src={s.imageUrl} alt={`Slide ${i + 1}`} className="aspect-[4/5] w-full object-cover" />
+                <img src={s.imageUrl} alt={`Slide ${i + 1}`} className="aspect-[4/5] w-full object-contain" />
               </div>
             ))}
           </div>
@@ -4543,7 +4545,8 @@ function PostCard({
     const mediaId = newMediaId ?? slide.mediaId ?? null;
     let rawUrl = newPhotoUrl;
     if (!rawUrl) {
-      const found = mediaId ? carouselMedia?.find((m) => m.id === mediaId) : undefined;
+      const library = await ensureCarouselMediaLoaded().catch(() => carouselMedia ?? []);
+      const found = mediaId ? library.find((m) => m.id === mediaId) : undefined;
       rawUrl = found?.url ?? undefined;
       if (!rawUrl) {
         setSlideError("Can't find this slide's original photo anymore — pick a different one instead.");
@@ -4558,6 +4561,7 @@ function PostCard({
         rawUrl,
         [{ text, xPct: 50, yPct: 85, fontScale: 1.1, widthPct: 92 }],
         slideStyleDraft,
+        { aspect: CAROUSEL_ASPECT },
       );
       const { path, token } = await createMediaUploadUrl({
         data: { agentId, fileName: `carousel-slide-${index + 1}-edit.jpg` },
@@ -4608,6 +4612,7 @@ function PostCard({
           rawUrl,
           [{ text, xPct: 50, yPct: 85, fontScale: 1.1, widthPct: 92 }],
           style,
+          { aspect: CAROUSEL_ASPECT },
         );
         const { path, token } = await createMediaUploadUrl({
           data: { agentId, fileName: `carousel-slide-${i + 1}-rescan.jpg` },
@@ -4697,7 +4702,7 @@ function PostCard({
                       className="block w-full overflow-hidden rounded-xl border border-border bg-muted"
                       title="Open full size"
                     >
-                      <img src={slide.imageUrl} alt={`Slide ${i + 1}`} className="aspect-[4/5] w-full object-cover" />
+                      <img src={slide.imageUrl} alt={`Slide ${i + 1}`} className="aspect-[4/5] w-full object-contain" />
                     </a>
                     {!isEditing ? (
                       <button
@@ -4819,7 +4824,7 @@ function PostCard({
                             disabled={slideBusy}
                             className="h-7 flex-1 rounded-full bg-primary px-2 text-[11px] font-semibold text-primary-foreground shadow-lg shadow-primary/30 transition-all hover:-translate-y-0.5 disabled:cursor-not-allowed disabled:opacity-50"
                           >
-                            {slideBusy ? "Saving…" : "Save text"}
+                            {slideBusy ? "Saving…" : "Save"}
                           </button>
                           <button
                             onClick={() => {
@@ -5256,7 +5261,7 @@ function PostCard({
             }}
             disabled={busy}
           >
-            {editorOpen ? "Close" : "Feedback"}
+            {editorOpen ? "Close" : "✏️ Edit / Feedback"}
           </Button>
           <Button variant="danger" onClick={deletePost} disabled={busy || deleting}>
             {deleting ? "Deleting…" : deleteArmed ? "Click again to confirm delete" : "Delete"}
@@ -5829,7 +5834,15 @@ async function compositeTextOnPhoto(
   imageUrl: string,
   texts: { text: string; xPct: number; yPct: number; fontScale: number; widthPct?: number }[],
   style: TextOverlayStyle,
+  opts?: { aspect?: number },
 ): Promise<Blob> {
+  // Measure with the real font: before it has loaded, lines wrap to a
+  // stand-in font's widths.
+  try {
+    await document.fonts.load("800 40px Montserrat");
+  } catch {
+    // Falls back to the system font, measured and drawn alike.
+  }
   const img = new Image();
   img.crossOrigin = "anonymous";
   await new Promise<void>((resolve, reject) => {
@@ -5839,15 +5852,18 @@ async function compositeTextOnPhoto(
   });
 
   const maxEdge = 1600;
-  const scale = Math.min(1, maxEdge / Math.max(img.naturalWidth, img.naturalHeight));
-  const width = Math.max(1, Math.round(img.naturalWidth * scale));
-  const height = Math.max(1, Math.round(img.naturalHeight * scale));
+  const crop = opts?.aspect
+    ? coverCrop(img.naturalWidth, img.naturalHeight, opts.aspect)
+    : { sx: 0, sy: 0, sw: img.naturalWidth, sh: img.naturalHeight };
+  const scale = Math.min(1, maxEdge / Math.max(crop.sw, crop.sh));
+  const width = Math.max(1, Math.round(crop.sw * scale));
+  const height = Math.max(1, Math.round(crop.sh * scale));
   const canvas = document.createElement("canvas");
   canvas.width = width;
   canvas.height = height;
   const ctx = canvas.getContext("2d");
   if (!ctx) throw new Error("Couldn't prepare this photo for text.");
-  ctx.drawImage(img, 0, 0, width, height);
+  ctx.drawImage(img, crop.sx, crop.sy, crop.sw, crop.sh, 0, 0, width, height);
 
   for (const entry of texts) {
     const trimmed = entry.text.trim();
@@ -11474,6 +11490,7 @@ async function autoBuildMonthlyCarousels(agentId: string, month: string): Promis
             // Creator above, for the same reason (auto-picked single caption).
             [{ text: pick.slides[i]!, xPct: 50, yPct: 85, fontScale: 1.1, widthPct: 92 }],
             "box",
+            { aspect: CAROUSEL_ASPECT },
           );
           const { path, token } = await createMediaUploadUrl({
             data: { agentId, fileName: `carousel-slide-${i + 1}.jpg` },

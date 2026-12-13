@@ -25,3 +25,6 @@
 - [x] Editor: Outline style shows in the finished video (was plain white)
 - [x] Editor: Black text style, picked automatically on very light photos
 - [x] Editor: a finishing video is saved and put on its post even when the page is closed
+
+- [x] Carousel: slide text stays inside the slide (slides built at 4:5), and slide edits work, per Mike 2026-12-13
+- [x] Email cards: make the edit button visible (was hidden under "Feedback"); original: add a way to edit the email text, per Mike 2026-12-13

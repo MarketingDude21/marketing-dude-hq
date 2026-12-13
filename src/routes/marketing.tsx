@@ -114,6 +114,7 @@ import {
   cleanOverlayLine,
 } from "@/lib/marketing";
 import { getStoredAdminAgent, setStoredAdminAgent } from "@/lib/admin-agent-selection";
+import { MUSIC_MOODS, musicSampleUrl } from "@/lib/music-samples";
 // Connect status lives in voice-dna.ts (the "Connect Facebook & Instagram"
 // card on My Brand writes it) — read-only here, just to know whether the
 // schedule box below should show platform options or a "connect first"
@@ -6009,6 +6010,16 @@ function widthResizeHandlers(
   };
 }
 
+// Plays one music sample at the level of the editor's Volume slider, so the
+// slider is heard at once without making a new sample.
+function MusicSamplePlayer({ src, volume, autoPlay }: { src: string; volume: number; autoPlay?: boolean }) {
+  const ref = useRef<HTMLAudioElement | null>(null);
+  useEffect(() => {
+    if (ref.current) ref.current.volume = Math.min(1, Math.max(0, volume));
+  }, [volume, src]);
+  return <audio ref={ref} controls autoPlay={autoPlay ?? false} src={src} className="h-8 w-full max-w-xs" />;
+}
+
 // Matches TextOverlayStyle's 4 presets (marketing.ts's shotstackTextAsset and
 // this file's compositeTextOnPhoto both mirror the same 4 looks so what's
 // previewed here matches what actually renders).
@@ -6404,7 +6415,7 @@ function TextOverlayEditor({
   // so adding another clip or re-trimming one no longer has any bearing on
   // whether an already-sampled mood is still good to show/reuse from cache.
   function musicSignature() {
-    return `${musicPrompt.trim()}|${musicVolume}`;
+    return musicPrompt.trim();
   }
 
   async function previewMusic() {
@@ -6429,7 +6440,9 @@ function TextOverlayEditor({
     setMusicPreviewUrl(null);
     try {
       const { renderId } = await generateMusicPreview({
-        data: { agentId, musicPrompt: prompt, musicVolume, lengthSec: totalReelDurationSec },
+        // Always made at full volume: the player applies the Volume slider,
+        // so moving the slider never needs a new sample.
+        data: { agentId, musicPrompt: prompt, musicVolume: 1, lengthSec: totalReelDurationSec },
       });
       musicPreviewPollRef.current = setInterval(async () => {
         try {
@@ -6450,7 +6463,7 @@ function TextOverlayEditor({
           setMusicPreviewState("error");
           setMusicPreviewError(e instanceof Error ? e.message : String(e));
         }
-      }, 3000);
+      }, 1500);
     } catch (e) {
       setMusicPreviewState("error");
       setMusicPreviewError(e instanceof Error ? e.message : String(e));
@@ -6461,6 +6474,7 @@ function TextOverlayEditor({
   // since it was generated — otherwise Finalize generates a fresh take,
   // same as if nothing had ever been previewed.
   const musicPreviewStillValid = musicPreviewUrl !== null && musicPreviewSignature === musicSignature();
+  const readyMusicSample = musicSampleUrl(musicPrompt);
 
   // Probes every video clip's real duration/dimensions as soon as it's
   // added, not just the active one, so a clip further down the filmstrip
@@ -7437,20 +7451,7 @@ function TextOverlayEditor({
                 the free-text box above still takes anything typed in, these
                 are just one-tap starting points covering more of the range
                 a Reel might actually call for. */}
-            {[
-              "Upbeat & modern",
-              "Warm & inspiring",
-              "Fun & playful",
-              "Calm & elegant",
-              "Chill & lo-fi",
-              "Epic & cinematic",
-              "Cozy & acoustic",
-              "High energy & hype",
-              "Moody & dramatic",
-              "Nostalgic & sentimental",
-              "Corporate & clean",
-              "Holiday & festive",
-            ].map((preset) => (
+            {MUSIC_MOODS.map((m) => m.label).map((preset) => (
               <button
                 key={preset}
                 onClick={() => setMusicPrompt(preset)}
@@ -7498,48 +7499,42 @@ function TextOverlayEditor({
               take from the same prompt/volume — see startRender. Each
               preview is still a real (now small and quick) Shotstack
               render, so it's a deliberate button click, never automatic. */}
-          {musicPrompt.trim() && (
+          {/* CHANGED 2026-12-13 per Mike: "getting the music to play takes
+              forever... 15, 20 seconds." A mood from the list has a
+              ready-made sample (src/lib/music-samples.ts) that starts the
+              moment the mood is tapped. Only a typed description still has
+              to be made on demand, which is the slow path. */}
+          {musicPrompt.trim() && readyMusicSample && (
+            <div className="mt-2">
+              <MusicSamplePlayer key={readyMusicSample} src={readyMusicSample} volume={musicVolume} autoPlay />
+              <p className="mt-1 text-[11px] text-muted-foreground">
+                This is a sample of the style. Finalize Video makes its own full-length track in this same style.
+              </p>
+            </div>
+          )}
+          {musicPrompt.trim() && !readyMusicSample && (
             <div className="mt-2">
               <button
                 onClick={previewMusic}
                 disabled={musicPreviewState === "rendering"}
                 className="rounded-lg border border-border bg-glass px-2.5 py-1 text-[11px] font-medium text-foreground transition-colors hover:bg-background/60 disabled:opacity-60"
               >
-                {musicPreviewState === "rendering" ? "Generating preview…" : "▶ Preview this music"}
+                {musicPreviewState === "rendering" ? "Making your sample…" : "▶ Preview this music"}
               </button>
               {musicPreviewState === "error" && (
                 <p className="mt-1 text-[11px] rounded bg-destructive px-1.5 py-0.5 text-white">{musicPreviewError}</p>
               )}
-              {/* CHANGED 2026-12-07 per Mike: "I switched the type of
-                  music, and it didn't switch. It stayed on the one I
-                  originally chose." This used to show the player for ANY
-                  musicPreviewUrl, stale or not, with just a small caption
-                  explaining it was outdated — which reads exactly like "it
-                  didn't switch" even though it technically had (the app
-                  correctly knew it was stale; it just kept showing the old
-                  one anyway). Now the player for a STALE preview (a
-                  different mood/volume/length than what's currently picked)
-                  doesn't show at all — switching moods visibly clears what
-                  you're looking at, same instinct as Mike's "shut down the
-                  music" ask, and the button + a clear prompt to preview the
-                  new pick is all that's left. musicPreviewCacheRef above
-                  means that re-click is instant for anything already heard
-                  this session. */}
               {musicPreviewStillValid && musicPreviewState !== "rendering" && (
                 <div className="mt-1.5">
-                  <audio controls src={musicPreviewUrl ?? ""} className="h-8 w-full max-w-xs" />
+                  <MusicSamplePlayer key={musicPreviewUrl ?? ""} src={musicPreviewUrl ?? ""} volume={musicVolume} autoPlay />
                   <p className="mt-1 text-[11px] text-muted-foreground">
-                    Like this mood? Finalize Video will generate its own full-length take in this same style.
+                    Like this style? Finalize Video makes its own full-length track in this same style.
                   </p>
                 </div>
               )}
-              {!musicPreviewStillValid && musicPreviewUrl && musicPreviewState !== "rendering" && (
-                <p className="mt-1.5 text-[11px] text-muted-foreground">
-                  You picked something different — click "Preview this music" to hear it.
-                </p>
-              )}
               <p className="mt-1 text-[11px] text-muted-foreground">
-                Each preview is a short real render, so it takes a little while — same as the finished video.
+                A style you type in is made from scratch, which takes about 20 seconds. The moods above play right
+                away.
               </p>
             </div>
           )}

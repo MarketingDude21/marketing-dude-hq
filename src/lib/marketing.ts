@@ -9,6 +9,7 @@ import type { TablesInsert } from "@/integrations/supabase/types";
 import type { BrandBioTone } from "@/lib/voice-dna";
 import { carouselPickCount } from "@/lib/carousel-concept";
 import { marketUpdateDueThisMonth } from "@/lib/monthly-emails";
+import { mediaToRelease } from "@/lib/media-release";
 import { CLAUDE_NO_PRETHINKING, claudeTokenBudget, parseMonthInfo, resumableContent } from "@/lib/claude-options";
 
 // ============================================================================
@@ -886,6 +887,38 @@ function collectUsedMedia(metadata: unknown): { mediaIds: string[]; driveFileIds
   }
 
   return { mediaIds: Array.from(new Set(mediaIds)), driveFileIds: Array.from(new Set(driveFileIds)) };
+}
+
+// The reverse of the two "mark used" helpers below, run when content is
+// deleted (see mediaToRelease for the rule): media the deleted content used
+// goes back to available unless content that remains still uses it.
+async function releaseMediaOfDeletedPosts(
+  supabaseAdmin: (typeof import("@/integrations/supabase/client.server"))["supabaseAdmin"],
+  agentId: string,
+  deletedMetadata: unknown[],
+  keptMetadata: unknown[],
+): Promise<void> {
+  const { mediaIds, driveFileIds } = mediaToRelease(
+    deletedMetadata.map(collectUsedMedia),
+    keptMetadata.map(collectUsedMedia),
+  );
+  if (mediaIds.length) {
+    const { error } = await supabaseAdmin
+      .from("agent_photos")
+      .update({ status: "available", used_at: null, used_in_post_id: null })
+      .eq("agent_id", agentId)
+      .eq("status", "used")
+      .in("id", mediaIds);
+    if (error) console.error("releaseMediaOfDeletedPosts photos", error.message);
+  }
+  if (driveFileIds.length) {
+    const { error } = await supabaseAdmin
+      .from("agent_drive_used_files")
+      .delete()
+      .eq("agent_id", agentId)
+      .in("drive_file_id", driveFileIds);
+    if (error) console.error("releaseMediaOfDeletedPosts drive", error.message);
+  }
 }
 
 // Single-post version — used by updateMarketingPost and both single-post
@@ -7137,16 +7170,25 @@ export const deleteMonthContent = createServerFn({ method: "POST" })
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
     const { data: rows, error: selErr } = await supabaseAdmin
       .from("generated_posts")
-      .select("id, metadata")
-      .eq("agent_id", data.agentId)
-      .eq("month", data.month);
+      .select("id, month, metadata")
+      .eq("agent_id", data.agentId);
     if (selErr) throw new Error(supabaseErrorMessage(selErr, "Couldn't load this record."));
-    const idsToDelete = (rows ?? [])
-      .filter((r) => BATCH_CONTENT_SOURCES.has((r.metadata as { source?: string } | null)?.source ?? ""))
-      .map((r) => r.id);
+    const toDelete = (rows ?? []).filter(
+      (r) =>
+        r.month === data.month &&
+        BATCH_CONTENT_SOURCES.has((r.metadata as { source?: string } | null)?.source ?? ""),
+    );
+    const idsToDelete = toDelete.map((r) => r.id);
     if (!idsToDelete.length) return { ok: true, deleted: 0 };
     const { error: delErr } = await supabaseAdmin.from("generated_posts").delete().in("id", idsToDelete);
     if (delErr) throw new Error(supabaseErrorMessage(delErr, "Couldn't delete this."));
+    const deletedIds = new Set(idsToDelete);
+    await releaseMediaOfDeletedPosts(
+      supabaseAdmin,
+      data.agentId,
+      toDelete.map((r) => r.metadata),
+      (rows ?? []).filter((r) => !deletedIds.has(r.id)).map((r) => r.metadata),
+    );
     return { ok: true, deleted: idsToDelete.length };
   });
 
@@ -7169,7 +7211,7 @@ export const deleteGeneratedPost = createServerFn({ method: "POST" })
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
     const { data: existing, error: fetchErr } = await supabaseAdmin
       .from("generated_posts")
-      .select("agent_id")
+      .select("agent_id, metadata")
       .eq("id", data.postId)
       .maybeSingle();
     if (fetchErr) throw new Error(supabaseErrorMessage(fetchErr, "Couldn't load the requested data."));
@@ -7178,6 +7220,16 @@ export const deleteGeneratedPost = createServerFn({ method: "POST" })
     }
     const { error: delErr } = await supabaseAdmin.from("generated_posts").delete().eq("id", data.postId);
     if (delErr) throw new Error(supabaseErrorMessage(delErr, "Couldn't delete this."));
+    const { data: remaining } = await supabaseAdmin
+      .from("generated_posts")
+      .select("metadata")
+      .eq("agent_id", data.agentId);
+    await releaseMediaOfDeletedPosts(
+      supabaseAdmin,
+      data.agentId,
+      [existing.metadata],
+      (remaining ?? []).map((r) => r.metadata),
+    );
     return { ok: true };
   });
 

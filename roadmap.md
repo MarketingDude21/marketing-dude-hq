@@ -11,3 +11,6 @@
 - [x] Reset the QA test account (qaqctest@mailinator.com) after banner testing
 - [x] Monthly run: always build 2 carousels (pick the 2 best photos), per Mike 2026-12-13
 - [x] Monthly run: send the Market Update email every month (was quarterly), per Mike 2026-12-13
+- [x] Editor: music moods play a ready-made sample instantly (was ~18s per preview), per Mike 2026-12-13
+- [x] Deleting content frees the photos it used, even when it had been approved, per Mike 2026-12-13
+- [ ] Editor UX improvements — waiting on Mike to pick from the suggested list

@@ -1,3 +1,7 @@
+
+- Editor music moods come from src/lib/music-samples.ts, each with a ready-made sample under src/assets/music; a mood needs both. Samples are made at full volume and the player applies the Volume slider. Why: an on-demand preview is a full render and takes about 20 seconds.
+- Deleting generated content releases its media through releaseMediaOfDeletedPosts (rule in src/lib/media-release.ts); any new delete path must call it. Why: a deleted run must never leave photos locked as used.
+
 <!-- LOVABLE:BEGIN -->
 > [!IMPORTANT]
 > This project is connected to [Lovable](https://lovable.dev). Avoid rewriting

@@ -5,6 +5,7 @@ import {
   EDGE_MARGIN_RATIO,
   contentBoxFor,
   findEdgeViolations,
+  retoneLogoPixel,
   type BannerElement,
   type BannerFormat,
   type BannerReport,
@@ -22,7 +23,7 @@ function reportWith(format: BannerFormat, elements: BannerElement[]): BannerRepo
     backgroundLuminance: 0.9,
     logoRequested: true,
     logoDrawn: true,
-    logoPlate: "none",
+    logoRetone: "none",
     headshotDrawn: true,
   };
 }
@@ -82,5 +83,45 @@ describe("edge rule: nothing within the margin of a banner's edge", () => {
       overlapsSafeArea,
       touchesCanvasEdge,
     ]);
+  });
+});
+
+const lightness = ([r, g, b]: [number, number, number]) => (Math.max(r, g, b) + Math.min(r, g, b)) / 510;
+
+describe("logo on a dark banner: a lighter logo, never a white box", () => {
+  it("turns black ink white", () => {
+    expect(retoneLogoPixel(0, 0, 0, "light")).toEqual([255, 255, 255]);
+  });
+
+  it("keeps a brand color's hue while making it light", () => {
+    const [r, g, b] = retoneLogoPixel(190, 60, 90, "light");
+    expect(lightness([r, g, b])).toBeGreaterThanOrEqual(0.7);
+    expect(r).toBeGreaterThan(g);
+    expect(r).toBeGreaterThan(b);
+    expect(b).toBeGreaterThan(g);
+  });
+
+  it("makes every tone light enough to read on a dark photo", () => {
+    for (const v of [0, 40, 90, 140, 200, 255]) {
+      expect(lightness(retoneLogoPixel(v, v, v, "light"))).toBeGreaterThanOrEqual(0.7);
+      expect(lightness(retoneLogoPixel(v, 20, 120, "light"))).toBeGreaterThanOrEqual(0.69);
+    }
+  });
+
+  it("does the reverse for a white logo on a light banner", () => {
+    expect(retoneLogoPixel(255, 255, 255, "dark")).toEqual([0, 0, 0]);
+    expect(lightness(retoneLogoPixel(240, 200, 210, "dark"))).toBeLessThanOrEqual(0.3);
+  });
+});
+
+describe("YouTube's own requirements", () => {
+  it("is 2560×1440 (16:9) with the all-devices area 1546×423 centered, capped at 6 MB", () => {
+    const { width, height, safe, maxBytes } = BANNER_FORMATS.youtube;
+    expect([width, height]).toEqual([2560, 1440]);
+    expect(width / height).toBeCloseTo(16 / 9, 5);
+    expect([safe.w, safe.h]).toEqual([1546, 423]);
+    expect(safe.x).toBe((width - safe.w) / 2);
+    expect(Math.abs(safe.y - (height - safe.h) / 2)).toBeLessThanOrEqual(1);
+    expect(maxBytes).toBe(6 * 1024 * 1024);
   });
 });

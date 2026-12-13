@@ -8,8 +8,9 @@
 //    EDGE_MARGIN_RATIO on all four sides. Drawing is clipped to that box.
 // 2. MODE RULE: "light" always ends up light and "dark" always ends up dark,
 //    whatever art or photo is underneath (measured, then tinted until true).
-// 3. LOGO RULE: when the agent has a logo it is drawn in every layout, with a
-//    contrasting plate behind it whenever it would otherwise blend in.
+// 3. LOGO RULE: when the agent has a logo it is drawn in every layout. It is
+//    never put on a box: a logo too dark for a dark banner is drawn in a light
+//    version of itself (and the reverse on a light banner), keeping its hues.
 
 export type BannerFormat = "youtube" | "facebook" | "linkedin";
 export type BannerLayout = "headshot-left" | "headshot-center";
@@ -31,9 +32,12 @@ type FormatSpec = {
   safe: BannerRect;
   fileSuffix: string;
   sizeLabel: string;
+  // Largest file the platform accepts, when it has a limit.
+  maxBytes?: number;
 };
 
-// YouTube: 2560x1440 upload; 1546x423 centered is visible on every device.
+// YouTube: 2560x1440 upload (16:9, 6 MB limit); 1546x423 centered is visible
+// on every device, 2560x423 on a computer, the whole image on a TV.
 // Facebook: 851x315 (drawn at 2x for sharp text). Phones show the cover at
 // 16:9, which trims the sides down to the middle ~560px of 851 — so that
 // middle strip is the only part safe on both desktop and mobile.
@@ -44,6 +48,7 @@ export const BANNER_FORMATS: Record<BannerFormat, FormatSpec> = {
     safe: { x: 507, y: 508, w: 1546, h: 423 },
     fileSuffix: "YouTube-Banner",
     sizeLabel: "2560×1440",
+    maxBytes: 6 * 1024 * 1024,
   },
   facebook: {
     width: 1702,
@@ -85,9 +90,12 @@ export type BannerReport = {
   backgroundLuminance: number;
   logoRequested: boolean;
   logoDrawn: boolean;
-  logoPlate: "none" | "light" | "dark";
+  // Whether the logo was drawn in a lighter or darker version of itself.
+  logoRetone: LogoRetone;
   headshotDrawn: boolean;
 };
+
+export type LogoRetone = "none" | "lightened" | "darkened";
 
 export type RenderBannerOptions = {
   format: BannerFormat;
@@ -281,6 +289,98 @@ function fadeBottom(img: Drawable, w: number, h: number): Drawable {
 
 const luma = (r: number, g: number, b: number) => (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
 
+// LOGO RULE: no box behind the logo. The same artwork is re-drawn light for a
+// dark banner or dark for a light one. Hue and saturation are kept, so brand
+// colors stay recognisable; only the lightness moves, into a band that reads
+// against the banner (black ink -> white, mid colors -> pale tints).
+export function retoneLogoPixel(
+  r: number,
+  g: number,
+  b: number,
+  toward: "light" | "dark",
+): [number, number, number] {
+  const rn = r / 255;
+  const gn = g / 255;
+  const bn = b / 255;
+  const max = Math.max(rn, gn, bn);
+  const min = Math.min(rn, gn, bn);
+  const l = (max + min) / 2;
+  const d = max - min;
+  let h = 0;
+  let sat = 0;
+  if (d > 0) {
+    sat = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+    if (max === rn) h = ((gn - bn) / d + (gn < bn ? 6 : 0)) / 6;
+    else if (max === gn) h = ((bn - rn) / d + 2) / 6;
+    else h = ((rn - gn) / d + 4) / 6;
+  }
+  // Darkest ink becomes the brightest (or, for a light banner, the lightest
+  // ink becomes the darkest), so the logo keeps its internal contrast order.
+  const nl = toward === "light" ? 1 - 0.3 * l : 0.3 * (1 - l);
+  if (sat === 0) {
+    const v = Math.round(nl * 255);
+    return [v, v, v];
+  }
+  const q = nl < 0.5 ? nl * (1 + sat) : nl + sat - nl * sat;
+  const p = 2 * nl - q;
+  const channel = (t0: number) => {
+    let t = t0;
+    if (t < 0) t += 1;
+    if (t > 1) t -= 1;
+    if (t < 1 / 6) return p + (q - p) * 6 * t;
+    if (t < 1 / 2) return q;
+    if (t < 2 / 3) return p + (q - p) * (2 / 3 - t) * 6;
+    return p;
+  };
+  return [Math.round(channel(h + 1 / 3) * 255), Math.round(channel(h) * 255), Math.round(channel(h - 1 / 3) * 255)];
+}
+
+function retoneLogo(img: Drawable, toward: "light" | "dark"): Drawable {
+  const w = widthOf(img);
+  const h = heightOf(img);
+  if (!w || !h) return img;
+  const c = document.createElement("canvas");
+  c.width = w;
+  c.height = h;
+  const cctx = c.getContext("2d");
+  if (!cctx) return img;
+  cctx.drawImage(img, 0, 0);
+  try {
+    const full = cctx.getImageData(0, 0, w, h);
+    const d = full.data;
+    for (let i = 0; i < d.length; i += 4) {
+      if ((d[i + 3] ?? 0) === 0) continue;
+      const [nr, ng, nb] = retoneLogoPixel(d[i] ?? 0, d[i + 1] ?? 0, d[i + 2] ?? 0, toward);
+      d[i] = nr;
+      d[i + 1] = ng;
+      d[i + 2] = nb;
+    }
+    cctx.putImageData(full, 0, 0);
+    return c;
+  } catch {
+    return img;
+  }
+}
+
+// Share of a logo's own rectangle that is filled in. A logo that fills most
+// of it is a badge carrying its own background, and is left exactly as made.
+function logoCoverage(img: Drawable): number {
+  const c = document.createElement("canvas");
+  c.width = 64;
+  c.height = 64;
+  const cctx = c.getContext("2d");
+  if (!cctx) return 0;
+  cctx.drawImage(img, 0, 0, 64, 64);
+  try {
+    const d = cctx.getImageData(0, 0, 64, 64).data;
+    let filled = 0;
+    for (let i = 3; i < d.length; i += 4) if ((d[i] ?? 0) > 128) filled++;
+    return filled / (64 * 64);
+  } catch {
+    return 0;
+  }
+}
+
 // Average brightness of the visible pixels of a logo, or null if unreadable.
 function logoBrightness(img: Drawable): number | null {
   const c = document.createElement("canvas");
@@ -402,15 +502,17 @@ export async function renderBrandBanner(
     opts.logoUrl ? loadImage(opts.logoUrl).catch(() => null) : Promise.resolve(null),
     opts.headshotUrl ? loadImage(opts.headshotUrl).catch(() => null) : Promise.resolve(null),
   ]);
-  const logo = logoRaw ? trimTransparent(stripFlatBackground(logoRaw)) : null;
-  // LOGO RULE: pick a plate only when the logo's own tone matches the background.
-  let logoPlate: "none" | "light" | "dark" = "none";
-  if (logo) {
+  let logo = logoRaw ? trimTransparent(stripFlatBackground(logoRaw)) : null;
+  // LOGO RULE: never a box. A logo whose own tone would sink into the banner
+  // is drawn in a light (or dark) version of itself instead.
+  let logoRetone: LogoRetone = "none";
+  if (logo && logoCoverage(logo) < 0.6) {
     const tone = logoBrightness(logo);
     if (tone !== null) {
-      if (isDark && tone < 0.5) logoPlate = "light";
-      if (!isDark && tone > 0.62) logoPlate = "dark";
+      if (isDark && tone < 0.5) logoRetone = "lightened";
+      if (!isDark && tone > 0.62) logoRetone = "darkened";
     }
+    if (logoRetone !== "none") logo = retoneLogo(logo, logoRetone === "lightened" ? "light" : "dark");
   }
 
   const palette = isDark
@@ -475,29 +577,16 @@ export async function renderBrandBanner(
 
   function drawLogoIn(box: BannerRect, align: "left" | "center") {
     if (!logo) return;
-    const pad = logoPlate === "none" ? 0 : Math.min(Math.round(16 * u), box.h * 0.16, box.w * 0.08);
-    const inner = { x: box.x + pad, y: box.y + pad, w: box.w - pad * 2, h: box.h - pad * 2 };
-    const r = containRect(logo, inner, 3, align);
-    if (logoPlate !== "none") {
-      const plate = { x: r.x - pad, y: r.y - pad, w: r.w + pad * 2, h: r.h + pad * 2 };
-      ctx.save();
-      roundedRectPath(ctx, plate.x, plate.y, plate.w, plate.h, Math.min(18 * u, plate.h / 4));
-      ctx.fillStyle = logoPlate === "light" ? "rgba(255, 255, 255, 0.95)" : "rgba(16, 22, 34, 0.92)";
-      ctx.fill();
-      ctx.restore();
-      note("logo", plate);
-    } else {
-      note("logo", r);
-    }
+    const r = containRect(logo, box, 3, align);
+    note("logo", r);
     ctx.drawImage(logo, r.x, r.y, r.w, r.h);
   }
 
-  // Height the logo (with its plate, if any) really takes inside a box.
+  // Height the logo really takes inside a box.
   function logoHeightIn(boxW: number, boxH: number): number {
     if (!logo) return 0;
-    const pad = logoPlate === "none" ? 0 : Math.min(Math.round(16 * u), boxH * 0.16, boxW * 0.08);
-    const scale = Math.min((boxW - pad * 2) / widthOf(logo), (boxH - pad * 2) / heightOf(logo), 3);
-    return Math.ceil(heightOf(logo) * scale + pad * 2);
+    const scale = Math.min(boxW / widthOf(logo), boxH / heightOf(logo), 3);
+    return Math.ceil(heightOf(logo) * scale);
   }
 
   // One vertically centered column: optional logo on top, then name,
@@ -795,7 +884,13 @@ export async function renderBrandBanner(
     });
   }
 
-  const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/png"));
+  let blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/png"));
+  // A detailed background can push the PNG past the platform's upload limit;
+  // a high-quality JPEG of the same pixels always fits.
+  if (blob && spec.maxBytes && blob.size > spec.maxBytes * 0.95) {
+    const jpeg = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.92));
+    if (jpeg) blob = jpeg;
+  }
   if (!blob) throw new Error("Couldn't render this graphic.");
   return {
     blob,
@@ -809,7 +904,7 @@ export async function renderBrandBanner(
       backgroundLuminance,
       logoRequested: Boolean(opts.logoUrl),
       logoDrawn: elements.some((e) => e.kind === "logo"),
-      logoPlate,
+      logoRetone,
       headshotDrawn: elements.some((e) => e.kind === "headshot"),
     },
   };

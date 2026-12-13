@@ -1363,7 +1363,9 @@ function VoiceWorkspace({
     if (!url.startsWith("blob:")) return url;
     const res = await fetch(url);
     const blob = await res.blob();
-    const file = new File([blob], `${label}.png`, { type: blob.type || "image/png" });
+    const file = new File([blob], `${label}.${blob.type === "image/jpeg" ? "jpg" : "png"}`, {
+      type: blob.type || "image/png",
+    });
     const { path, token } = await createBrandAssetUploadUrl({
       data: { agentId, fileName: file.name, kind: "generatedGraphic" },
     });
@@ -1474,17 +1476,34 @@ function VoiceWorkspace({
     }
   }
 
-  function downloadGraphic(format: BrandGraphicFormat) {
+  async function downloadGraphic(format: BrandGraphicFormat) {
     const url = graphicPreviews[format];
     if (!url) return;
     const name = (basics.fullName.trim() || "Agent").replace(/\s+/g, "-");
+    // The file's real type decides its extension: a banner too heavy for the
+    // platform's limit as a PNG is saved as a JPEG instead.
+    let href = url;
+    let ext = "png";
+    let temporary: string | null = null;
+    try {
+      const blob = await (await fetch(url)).blob();
+      if (blob.type === "image/jpeg") ext = "jpg";
+      temporary = URL.createObjectURL(blob);
+      href = temporary;
+    } catch {
+      // Fall back to the direct link.
+    }
     const a = document.createElement("a");
-    a.href = url;
-    a.download = `${name}-${BANNER_FORMATS[format].fileSuffix}.png`;
+    a.href = href;
+    a.download = `${name}-${BANNER_FORMATS[format].fileSuffix}.${ext}`;
     a.style.display = "none";
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
+    if (temporary) {
+      const done = temporary;
+      setTimeout(() => URL.revokeObjectURL(done), 10_000);
+    }
   }
 
   // Reads a plain-text file straight into the textarea, client side —

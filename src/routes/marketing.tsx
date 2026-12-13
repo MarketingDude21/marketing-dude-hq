@@ -2281,13 +2281,48 @@ function CarouselCreatorPanel({ agentId, onSaved }: { agentId: string; onSaved: 
         const { error: uploadErr } = await supabase.storage.from("media").uploadToSignedUrl(path, token, blob);
         if (uploadErr) throw uploadErr;
         const { data: pub } = supabase.storage.from("media").getPublicUrl(path);
-        composed.push({ text: result.slides[i]!.text, imageUrl: pub.publicUrl, mediaId: photo.id });
+        composed.push({ text: result.slides[i]!.text, imageUrl: pub.publicUrl, mediaId: photo.id, style: overlayStyle });
       }
       setSlides(composed);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
       setGenerating(false);
+      setCompositing(false);
+    }
+  }
+
+  // Picking a style after the slides are built redraws them in that style,
+  // so the preview always shows what will be saved.
+  async function pickStyle(style: TextOverlayStyle) {
+    setOverlayStyle(style);
+    if (!slides || !slides.length || !photos) return;
+    setCompositing(true);
+    setError(null);
+    try {
+      const restyled: CarouselSlide[] = [];
+      for (let i = 0; i < slides.length; i++) {
+        const old = slides[i]!;
+        const rawUrl = photos.find((p) => p.id === old.mediaId)?.url;
+        if (!rawUrl) throw new Error("Couldn't find one of these photos anymore. Generate the carousel again.");
+        const blob = await compositeTextOnPhoto(
+          rawUrl,
+          [{ text: old.text, xPct: 50, yPct: 85, fontScale: 1.1, widthPct: 92 }],
+          style,
+          { aspect: CAROUSEL_ASPECT },
+        );
+        const { path, token } = await createMediaUploadUrl({
+          data: { agentId, fileName: `carousel-slide-${i + 1}.jpg` },
+        });
+        const { error: uploadErr } = await supabase.storage.from("media").uploadToSignedUrl(path, token, blob);
+        if (uploadErr) throw uploadErr;
+        const { data: pub } = supabase.storage.from("media").getPublicUrl(path);
+        restyled.push({ ...old, imageUrl: pub.publicUrl, style });
+      }
+      setSlides(restyled);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
       setCompositing(false);
     }
   }
@@ -2410,8 +2445,9 @@ function CarouselCreatorPanel({ agentId, onSaved }: { agentId: string; onSaved: 
               {OVERLAY_STYLES.map((s) => (
                 <button
                   key={s}
-                  onClick={() => setOverlayStyle(s)}
-                  className={`rounded-full px-3 py-1 text-xs font-medium capitalize transition-colors ${
+                  onClick={() => void pickStyle(s)}
+                  disabled={generating || compositing}
+                  className={`rounded-full px-3 py-1 text-xs font-medium capitalize transition-colors disabled:opacity-60 ${
                     overlayStyle === s ? "bg-secondary text-foreground" : "text-muted-foreground hover:text-foreground"
                   }`}
                 >
@@ -2422,7 +2458,13 @@ function CarouselCreatorPanel({ agentId, onSaved }: { agentId: string; onSaved: 
           </div>
 
           <Button onClick={handleGenerate} disabled={generating || compositing}>
-            {generating ? "Writing your slides…" : compositing ? "Building your slides…" : "Generate carousel"}
+            {generating
+              ? "Writing your slides…"
+              : compositing
+                ? slides?.length
+                  ? "Updating your slides…"
+                  : "Building your slides…"
+                : "Generate carousel"}
           </Button>
         </>
       )}
@@ -2441,7 +2483,7 @@ function CarouselCreatorPanel({ agentId, onSaved }: { agentId: string; onSaved: 
             ))}
           </div>
           <div className="flex items-center gap-3">
-            <Button onClick={handleSave} disabled={saving}>
+            <Button onClick={handleSave} disabled={saving || compositing}>
               {saving ? "Saving…" : "Save as draft post"}
             </Button>
             <button

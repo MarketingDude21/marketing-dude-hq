@@ -34,3 +34,4 @@
 - Rescan on a post or reel writes words only, through rescanPostUpdate and rescanAvoidNote in src/lib/rescan-concept.ts; it never changes the attached photo or video, and it passes the rejected caption and on-screen text to the writer. Why: rescan means "same media, different concept".
 
 - Review emails use photosByLine + EmailInlinePhoto. Why: match workspace placement and credits.
+- Content Creator scans go through CreatorMediaPicker (src/components) and pass the picks as onlyFileIds, narrowed on the server by chosenOnly in src/lib/creator-media.ts. Why: a one-off scan must use exactly what the agent picked, never an automatic batch.

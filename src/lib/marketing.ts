@@ -33,6 +33,7 @@ import { parseRenderTarget } from "@/lib/reel-render-jobs";
 import type { RenderJobView } from "@/lib/reel-render.server";
 import { restoreContractions, stripQuotesKeepApostrophes } from "@/lib/overlay-text";
 import { CLAUDE_NO_PRETHINKING, claudeTokenBudget, parseMonthInfo, resumableContent } from "@/lib/claude-options";
+import { chosenOnly } from "@/lib/creator-media";
 
 // ============================================================================
 // Monthly Marketing — native integration
@@ -8205,7 +8206,16 @@ async function captionVideoFramesInVoice(
 
 export const scanAgentDrivePhotos = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((data: { agentId: string; folderId: string; maxPhotos?: number; excludeFileIds?: string[] }) => data)
+  .inputValidator(
+    (data: {
+      agentId: string;
+      folderId: string;
+      maxPhotos?: number;
+      excludeFileIds?: string[];
+      // Content Creator: scan exactly these files, picked by the agent.
+      onlyFileIds?: string[];
+    }) => data,
+  )
   .handler(
     async ({
       data,
@@ -8263,7 +8273,11 @@ export const scanAgentDrivePhotos = createServerFn({ method: "POST" })
       // "why did some get skipped" messaging below.
       const excludeIds = new Set(data.excludeFileIds ?? []);
       const maxPhotos = data.maxPhotos ?? 5;
-      const toProcess = allFiles.filter((f) => !excludeIds.has(f.id)).slice(0, maxPhotos);
+      const toProcess = chosenOnly(
+        allFiles.filter((f) => !excludeIds.has(f.id)),
+        data.onlyFileIds,
+        maxPhotos,
+      );
 
       let heicFallbackCount = 0;
       const results = await Promise.all(
@@ -8341,6 +8355,36 @@ export const scanAgentDrivePhotos = createServerFn({ method: "POST" })
     },
   );
 
+// Content Creator's "pick what to scan" grid: every unused Media Library item,
+// flagged when a post or carousel already holds it so it can't be picked twice.
+export type CreatorMediaRow = MediaRow & { inDraft: boolean };
+export const listCreatorMedia = createServerFn({ method: "GET" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((data: { agentId: string }) => data)
+  .handler(async ({ data, context }): Promise<CreatorMediaRow[]> => {
+    const email = (context.claims as { email?: string } | undefined)?.email;
+    await requireAgentAccess(context.userId, email, data.agentId);
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+    const [media, posts] = await Promise.all([
+      supabaseAdmin
+        .from("agent_photos")
+        .select("id, url, caption, tags, notes, media_type, source, status, created_at, used_at, thumbnail_url")
+        .eq("agent_id", data.agentId)
+        .eq("status", "available")
+        .order("created_at", { ascending: false }),
+      supabaseAdmin.from("generated_posts").select("metadata").eq("agent_id", data.agentId),
+    ]);
+    if (media.error) throw new Error(supabaseErrorMessage(media.error, "Couldn't load your Media Library."));
+    if (posts.error) throw new Error(supabaseErrorMessage(posts.error, "Couldn't load your Media Library."));
+    const held = new Set<string>();
+    for (const row of posts.data ?? []) {
+      const meta = row.metadata as { media_id?: string | null; carousel_slides?: { mediaId?: string | null }[] } | null;
+      if (meta?.media_id) held.add(meta.media_id);
+      for (const s of meta?.carousel_slides ?? []) if (s?.mediaId) held.add(s.mediaId);
+    }
+    return ((media.data ?? []) as MediaRow[]).map((m) => ({ ...m, inDraft: held.has(m.id) }));
+  });
+
 // Same idea as scanAgentDrivePhotos, but scans the agent's own native Media
 // Library instead of their Drive folder — added 2026-09-18 per Mike's
 // request that the scan tool "needs to scan the media library too and all
@@ -8350,7 +8394,15 @@ export const scanAgentDrivePhotos = createServerFn({ method: "POST" })
 // each image, and run it through the same voice-captioning call.
 export const scanAgentLibraryPhotos = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((data: { agentId: string; maxPhotos?: number; excludeFileIds?: string[] }) => data)
+  .inputValidator(
+    (data: {
+      agentId: string;
+      maxPhotos?: number;
+      excludeFileIds?: string[];
+      // Content Creator: scan exactly these photos, picked by the agent.
+      onlyFileIds?: string[];
+    }) => data,
+  )
   .handler(async ({ data, context }): Promise<{ suggestions: PhotoScanSuggestion[]; totalPhotos: number }> => {
     const email = (context.claims as { email?: string } | undefined)?.email;
     await requireAgentAccess(context.userId, email, data.agentId);
@@ -8369,13 +8421,15 @@ export const scanAgentLibraryPhotos = createServerFn({ method: "POST" })
     const voiceDna = withContentBrandingStrategyOptional(agent?.voice_summary ?? undefined, agent?.voice_answers);
     const learnedFeedback = await fetchLearnedFeedback(data.agentId);
 
-    const { data: photos, error } = await supabaseAdmin
+    const photoQuery = supabaseAdmin
       .from("agent_photos")
       .select("id, url, media_type, notes, created_at")
       .eq("agent_id", data.agentId)
       .eq("status", "available")
-      .order("created_at", { ascending: true })
-      .limit(50);
+      .order("created_at", { ascending: true });
+    const { data: photos, error } = data.onlyFileIds
+      ? await photoQuery.in("id", data.onlyFileIds.slice(0, 20))
+      : await photoQuery.limit(50);
     if (error) throw new Error(supabaseErrorMessage(error, "Something went wrong saving this."));
     // Added 2026-12-07 — this function started life as a one-off manual
     // scan ("Scan my photos" chat tab) where honoring just the caller's own
@@ -8403,9 +8457,11 @@ export const scanAgentLibraryPhotos = createServerFn({ method: "POST" })
 
     const maxPhotos = data.maxPhotos ?? 5;
     const excludeIds = new Set([...(data.excludeFileIds ?? []), ...alreadyAttached]);
-    const toProcess = (photos ?? [])
-      .filter((p) => p.url && p.media_type !== "video" && !excludeIds.has(p.id))
-      .slice(0, maxPhotos);
+    const toProcess = chosenOnly(
+      (photos ?? []).filter((p) => p.url && p.media_type !== "video" && !excludeIds.has(p.id)),
+      data.onlyFileIds,
+      maxPhotos,
+    );
 
     const results = await Promise.all(
       toProcess.map(async (p): Promise<PhotoScanSuggestion | null> => {

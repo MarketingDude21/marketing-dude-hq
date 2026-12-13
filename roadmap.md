@@ -42,3 +42,4 @@
 - [x] Emails pull up to 3 photos automatically, placed where an email copywriter would put them; all four monthly emails and Content Creator emails (Mike 2026-12-13)
 - [x] Content Creator > Email must list the four email types plus "choose your own"; Mike doesn't see them (2026-12-13). Everything the monthly run makes must also be creatable one at a time in Content Creator under its category.
 - [x] Review link: draw email photos inside the email text where they belong; keep photo management below the email (checked with three test attachments in the browser).
+- [x] Content Creator: Scan my photos and Reels start by picking the photo or video from the Media Library (no random scans); Idea Factory moved to the last tab (Mike 2026-12-13)

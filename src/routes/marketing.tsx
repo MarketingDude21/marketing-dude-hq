@@ -33,6 +33,7 @@ import {
   sendPostFeedbackMessage,
   clearPostFeedbackThread,
   listMarketingMedia,
+  listCreatorMedia,
   createMediaUploadUrl,
   finalizeMediaUpload,
   replaceMediaFile,
@@ -124,6 +125,7 @@ import {
   getAgentApprovalDots,
   cleanOverlayLine,
 } from "@/lib/marketing";
+import { CreatorMediaPicker, type CreatorMediaItem } from "@/components/CreatorMediaPicker";
 import { getStoredAdminAgent, setStoredAdminAgent } from "@/lib/admin-agent-selection";
 import { MUSIC_MOODS, musicTrackPath, pickMusicMood } from "@/lib/music-samples";
 import { placeNewBlock, snapPosition, stackBlocks } from "@/lib/overlay-layout";
@@ -1941,6 +1943,16 @@ export function PostsTab({ agentId }: { agentId: string; isAdmin: boolean }) {
 // social posts, but Idea Factory." "reels" added the same day as a brand
 // new tab — see buildChatSystemPrompt in marketing.ts for what each mode
 // actually does.
+// What each Content Creator tab makes, shown under the tab strip.
+const CHAT_MODE_HINTS: Record<ChatMode | "carousel", string> = {
+  photo_scan: "Pick a photo from your Media Library and get a ready-to-post caption written from what's in it.",
+  reels: "Pick a video from your Media Library and get a Reel caption and on-screen text written from what happens in it.",
+  carousel: "Pick a few photos and a topic, and get a swipeable multi-slide post.",
+  email: "Choose one of the four email types, or describe your own.",
+  video_script: "Say what the video is about and get a script to film.",
+  post: "A think tank: brainstorm marketing ideas before you make anything.",
+};
+
 const CHAT_MODE_LABELS: Record<ChatMode, string> = {
   post: "Idea Factory",
   email: "Email",
@@ -2562,7 +2574,7 @@ function ChatHub({
   driveFolderId: string | null;
   onSavedPost: () => void;
 }) {
-  const [mode, setMode] = useState<ChatMode>("post");
+  const [mode, setMode] = useState<ChatMode>("photo_scan");
   const [messages, setMessages] = useState<ChatMessageRow[] | null>(null);
   const [draft, setDraft] = useState("");
   const [sending, setSending] = useState(false);
@@ -2572,6 +2584,7 @@ function ChatHub({
   // today, but keeping them distinct avoids one spinner label lying about
   // which thing is actually running if that ever changes.
   const [scanningVideos, setScanningVideos] = useState(false);
+  const [scanProgress, setScanProgress] = useState<string | null>(null);
   // Quick-pick template emails (2026-12-10), Email tab only — see
   // generateTemplateEmail in marketing.ts. `generatingTemplate` tracks which
   // of the three one-click templates is in flight (so only that one button
@@ -2703,65 +2716,98 @@ function ChatHub({
     }
   }
 
-  // Scans a few unused photos (Drive if this agent has a folder connected,
-  // their native Media Library otherwise — same source choice the old
-  // PhotoScanPanel offered) and drops each caption straight into the thread.
-  async function scanPhotos() {
+  // Content Creator scans only what the agent picked in CreatorMediaPicker,
+  // never a random batch (Mike 2026-12-13).
+  async function loadLibraryPicks(kind: "photo" | "video"): Promise<CreatorMediaItem[]> {
+    const rows = await listCreatorMedia({ data: { agentId } });
+    return rows
+      .filter((m) => m.url && m.media_type === kind)
+      .map((m) => ({
+        id: m.id,
+        source: "library" as const,
+        isVideo: kind === "video",
+        previewUrl: kind === "video" ? m.thumbnail_url : m.url,
+        fileUrl: m.url,
+        note: m.notes,
+        inDraft: m.inDraft,
+      }));
+  }
+
+  async function loadDrivePicks(): Promise<CreatorMediaItem[]> {
+    const res = await listAgentDriveMedia({ data: { agentId, status: "available" } });
+    const photos = res.files.filter((f) => !f.isVideo);
+    const thumbs = photos.length
+      ? await getDriveThumbnails({ data: { agentId, fileIds: photos.map((f) => f.id) } })
+          .then((r) => r.thumbnails)
+          .catch(() => ({}) as Record<string, string | null>)
+      : {};
+    return photos.map((f) => ({
+      id: f.id,
+      source: "drive" as const,
+      isVideo: false,
+      previewUrl: thumbs[f.id] ?? null,
+      fileUrl: null,
+      note: f.name,
+    }));
+  }
+
+  function missedNote(picked: number, done: number, noun: string) {
+    const missed = picked - done;
+    if (missed <= 0) return null;
+    return missed === picked
+      ? `Couldn't read ${picked === 1 ? `that ${noun}` : `those ${noun}s`}. Try again, or pick a different one.`
+      : `Couldn't read ${missed} of your ${picked} ${noun}s. The rest are below.`;
+  }
+
+  async function scanPhotos(picks: CreatorMediaItem[]) {
+    const first = picks[0];
+    if (!first) return;
+    const ids = picks.map((p) => p.id);
     setScanning(true);
+    setScanProgress(ids.length === 1 ? "Looking at your photo…" : `Looking at ${ids.length} photos…`);
     setError(null);
     try {
-      const res = driveFolderId
-        ? await scanAgentDrivePhotos({ data: { agentId, folderId: driveFolderId, maxPhotos: 3 } })
-        : await scanAgentLibraryPhotos({ data: { agentId, maxPhotos: 3 } });
-      if (!res.suggestions.length) {
-        setError("No new unused photos found right now.");
-      } else {
-        for (const s of res.suggestions) {
-          await logPhotoScanToChat({
-            data: {
-              agentId,
-              suggestedPost: s.suggestedPost,
-              source: s.source,
-              sourceId: s.fileId,
-              thumbnailUrl: s.thumbnailUrl,
-              fileName: s.fileName,
-              textOverlaySuggestions: s.textOverlaySuggestions,
-            },
-          });
-        }
-        loadMessages();
+      const res =
+        first.source === "drive" && driveFolderId
+          ? await scanAgentDrivePhotos({
+              data: { agentId, folderId: driveFolderId, maxPhotos: ids.length, onlyFileIds: ids },
+            })
+          : await scanAgentLibraryPhotos({ data: { agentId, maxPhotos: ids.length, onlyFileIds: ids } });
+      for (const s of res.suggestions) {
+        await logPhotoScanToChat({
+          data: {
+            agentId,
+            suggestedPost: s.suggestedPost,
+            source: s.source,
+            sourceId: s.fileId,
+            thumbnailUrl: s.thumbnailUrl,
+            fileName: s.fileName,
+            textOverlaySuggestions: s.textOverlaySuggestions,
+          },
+        });
       }
+      setError(missedNote(ids.length, res.suggestions.length, "photo"));
+      if (res.suggestions.length) loadMessages();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
       setScanning(false);
+      setScanProgress(null);
     }
   }
 
-  // "Scan my videos" on the Reels tab (2026-11-14) — per Mike, twice over:
-  // he hit "Claude can't read" a video through the Rescan button (fixed
-  // separately in PostCard below), then asked directly for Reels to get
-  // the same scan-and-write-content treatment Scan My Photos already has,
-  // for short-form video instead of a still photo. Library only for now
-  // (see listAgentScannableVideos in marketing.ts for why not Drive yet).
-  // Unlike scanPhotos above, this can't be one server round trip — frame
-  // extraction has to happen here in the browser (extractVideoFrames),
-  // since Claude's vision API reads images, not video, and this server has
-  // no video decoder to sample frames itself. One video failing to extract
-  // or caption doesn't stop the rest — each is independent.
-  async function scanVideos() {
+  // Frames are pulled out in the browser (extractVideoFrames): the writing
+  // service reads images, not video. One video failing doesn't stop the rest.
+  async function scanVideos(picks: CreatorMediaItem[]) {
     setScanningVideos(true);
     setError(null);
+    let done = 0;
     try {
-      const res = await listAgentScannableVideos({ data: { agentId, maxVideos: 3 } });
-      if (!res.videos.length) {
-        setError("No new unused short-form videos found in the Media Library right now.");
-        return;
-      }
-      let loggedAny = false;
-      for (const v of res.videos) {
+      for (const [i, v] of picks.entries()) {
+        if (!v.fileUrl) continue;
+        setScanProgress(picks.length === 1 ? "Watching your video…" : `Watching video ${i + 1} of ${picks.length}…`);
         try {
-          const frames = await extractVideoFrames(v.url, 5);
+          const frames = await extractVideoFrames(v.fileUrl, 5);
           const caption = await captionVideoFrames({ data: { agentId, frames, mediaId: v.id } });
           await logPhotoScanToChat({
             data: {
@@ -2771,22 +2817,22 @@ function ChatHub({
               source: "library",
               sourceId: v.id,
               thumbnailUrl: `data:image/jpeg;base64,${frames[0]}`,
-              fileName: v.fileName,
+              fileName: v.id,
               textOverlaySuggestions: caption.textOverlaySuggestions,
               mediaType: "video",
-              mediaUrl: v.url,
+              mediaUrl: v.fileUrl,
             },
           });
-          loggedAny = true;
-        } catch (e) {
-          setError(e instanceof Error ? e.message : String(e));
+          done++;
+        } catch {
+          // counted as missed below
         }
       }
-      if (loggedAny) loadMessages();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError(missedNote(picks.length, done, "video"));
+      if (done) loadMessages();
     } finally {
       setScanningVideos(false);
+      setScanProgress(null);
     }
   }
 
@@ -2796,10 +2842,8 @@ function ChatHub({
           say What Kind Of Content Do You Want To Create?" */}
       <h3 className="font-display text-sm font-semibold">What Kind Of Content Do You Want To Create?</h3>
       <p className="mt-1 text-xs text-muted-foreground">
-        Each tab below is its own thread, grounded in your Voice DNA — brainstorm in Idea Factory, ask for an email or a
-        video script, get local Reel ideas, scan your photos, or build a multi-slide Carousel. Everything here is a
-        draft until you save it as a post. Tap the mic and just talk — that's the fastest way to feed your Marketing
-        Dude.
+        Make one piece at a time, written in your voice. Pick a tab, then pick the photo or video you want it built
+        from. Everything here is a draft until you save it as a post.
       </p>
 
       {/* REDESIGNED 2026-11-15 per Mike, off a screenshot of this wrapping
@@ -2814,44 +2858,64 @@ function ChatHub({
           moved to its own tidy row underneath instead of competing for
           space with the tabs. */}
       <div
+        role="tablist"
+        aria-label="Content type"
         className="mt-4 flex items-center gap-1 overflow-x-auto rounded-full border border-border bg-glass p-1 [&::-webkit-scrollbar]:hidden"
         style={{ scrollbarWidth: "none" }}
       >
-        {(["post", "email", "video_script", "reels", "photo_scan"] as ChatMode[]).map((m) => (
-          <button
-            key={m}
-            onClick={() => {
-              setShowCarousel(false);
-              setMode(m);
-            }}
-            className={`shrink-0 whitespace-nowrap rounded-full px-4 py-1.5 text-sm font-medium transition-colors ${
-              !showCarousel && mode === m
-                ? "bg-secondary text-foreground"
-                : "text-muted-foreground hover:text-foreground"
-            }`}
-          >
-            {CHAT_MODE_LABELS[m]}
-          </button>
-        ))}
-        {/* Unlocked 2026-12-06 — see individual-posts-hub-scoping.md: both
-            formats confirmed 2026-12-01 (default to each agent's own brand
-            kit, no hand-designed template needed), so this is no longer
-            blocked on anything from Mike. */}
-        <button
-          onClick={() => setShowCarousel(true)}
-          className={`shrink-0 whitespace-nowrap rounded-full px-4 py-1.5 text-sm font-medium transition-colors ${
-            showCarousel ? "bg-secondary text-foreground" : "text-muted-foreground hover:text-foreground"
-          }`}
-        >
-          Carousel
-        </button>
+        {/* Media-first tabs lead; Idea Factory sits last as the least used
+            (Mike 2026-12-13). Carousel is its own panel, not a chat thread. */}
+        {(["photo_scan", "reels", "carousel", "email", "video_script", "post"] as const).map((m) => {
+          const active = m === "carousel" ? showCarousel : !showCarousel && mode === m;
+          return (
+            <button
+              key={m}
+              role="tab"
+              aria-selected={active}
+              onClick={() => {
+                if (m === "carousel") {
+                  setShowCarousel(true);
+                } else {
+                  setShowCarousel(false);
+                  setMode(m);
+                }
+              }}
+              className={`shrink-0 whitespace-nowrap rounded-full px-4 py-1.5 text-sm font-medium transition-colors ${
+                active ? "bg-secondary text-foreground" : "text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              {m === "carousel" ? "Carousel" : CHAT_MODE_LABELS[m]}
+            </button>
+          );
+        })}
       </div>
+      <p className="mt-3 text-sm text-muted-foreground">{CHAT_MODE_HINTS[showCarousel ? "carousel" : mode]}</p>
 
       {showCarousel ? (
         <CarouselCreatorPanel agentId={agentId} onSaved={onSavedPost} />
       ) : (
         <>
-          <div className="mt-2 flex justify-end">
+          {(mode === "photo_scan" || mode === "reels") && (
+            <CreatorMediaPicker
+              key={`${agentId}-${mode}`}
+              kind={mode === "reels" ? "video" : "photo"}
+              loadLibrary={() => loadLibraryPicks(mode === "reels" ? "video" : "photo")}
+              loadDrive={mode === "photo_scan" && driveFolderId ? loadDrivePicks : undefined}
+              onScan={mode === "reels" ? scanVideos : scanPhotos}
+              busy={scanning || scanningVideos}
+              progress={scanProgress}
+            />
+          )}
+          {error && (mode === "photo_scan" || mode === "reels") && (
+            <p role="alert" className="mt-2 rounded-lg bg-destructive px-2 py-1 text-xs text-white">
+              {error}
+            </p>
+          )}
+
+          <div className="mt-4 flex items-center justify-between gap-2">
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+              {mode === "photo_scan" ? "Your scanned photos" : mode === "reels" ? "Your Reels and ideas" : "Your drafts"}
+            </span>
             {messages !== null &&
               messages.length > 0 &&
               (confirmingClear ? (
@@ -2880,11 +2944,15 @@ function ChatHub({
               ))}
           </div>
 
-          <div className="mt-4 max-h-[420px] min-h-[160px] space-y-3 overflow-y-auto rounded-2xl border border-border bg-background/40 p-4">
+          <div className="mt-2 max-h-[420px] min-h-[120px] space-y-3 overflow-y-auto rounded-2xl border border-border bg-background/40 p-4">
             {messages === null && <p className="text-sm text-muted-foreground">Loading your thread…</p>}
             {messages !== null && messages.length === 0 && (
               <p className="text-sm text-muted-foreground">
-                Nothing here yet — say what you want made, or switch to "Scan my photos" below.
+                {mode === "photo_scan"
+                  ? "Nothing scanned yet. Pick a photo above and your caption shows up here."
+                  : mode === "reels"
+                    ? "Nothing here yet. Pick a video above and your Reel shows up here."
+                    : "Nothing here yet. Say what you want made below."}
               </p>
             )}
             {(messages ?? []).map((m) => (
@@ -2893,34 +2961,14 @@ function ChatHub({
             <div ref={bottomRef} />
           </div>
 
-          {error && <p className="mt-2 text-xs rounded bg-destructive px-1.5 py-0.5 text-white">{error}</p>}
+          {error && mode !== "photo_scan" && mode !== "reels" && (
+            <p role="alert" className="mt-2 rounded-lg bg-destructive px-2 py-1 text-xs text-white">
+              {error}
+            </p>
+          )}
 
-          {mode === "photo_scan" ? (
-            <div className="mt-3">
-              <Button onClick={scanPhotos} disabled={scanning}>
-                {scanning ? "Scanning…" : "Scan my photos"}
-              </Button>
-            </div>
-          ) : (
+          {mode === "photo_scan" ? null : (
             <div className="mt-3 space-y-2">
-              {/* Added 2026-11-14 per Mike: "the reels section has to have the
-                  ability to scan videos and create the text from it based on
-                  what they are doing in video... just like scan your photos
-                  works now." Sits above the normal chat input rather than
-                  replacing it — brainstorming reel ideas by chatting and
-                  scanning an actual filmed video are two different ways into
-                  this same tab, not alternatives to each other. */}
-              {mode === "reels" && (
-                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-dashed border-border bg-background/40 px-3 py-2">
-                  <p className="text-xs text-muted-foreground">
-                    Or let your Marketing Dude watch a short-form video you haven't used yet and write the idea straight
-                    from what's actually happening in it.
-                  </p>
-                  <Button variant="secondary" onClick={scanVideos} disabled={scanningVideos}>
-                    {scanningVideos ? "Watching…" : "Scan my videos"}
-                  </Button>
-                </div>
-              )}
               {/* Quick-pick template emails (2026-12-10) per Mike: "also for
                   the indivudal content section also make the email category
                   have a selection of one of these options, or type in their
@@ -3017,7 +3065,7 @@ function ChatHub({
                       : mode === "video_script"
                         ? "What's the video about"
                         : mode === "reels"
-                          ? "I need reel ideas for…"
+                          ? "No video yet? Ask for reel ideas…"
                           : "What's on your mind"}
                 </span>
                 <MicButton value={draft} onChange={setDraft} />

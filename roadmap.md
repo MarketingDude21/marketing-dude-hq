@@ -9,3 +9,5 @@
 - [x] Banners: enforce edge margin, light/dark and logo-on-every-banner rules for YouTube + Facebook; verify by generating and downloading each as a user
 - [x] Banners: add LinkedIn banner (same rules)
 - [x] Reset the QA test account (qaqctest@mailinator.com) after banner testing
+- [x] Monthly run: always build 2 carousels (pick the 2 best photos), per Mike 2026-12-13
+- [ ] Monthly run: Market Update email every month or quarterly — waiting on Mike's answer (quarterly today)

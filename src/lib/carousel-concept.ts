@@ -26,3 +26,8 @@ export function replaceCarouselMetadata(
   }
   return { ...metadata, carousel_slides: slides };
 }
+// Every month always gets its full set of carousels: ask for every open slot,
+// limited only by how many unused photos there are to choose from.
+export function carouselPickCount(openSlots: number, unusedPhotos: number): number {
+  return Math.max(0, Math.min(openSlots, unusedPhotos));
+}

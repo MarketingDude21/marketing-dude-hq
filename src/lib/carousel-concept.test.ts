@@ -26,3 +26,15 @@ describe("carousel concept replacement", () => {
     }
   });
 });
+describe("carouselPickCount", () => {
+  it("always asks for both of the month's 2 carousels when photos are available", async () => {
+    const { carouselPickCount } = await import("./carousel-concept");
+    expect(carouselPickCount(2, 10)).toBe(2);
+    expect(carouselPickCount(1, 10)).toBe(1);
+  });
+  it("asks for only as many as there are unused photos", async () => {
+    const { carouselPickCount } = await import("./carousel-concept");
+    expect(carouselPickCount(2, 1)).toBe(1);
+    expect(carouselPickCount(2, 0)).toBe(0);
+  });
+});

@@ -7,6 +7,7 @@ import type { TablesInsert } from "@/integrations/supabase/types";
 // captionPhotoInVoice below share one definition of the 4 tone labels
 // instead of two that could quietly drift apart.
 import type { BrandBioTone } from "@/lib/voice-dna";
+import { carouselPickCount } from "@/lib/carousel-concept";
 import { CLAUDE_NO_PRETHINKING, claudeTokenBudget, parseMonthInfo, resumableContent } from "@/lib/claude-options";
 
 // ============================================================================
@@ -4892,7 +4893,7 @@ export const sendAgentChatMessage = createServerFn({ method: "POST" })
         // search-then-write turn needs more response budget than pure text
         // generation, same reasoning as the video-script bump in
         // generateMonthlyBatch above.
-        max_tokens: 1800,
+        max_tokens: claudeTokenBudget(1800, true),
         system: systemPrompt,
         messages: claudeMessages,
         tools: [WEB_SEARCH_TOOL],
@@ -9685,58 +9686,72 @@ export const pickMonthlyCarouselCandidates = createServerFn({ method: "POST" })
         .order("created_at", { ascending: true })
         .limit(60);
       if (error) throw new Error(supabaseErrorMessage(error, "Something went wrong saving this."));
-      const pool = (photos ?? []).filter((p) => p.url && !excludeIds.has(p.id)).slice(0, CAROUSEL_AUTOPICK_POOL);
+      const candidates = (photos ?? []).filter((p) => p.url && !excludeIds.has(p.id)).slice(0, CAROUSEL_AUTOPICK_POOL);
+      // FIXED 2026-12-13 — photos the model can't read (HEIC and the like) used
+      // to be dropped from what it was shown but kept in this list, so "photo 3"
+      // in its answer could point at a different photo than the one it saw.
+      // The pool is now exactly the photos it is shown, in the same order.
+      const pool = (
+        await Promise.all(
+          candidates.map(async (p) => {
+            try {
+              const imgRes = await fetch(p.url as string);
+              if (!imgRes.ok) return null;
+              const arrayBuffer = await imgRes.arrayBuffer();
+              const contentType = imgRes.headers.get("content-type") || "image/jpeg";
+              if (!CLAUDE_SUPPORTED_IMAGE_TYPES.includes(contentType)) return null;
+              return {
+                ...p,
+                block: {
+                  type: "image" as const,
+                  source: {
+                    type: "base64" as const,
+                    media_type: contentType as "image/jpeg" | "image/png" | "image/gif" | "image/webp",
+                    data: Buffer.from(arrayBuffer).toString("base64"),
+                  },
+                },
+              };
+            } catch {
+              return null;
+            }
+          }),
+        )
+      ).filter((p): p is NonNullable<typeof p> => p !== null);
       if (!pool.length) return { picks: [], remaining };
 
+      // Per Mike 2026-12-13: every month always gets its full set of carousels.
+      const wanted = carouselPickCount(remaining, pool.length);
       const photoNotes = pool
         .map((p, i) => (p.notes ? `Photo ${i + 1} — agent's own note: "${p.notes}"` : null))
         .filter(Boolean)
         .join("\n");
 
       const prompt =
-        `You're deciding which of ${personLabel}'s own photos (if any) would make a genuinely great Instagram/Facebook CAROUSEL — a single photo repeated behind 4-6 slides, with only the on-image text changing each slide (a tip list, a short step-by-step, a myth-vs-fact, "signs you need an agent," that kind of thing).\n\n` +
-        `This format ONLY works well when a photo's content genuinely supports breaking one idea into several distinct points — most everyday photos (a simple posed headshot, a casual snapshot with nothing to teach) are better off as a normal single-caption post instead. Be honest and picky: picking 0 or 1 is completely fine if nothing in this batch truly earns it. Never force a carousel onto a photo that doesn't support one.\n\n` +
+        `You're choosing which of ${personLabel}'s own photos will become this month's Instagram/Facebook CAROUSELS — a single photo repeated behind 4-6 slides, with only the on-image text changing each slide (a tip list, a short step-by-step, a myth-vs-fact, "signs you need an agent," that kind of thing).\n\n` +
+        `This format works best when a photo's content supports breaking one idea into several distinct points. Favor those photos. When no photo is a perfect fit, still choose the strongest ones and build the carousel around an idea that honestly suits what the photo shows.\n\n` +
         `VOICE DNA:\n${voiceDna ?? "Warm, authentic, conversational. Sounds like a real person."}\n\n` +
         `${toneLine}\n\n` +
         `You're looking at ${pool.length} numbered photos, in order, for ${agentCity ?? "their market"}.\n${photoNotes}\n\n` +
-        `Pick up to ${remaining} of these photos (fewer or zero is fine) that deserve the carousel treatment. For each one you pick, write its full carousel: an overall post caption (1-3 sentences, same voice/rules as any other post: no hyphens, no corporate language, no AI-tell phrases) and 4-6 short slide lines.\n\n` +
+        `Pick exactly ${wanted} of these photos, the ${wanted} best suited to the carousel treatment. Every month needs ${wanted}, so never return fewer. For each one you pick, write its full carousel: an overall post caption (1-3 sentences, same voice/rules as any other post: no hyphens, no corporate language, no AI-tell phrases) and 4-6 short slide lines.\n\n` +
         `${CAROUSEL_STRUCTURE_INSTRUCTION}\n\n` +
         (learnedFeedback ?? "") +
         EMOTIONAL_INTELLIGENCE_CHECK +
         `\n\nRespond with ONLY raw JSON, no markdown fences, no commentary, in exactly this shape:\n` +
         `{"selections":[{"photoNumber":2,"caption":"...","slides":["...","...","...","..."]}]}\n` +
-        `"selections" can be an empty array. "photoNumber" is 1-indexed, matching the numbered photos above.`;
+        `"selections" must hold exactly ${wanted} ${wanted === 1 ? "entry" : "entries"}, each for a different photo. "photoNumber" is 1-indexed, matching the numbered photos above.`;
 
       let raw = "";
       // Same "one free retry on a genuinely empty response" pattern used
       // elsewhere in this file (captionVideoFramesInVoice, generateCarouselSlides).
       for (let attempt = 0; attempt < 2 && !raw; attempt++) {
-        const imageBlocks = await Promise.all(
-          pool.map(async (p) => {
-            const imgRes = await fetch(p.url as string);
-            if (!imgRes.ok) return null;
-            const arrayBuffer = await imgRes.arrayBuffer();
-            const contentType = imgRes.headers.get("content-type") || "image/jpeg";
-            if (!CLAUDE_SUPPORTED_IMAGE_TYPES.includes(contentType)) return null;
-            return {
-              type: "image" as const,
-              source: {
-                type: "base64" as const,
-                media_type: contentType as "image/jpeg" | "image/png" | "image/gif" | "image/webp",
-                data: Buffer.from(arrayBuffer).toString("base64"),
-              },
-            };
-          }),
-        );
-        const validBlocks = imageBlocks.filter((b): b is NonNullable<(typeof imageBlocks)[number]> => b !== null);
-        if (!validBlocks.length) break;
+        const validBlocks = pool.map((p) => p.block);
         const res = await fetch("https://api.anthropic.com/v1/messages", {
           method: "POST",
           headers: { "Content-Type": "application/json", "x-api-key": anthropicKey, "anthropic-version": "2023-06-01" },
           body: JSON.stringify({
             model: "claude-sonnet-5-5",
             thinking: CLAUDE_NO_PRETHINKING,
-            max_tokens: 1200,
+            max_tokens: 2400,
             messages: [{ role: "user", content: [...validBlocks, { type: "text", text: prompt }] }],
           }),
         });

@@ -10657,41 +10657,51 @@ async function autoBuildMonthlyCarousels(agentId: string, month: string): Promis
     if (!result.picks.length) {
       return result.remaining <= 0
         ? "This month's 2 carousels are already built."
-        : "No unused photos were a strong enough fit for a carousel this month.";
+        : "Carousels couldn't be built this time — there may be no unused photos left. Upload more photos, then scan again.";
     }
     let built = 0;
+    let failedReason = "";
     for (const pick of result.picks) {
-      const composed: CarouselSlide[] = [];
-      for (let i = 0; i < pick.slides.length; i++) {
-        const blob = await compositeTextOnPhoto(
-          pick.url,
-          // widthPct: 92 — same wider default as the manual Carousel
-          // Creator above, for the same reason (auto-picked single caption).
-          [{ text: pick.slides[i]!, xPct: 50, yPct: 85, fontScale: 1.1, widthPct: 92 }],
-          "box",
-        );
-        const { path, token } = await createMediaUploadUrl({
-          data: { agentId, fileName: `carousel-slide-${i + 1}.jpg` },
+      // One photo that can't be built must not cost the month its other carousel.
+      try {
+        const composed: CarouselSlide[] = [];
+        for (let i = 0; i < pick.slides.length; i++) {
+          const blob = await compositeTextOnPhoto(
+            pick.url,
+            // widthPct: 92 — same wider default as the manual Carousel
+            // Creator above, for the same reason (auto-picked single caption).
+            [{ text: pick.slides[i]!, xPct: 50, yPct: 85, fontScale: 1.1, widthPct: 92 }],
+            "box",
+          );
+          const { path, token } = await createMediaUploadUrl({
+            data: { agentId, fileName: `carousel-slide-${i + 1}.jpg` },
+          });
+          const { error: uploadErr } = await supabase.storage.from("media").uploadToSignedUrl(path, token, blob);
+          if (uploadErr) throw uploadErr;
+          const { data: pub } = supabase.storage.from("media").getPublicUrl(path);
+          composed.push({ text: pick.slides[i]!, imageUrl: pub.publicUrl, mediaId: pick.mediaId });
+        }
+        await saveCarouselPost({
+          data: {
+            agentId,
+            month,
+            topic: pick.caption.slice(0, 60) || "Carousel",
+            caption: pick.caption,
+            format: "repeated-photo",
+            slides: composed,
+            sourceMediaId: pick.mediaId,
+          },
         });
-        const { error: uploadErr } = await supabase.storage.from("media").uploadToSignedUrl(path, token, blob);
-        if (uploadErr) throw uploadErr;
-        const { data: pub } = supabase.storage.from("media").getPublicUrl(path);
-        composed.push({ text: pick.slides[i]!, imageUrl: pub.publicUrl, mediaId: pick.mediaId });
+        built++;
+      } catch (e) {
+        failedReason = e instanceof Error ? e.message : String(e);
       }
-      await saveCarouselPost({
-        data: {
-          agentId,
-          month,
-          topic: pick.caption.slice(0, 60) || "Carousel",
-          caption: pick.caption,
-          format: "repeated-photo",
-          slides: composed,
-          sourceMediaId: pick.mediaId,
-        },
-      });
-      built++;
     }
-    return `Auto-built ${built} carousel${built === 1 ? "" : "s"} from your photos — review ${built === 1 ? "it" : "them"} below.`;
+    if (built === 0) return `Carousel auto-build failed: ${failedReason}`;
+    return (
+      `Auto-built ${built} carousel${built === 1 ? "" : "s"} from your photos — review ${built === 1 ? "it" : "them"} below.` +
+      (failedReason ? ` One more couldn't be built (${failedReason}) — scan again to fill it.` : "")
+    );
   } catch (e) {
     return `Carousel auto-build failed: ${e instanceof Error ? e.message : String(e)}`;
   }

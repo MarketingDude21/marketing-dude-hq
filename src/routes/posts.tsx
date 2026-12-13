@@ -11,12 +11,12 @@ import { AgentScopedPage, OnboardingGate, PostsTab } from "@/routes/marketing";
 export const Route = createFileRoute("/posts")({
   head: () => ({
     meta: [
-      { title: "Individual Content — Your Marketing Dude" },
+      { title: "Content Creator — Your Marketing Dude" },
       {
         name: "description",
         content: "Draft and save one social post, email, video script, or photo scan at a time, in your voice.",
       },
-      { property: "og:title", content: "Individual Content — Your Marketing Dude" },
+      { property: "og:title", content: "Content Creator — Your Marketing Dude" },
       {
         property: "og:description",
         content: "Draft and save one social post, email, video script, or photo scan at a time, in your voice.",
@@ -42,7 +42,7 @@ export const Route = createFileRoute("/posts")({
 function PostsPage() {
   return (
     <AgentScopedPage
-      title="Individual Content"
+      title="Content Creator"
       tagline="Draft and save one post, email, or script at a time, in your voice."
     >
       {({ agentId, isAdmin }) => (

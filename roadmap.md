@@ -29,3 +29,10 @@
 - [x] Carousel: slide text stays inside the slide (slides built at 4:5), and slide edits work, per Mike 2026-12-13
 - [x] Email cards: make the edit button visible (was hidden under "Feedback"); original: add a way to edit the email text, per Mike 2026-12-13
 - [x] Carousel slide editor: live preview when the style or text changes, per Mike 2026-12-13
+
+- [x] Emails: gratitude sign-off, festive holiday emails, varied subject lines (Mike 2026-12-13)
+- [x] Emails: monthly emails for realtors and lenders only
+- [x] Rename "Individual Content" to "Content Creator" everywhere
+- [x] Content Creator: email offers the 4 templates + Custom (type or talk)
+- [ ] Local newsletter: local images with cited source (replace Unsplash) — waiting on Mike's choice of photo source
+- [x] Check every generator reads the whole My Brand profile and learned feedback; report gaps + suggestions

@@ -183,7 +183,7 @@ function StepsChecklist({ agentId }: { agentId: string }) {
           <StepRow
             stepNumber={3}
             title="Create your first month's content"
-            description="Once your photos are uploaded, your team generates your first month's content, and Create My Monthly Content + Individual Content both unlock."
+            description="Once your photos are uploaded, your team generates your first month's content, and Create My Monthly Content + Content Creator both unlock."
             done={progress.contentCreated}
             locked={!progress.step2Photos}
             lockedNote="Upload your photos first."

@@ -69,6 +69,7 @@ import {
   listAgentChatMessages,
   sendAgentChatMessage,
   generateTemplateEmail,
+  getEmailTemplateAccess,
   clearAgentChatThread,
   saveChatMessageAsPost,
   logPhotoScanToChat,
@@ -2532,7 +2533,28 @@ function ChatHub({
   const [generatingTemplate, setGeneratingTemplate] = useState<
     "local_letter" | "holiday_greeting" | "market_update" | null
   >(null);
-  const [newsReactionArmed, setNewsReactionArmed] = useState(false);
+  // Email offers five choices: the four monthly templates plus Custom.
+  type EmailChoice = "local_letter" | "holiday_greeting" | "market_update" | "news_reaction" | "custom";
+  const [emailChoice, setEmailChoice] = useState<EmailChoice | null>(null);
+  const [emailAccess, setEmailAccess] = useState<{ templates: boolean; holiday: string | null } | null>(null);
+  const newsReactionArmed = mode === "email" && emailChoice === "news_reaction";
+  useEffect(() => {
+    let cancelled = false;
+    setEmailChoice(null);
+    setEmailAccess(null);
+    getEmailTemplateAccess({ data: { agentId } })
+      .then((a) => {
+        if (cancelled) return;
+        setEmailAccess(a);
+        if (!a.templates) setEmailChoice("custom");
+      })
+      .catch(() => {
+        if (!cancelled) setEmailAccess({ templates: true, holiday: null });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [agentId]);
   const [error, setError] = useState<string | null>(null);
   // Two-step inline confirm for "Clear thread" rather than a browser
   // confirm() popup, matching this app's own style elsewhere — not gated
@@ -2566,7 +2588,7 @@ function ChatHub({
     // starts blank too.
     setDraft("");
     setError(null);
-    setNewsReactionArmed(false);
+    setEmailChoice((c) => (emailAccess?.templates === false ? "custom" : c === "news_reaction" ? null : c));
     loadMessages();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [agentId, mode]);
@@ -2591,7 +2613,7 @@ function ChatHub({
 
   async function send() {
     const text = draft.trim();
-    if (!text) return;
+    if (!text && !newsReactionArmed) return;
     setSending(true);
     setError(null);
     setDraft("");
@@ -2600,8 +2622,10 @@ function ChatHub({
         // Armed by the "News Reaction" quick-pick button below — this Send
         // carries the typed headline/topic into the structured master
         // prompt instead of the generic free-form email chat.
-        await generateTemplateEmail({ data: { agentId, template: "news_reaction", topic: text } });
-        setNewsReactionArmed(false);
+        await generateTemplateEmail({
+          data: { agentId, template: "news_reaction", ...(text ? { topic: text } : {}) },
+        });
+        setEmailChoice("custom");
       } else {
         await sendAgentChatMessage({ data: { agentId, mode, message: text } });
       }
@@ -2620,6 +2644,7 @@ function ChatHub({
     setError(null);
     try {
       await generateTemplateEmail({ data: { agentId, template } });
+      setEmailChoice("custom");
       loadMessages();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -2855,46 +2880,90 @@ function ChatHub({
                   plain free-form box underneath is untouched — "type their
                   own concept" still just works exactly as it did before. */}
               {mode === "email" && (
-                <div className="flex flex-wrap items-center gap-2 rounded-xl border border-dashed border-border bg-background/40 px-3 py-2">
-                  <p className="w-full text-xs text-muted-foreground">
-                    Or have your Marketing Dude write one of these straight away:
+                <div className="rounded-xl border border-border bg-background/40 p-3">
+                  <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                    What kind of email?
                   </p>
-                  <Button
-                    variant="secondary"
-                    onClick={() => runTemplate("local_letter")}
-                    disabled={generatingTemplate !== null}
-                  >
-                    {generatingTemplate === "local_letter" ? "Writing…" : "The Local Letter"}
-                  </Button>
-                  <Button
-                    variant="secondary"
-                    onClick={() => runTemplate("holiday_greeting")}
-                    disabled={generatingTemplate !== null}
-                  >
-                    {generatingTemplate === "holiday_greeting" ? "Writing…" : "Holiday Greeting"}
-                  </Button>
-                  <Button
-                    variant="secondary"
-                    onClick={() => runTemplate("market_update")}
-                    disabled={generatingTemplate !== null}
-                  >
-                    {generatingTemplate === "market_update" ? "Writing…" : "Market Update"}
-                  </Button>
-                  <Button
-                    variant={newsReactionArmed ? "primary" : "secondary"}
-                    onClick={() => setNewsReactionArmed((v) => !v)}
-                    disabled={generatingTemplate !== null}
-                  >
-                    {newsReactionArmed ? "News Reaction — type the headline below" : "News Reaction"}
-                  </Button>
+                  <div className="mt-2 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                    {(
+                      [
+                        {
+                          id: "local_letter",
+                          title: "The Local Letter",
+                          blurb: "What's new and worth doing around town this month.",
+                          template: true,
+                        },
+                        {
+                          id: "holiday_greeting",
+                          title: "Holiday Greeting",
+                          blurb: emailAccess?.holiday
+                            ? `A festive ${emailAccess.holiday} note of thanks.`
+                            : "A festive note of thanks for this month's holiday.",
+                          template: true,
+                        },
+                        {
+                          id: "market_update",
+                          title: "Market Update",
+                          blurb: "The latest local numbers, explained like a friend would.",
+                          template: true,
+                        },
+                        {
+                          id: "news_reaction",
+                          title: "News Reaction",
+                          blurb: "What a big headline really means for homeowners.",
+                          template: true,
+                        },
+                        {
+                          id: "custom",
+                          title: "Custom",
+                          blurb: "Tell me what you want to create. Type it or talk it.",
+                          template: false,
+                        },
+                      ] as { id: EmailChoice; title: string; blurb: string; template: boolean }[]
+                    )
+                      .filter((o) => !o.template || emailAccess?.templates !== false)
+                      .map((o) => (
+                        <button
+                          key={o.id}
+                          onClick={() => setEmailChoice(o.id)}
+                          disabled={generatingTemplate !== null || sending}
+                          aria-pressed={emailChoice === o.id}
+                          className={`rounded-xl border px-3 py-2 text-left transition-colors disabled:opacity-60 ${
+                            emailChoice === o.id
+                              ? "border-primary bg-primary/10"
+                              : "border-border bg-glass hover:bg-secondary"
+                          }`}
+                        >
+                          <span className="block text-sm font-semibold">{o.title}</span>
+                          <span className="mt-0.5 block text-xs text-muted-foreground">{o.blurb}</span>
+                        </button>
+                      ))}
+                  </div>
+                  {emailAccess?.templates === false && (
+                    <p className="mt-2 text-xs text-muted-foreground">
+                      The four ready-made emails are written for realtors and lenders. Custom writes any email in your
+                      voice.
+                    </p>
+                  )}
+                  {(emailChoice === "local_letter" ||
+                    emailChoice === "holiday_greeting" ||
+                    emailChoice === "market_update") && (
+                    <div className="mt-3">
+                      <Button onClick={() => runTemplate(emailChoice)} disabled={generatingTemplate !== null}>
+                        {generatingTemplate !== null ? "Writing… this can take a minute" : "Write this email"}
+                      </Button>
+                    </div>
+                  )}
                 </div>
               )}
+              {(mode !== "email" || emailChoice === "custom" || emailChoice === "news_reaction") && (
+                <>
               <div className="flex items-center justify-between">
                 <span className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
                   {newsReactionArmed
-                    ? "What's the news headline or topic"
+                    ? "The headline or topic (leave empty and I'll pick this week's biggest story)"
                     : mode === "email"
-                      ? "What's the email about"
+                      ? "What's the point of this email?"
                       : mode === "video_script"
                         ? "What's the video about"
                         : mode === "reels"
@@ -2910,13 +2979,17 @@ function ChatHub({
                 placeholder={
                   newsReactionArmed
                     ? "Paste or describe the headline — e.g. the Fed just cut interest rates…"
-                    : "Talk to your Marketing Dude…"
+                    : mode === "email"
+                      ? "Tell me what you want to create, or what to change in the draft above…"
+                      : "Talk to your Marketing Dude…"
                 }
                 className="min-h-[60px] w-full rounded-xl border border-border bg-glass px-3 py-2 text-sm outline-none"
               />
-              <Button onClick={send} disabled={sending || !draft.trim()}>
+              <Button onClick={send} disabled={sending || (!draft.trim() && !newsReactionArmed)}>
                 {sending ? "Writing…" : newsReactionArmed ? "Write News Reaction" : "Send"}
               </Button>
+                </>
+              )}
             </div>
           )}
         </>

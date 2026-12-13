@@ -9,7 +9,12 @@ import { z } from "zod";
 // instead of two that could quietly drift apart.
 import type { BrandBioTone } from "@/lib/voice-dna";
 import { carouselPickCount } from "@/lib/carousel-concept";
-import { marketUpdateDueThisMonth } from "@/lib/monthly-emails";
+import {
+  emailAudienceRole,
+  emailCraftRules,
+  marketUpdateDueThisMonth,
+  monthlyEmailAudience,
+} from "@/lib/monthly-emails";
 import { mediaToRelease } from "@/lib/media-release";
 import { renderWidthPct, toRenderPosition } from "@/lib/overlay-render-position";
 import { musicTrackClips, musicTrackPath } from "@/lib/music-samples";
@@ -4358,6 +4363,16 @@ function brandContextAddendum(voiceAnswers: unknown): string | null {
     );
   }
 
+  const info = (voiceAnswers as { businessInfo?: { contactCta?: unknown; website?: unknown } }).businessInfo;
+  const contactCta = typeof info?.contactCta === "string" ? info.contactCta.trim() : "";
+  const website = typeof info?.website === "string" ? info.website.trim() : "";
+  if (contactCta || website) {
+    parts.push(
+      "HOW PEOPLE REACH THEM (from My Brand — use only when a piece genuinely needs a way to get in touch, in these words, never invented contact details):\n" +
+        [contactCta, website ? `Website: ${website}` : ""].filter(Boolean).join("\n"),
+    );
+  }
+
   const scanTitle = typeof va.websiteScan?.title === "string" ? va.websiteScan.title.trim() : "";
   const scanDescription = typeof va.websiteScan?.description === "string" ? va.websiteScan.description.trim() : "";
   if (scanTitle || scanDescription) {
@@ -4458,7 +4473,7 @@ async function fetchLearnedFeedback(agentId: string): Promise<string> {
     .in("rating", ["flagged", "rewritten", "edited"])
     .not("notes", "is", null)
     .order("created_at", { ascending: false })
-    .limit(8);
+    .limit(20);
   if (error || !data?.length) return "";
   const lines = data.map((r) => `- ${r.notes}`).filter((l) => l.trim() !== "-");
   if (!lines.length) return "";
@@ -4523,6 +4538,7 @@ function buildContentPrompt(
       `VOICE DNA:\n${voiceDna}\n\n` +
       `EMAIL GOAL:\n${input.goal}${extra}\n\n` +
       "Write this email in the voice above, to ONE person, not an audience — like a personal note, not a newsletter blast. Open with a scene or a pain point, never a summary. NO hyphens, including in compound modifiers (well known, not well-known). NO corporate language. NO AI-tell phrases. Standard capitalization always." +
+      emailCraftRules(agentName) +
       EMOTIONAL_INTELLIGENCE_CHECK +
       "\n\nOutput format:\nSUBJECT OPTIONS:\n1. [subject]\n2. [subject]\n3. [subject]\n\nEMAIL BODY:\n[full email in plain text, no HTML tags]"
     );
@@ -4790,7 +4806,8 @@ function buildChatSystemPrompt(
   if (mode === "email") {
     return (
       base +
-      "Right now you're helping draft an EMAIL. When you're ready to give a finished draft, format it as:\nSUBJECT OPTIONS:\n1. [subject]\n2. [subject]\n3. [subject]\n\nEMAIL BODY:\n[full email in plain text]\n\nIt's fine to ask a quick clarifying question first if you genuinely need more to go on, but don't stall on a clear, simple request — just write it."
+      "Right now you're helping draft an EMAIL. When you're ready to give a finished draft, format it as:\nSUBJECT OPTIONS:\n1. [subject]\n2. [subject]\n3. [subject]\n\nEMAIL BODY:\n[full email in plain text]\n\nIt's fine to ask a quick clarifying question first if you genuinely need more to go on, but don't stall on a clear, simple request — just write it." +
+      emailCraftRules(agentName)
     );
   }
 
@@ -5020,12 +5037,14 @@ export const generateTemplateEmail = createServerFn({ method: "POST" })
     const profession = getAgentProfession(agent.voice_answers)?.trim() || "real estate agent";
     const isRE = isRealEstateProfession(profession);
 
-    if (data.template === "market_update" && !isRE) {
-      throw new Error("Market Update is built for real estate agents and isn't available for this profile yet.");
+    const audience = monthlyEmailAudience(getAgentProfession(agent.voice_answers));
+    if (!audience) {
+      throw new Error(
+        "These four emails are built for realtors and lenders. Choose Custom and say what the email is for instead.",
+      );
     }
-    if (data.template === "news_reaction" && !data.topic?.trim()) {
-      throw new Error("Give it a news headline or topic to react to first.");
-    }
+    const role = emailAudienceRole(audience);
+    const topic = data.topic?.trim() || undefined;
 
     // Computed off the real current date, not a batch month — this is an
     // on-demand click, not the monthly/quarterly auto-fire in
@@ -5056,16 +5075,16 @@ export const generateTemplateEmail = createServerFn({ method: "POST" })
         HOLIDAY_GREETING_BY_MONTH.find((h) => h.monthIndex === monthInfo.monthIndex)?.holiday ?? "this season";
       prompt = buildHolidayGreetingPrompt({ agentName, holiday, dna, learnedFeedback });
       userLabel = `Write this month's Holiday Greeting (${holiday}).`;
-      maxTokens = 600;
+      maxTokens = 1000;
       webSearch = false;
     } else if (data.template === "market_update") {
-      prompt = buildMarketUpdatePrompt({ agentName, agentCity, dna, learnedFeedback });
+      prompt = buildMarketUpdatePrompt({ agentName, agentCity, dna, learnedFeedback, role });
       userLabel = "Write this month's Market Update.";
       maxTokens = 3200;
     } else {
-      prompt = buildNewsReactionPrompt({ agentName, agentCity, dna, learnedFeedback, topic: data.topic!.trim() });
-      userLabel = data.topic!.trim();
-      maxTokens = 2400;
+      prompt = buildNewsReactionPrompt({ agentName, agentCity, dna, learnedFeedback, role, ...(topic ? { topic } : {}) });
+      userLabel = topic ? `Write a News Reaction email about: ${topic}` : "Write a News Reaction email on this week's biggest housing story.";
+      maxTokens = 3200;
     }
 
     // Log the "ask" first, same reasoning as sendAgentChatMessage — never
@@ -5089,6 +5108,27 @@ export const generateTemplateEmail = createServerFn({ method: "POST" })
     if (assistantInsertErr)
       throw new Error(supabaseErrorMessage(assistantInsertErr, "Couldn't save the assistant's reply."));
     return { ok: true, reply: assistantRow as unknown as ChatMessageRow };
+  });
+
+// Whether the four template emails apply to this profile (realtors and
+// lenders only); other professions are offered Custom alone.
+export const getEmailTemplateAccess = createServerFn({ method: "GET" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((data: { agentId: string }) => data)
+  .handler(async ({ data, context }): Promise<{ templates: boolean; holiday: string | null }> => {
+    const email = (context.claims as { email?: string } | undefined)?.email;
+    await requireAgentAccess(context.userId, email, data.agentId);
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+    const { data: agent } = await supabaseAdmin
+      .from("agents")
+      .select("voice_answers")
+      .eq("id", data.agentId)
+      .maybeSingle();
+    const monthIndex = new Date().getUTCMonth();
+    return {
+      templates: monthlyEmailAudience(getAgentProfession(agent?.voice_answers)) !== null,
+      holiday: HOLIDAY_GREETING_BY_MONTH.find((h) => h.monthIndex === monthIndex)?.holiday ?? null,
+    };
   });
 
 // "Clear thread" (2026-11-13) — resets one mode's thread for display and
@@ -6237,9 +6277,10 @@ function buildLocalLetterPrompt(params: {
     "Build a short mental hit list from that research (at least a couple of family-friendly ideas, something for a date night or adults, one standout seasonal/holiday-specific activity if one genuinely applies this month, one local charity or giving opportunity if one exists, one hidden gem or local favorite) and verify what it is, where, when, and why someone would actually want to go, using official sites or reputable local sources. Never invent information or a date you can't verify. Then pick only the two or three strongest of these for the actual email — quality over quantity, and ask yourself: would someone who actually lives here find this interesting, would I text this to a friend, is this still useful after the send date below?\n\n" +
     `STEP 2 — LOCAL MARKET RESEARCH. Research the local real estate market (active listings, pending/closed sales, median price, inventory, days on market, price reductions, recent trends — most recent 90 day period available). Don't dump numbers into the email; use the data to explain, like ${agentName} would explain it to a friend, what buyers and sellers are actually experiencing right now and whether that creates any opportunity worth knowing about. Keep this brief.\n\n` +
     "STEP 3 — NATIONAL HOMEOWNER UPDATE. Research ONE real, current (last 30 days) national real estate or homeowner story an average homeowner would genuinely care about (mortgage rates, affordability, insurance, housing-related tax changes, inventory, a major economic development affecting homeowners). Explain what happened and why it matters in plain English, briefly, with no political framing and no fear-mongering. If nothing genuinely useful exists this month, leave this out entirely rather than forcing something in.\n\n" +
-    `STEP 4 — WRITE THE LOCAL LETTER. Write it as one flowing, personal conversation — never obvious newsletter headings like "What's New Around Town" or "Market Update." Move through roughly four observations: (1) open with something relatable about this specific point in ${monthName}, personal, not a generic seasonal intro; (2) share one genuinely interesting local discovery (a new business, a development, a local story) the way ${agentName} would if they'd just heard about it — never claim they personally visited or experienced it unless that's actually true; (3) the strongest section — recommend the two or three things from the hit list worth doing this month, with enough context that someone thinks "that's actually a good idea," tied to ${agentName}'s own interests/audience where it fits naturally; (4) something about the community people take for granted — a tradition, a longtime local spot, something that makes living here this time of year specific and real, written to make the reader appreciate their own community, not sentimental for its own sake. Then naturally transition into the brief real estate observation from Step 2 (never announce it as a "market update"), and weave in the Step 3 national story only if it's genuinely useful. Close naturally and personally — no sales pitch, no asking for referrals, no aggressive call to action.\n\n` +
+    `STEP 4 — WRITE THE LOCAL LETTER. Write it as one flowing, personal conversation — never obvious newsletter headings like "What's New Around Town" or "Market Update." Move through roughly four observations: (1) open with something relatable about this specific point in ${monthName}, personal, not a generic seasonal intro; (2) share one genuinely interesting local discovery (a new business, a development, a local story) the way ${agentName} would if they'd just heard about it — never claim they personally visited or experienced it unless that's actually true; (3) the strongest section — recommend the two or three things from the hit list worth doing this month, with enough context that someone thinks "that's actually a good idea," tied to ${agentName}'s own interests/audience where it fits naturally; (4) something about the community people take for granted — a tradition, a longtime local spot, something that makes living here this time of year specific and real, written to make the reader appreciate their own community, not sentimental for its own sake. Then naturally transition into the brief real estate observation from Step 2 (never announce it as a "market update"), and weave in the Step 3 national story only if it's genuinely useful. Close naturally and personally with the gratitude sign off described below — no sales pitch, no asking for referrals, no aggressive call to action.\n\n` +
     `Planned send date: ${sendDate}.\n\n` +
     "STYLE RULES: No hyphens anywhere (use words or slashes instead, never a hyphen as a dash or in a compound modifier). No emojis. No AI language, no corporate language, no fluff, no forced storytelling, no fake personal experiences — never claim they visited/ate at/attended/personally experienced something that wasn't actually given to you as true. Short paragraphs, natural transitions, story driven, relationship first, community first, real estate second. Match the Voice DNA. Don't overexplain, and don't try too hard to make the month feel cute — any holiday reference should feel natural, never a generic greeting-card cliche.\n" +
+    emailCraftRules(agentName) +
     learnedFeedback +
     EMOTIONAL_INTELLIGENCE_CHECK +
     "\n\nBefore finishing, check: does this sound like the Voice DNA above, not AI; did you find activities people would genuinely want to attend; is everything (dates, businesses, openings) actually verified rather than guessed; does this read as personal observations rather than a newsletter; would someone with zero interest in buying or selling still find this worth reading; does the real estate portion remind people what they do without ever becoming a pitch?\n\n" +
@@ -6262,17 +6303,19 @@ function buildHolidayGreetingPrompt(params: {
 }): string {
   const { agentName, holiday, dna, learnedFeedback } = params;
   return (
-    `You are writing a short, warm ${holiday} greeting email for ${agentName} to send to their own clients and referral database — a personal note, not a newsletter.\n\n` +
+    `You are writing a warm, festive ${holiday} greeting email for ${agentName} to send to their own clients and referral database — a personal note, not a newsletter.\n\n` +
     `VOICE DNA:\n${dna}\n\n` +
-    "This is NOT a sales email. Do not mention real estate, the market, listings, referrals, or any call to action at all — this is purely a personal greeting, nothing else.\n\n" +
+    "This is NOT a sales email. No market talk, no listings, no call to action. The only business mention allowed is the gratitude sign off described below.\n\n" +
     "Rules:\n" +
-    `- Write it the way ${agentName} would actually text or email someone they genuinely know, referencing ${holiday} naturally, never like a mass greeting-card\n` +
-    "- Short — 3 to 6 sentences, this is a greeting, not an email newsletter\n" +
+    `- Make it feel like ${holiday}: festive, celebratory and full of the season. Use the sights, sounds, food, traditions and mood people actually associate with ${holiday}, and let ${agentName}'s own humor and warmth show. It should make the reader smile.\n` +
+    `- Write it the way ${agentName} would actually write to someone they genuinely know, never like a mass greeting card. Festive does not mean generic: no stock lines such as "wishing you and yours" or "from our family to yours".\n` +
+    "- Short — 4 to 8 sentences, this is a greeting, not a newsletter\n" +
+    `- Subject lines are festive and playful, each one a different idea, and none of them is just the holiday's name or "Happy ${holiday}" on its own\n` +
     "- No hyphens, including in compound modifiers (well known, not well-known)\n" +
-    "- No corporate language, no AI-tell phrases, no generic holiday cliches\n" +
+    "- No corporate language, no AI-tell phrases\n" +
     "- Standard capitalization always\n" +
     "- Sounds exactly like this agent based on their Voice DNA above — warm, human, personal\n" +
-    '- Absolutely no business mention, no sales pitch, nothing like "let me know if you\'re thinking of buying or selling"\n' +
+    emailCraftRules(agentName) +
     learnedFeedback +
     EMOTIONAL_INTELLIGENCE_CHECK +
     "\n\nOutput format:\nSUBJECT OPTIONS:\n1. [subject]\n2. [subject]\n3. [subject]\n\nEMAIL BODY:\n[the complete greeting]"
@@ -6308,10 +6351,12 @@ function buildMarketUpdatePrompt(params: {
   agentCity: string;
   dna: string;
   learnedFeedback: string;
+  role?: string;
 }): string {
   const { agentName, agentCity, dna, learnedFeedback } = params;
+  const role = params.role ?? "real estate agent";
   return (
-    `You are ${agentName}, a real estate agent in ${agentCity}, writing a monthly market update email to your own database — past clients, friends, family, and your sphere of influence. Think of yourself as a local real estate newscaster: report what's happening, explain what the numbers mean, and help homeowners understand how it may relate to their own property's value. You are not trying to convince anyone to buy or sell — you're reporting the news and letting the data tell the story.\n\n` +
+    `You are ${agentName}, a ${role} in ${agentCity}, writing a monthly market update email to your own database — past clients, friends, family, and your sphere of influence. Think of yourself as a local real estate newscaster: report what's happening, explain what the numbers mean, and help homeowners understand how it may relate to their own property's value. You are not trying to convince anyone to buy or sell — you're reporting the news and letting the data tell the story.\n\n` +
     `VOICE DNA:\n${dna}\n\n` +
     "STEP 1 — RESEARCH. Use web search to find the most recent, real, verifiable residential real estate statistics for " +
     `${agentCity} and the communities roughly 15 miles around it (Redfin, Redfin Data Center, Zillow Research, Realtor.com Research, local/state/national Realtor association reports, and other credible public sources). Cover residential homes, condos, and townhomes only (never land, commercial, or rentals). Specifically find, for ${agentCity} itself and for several of the most relevant surrounding ZIP codes/communities: current active listings and median asking price; current pending/under-contract count; closed sales over the trailing three months with median sale price, days on market, and sale-to-list ratio where available; and how each of those compares to the preceding three months and to the same period a year ago. Never invent or estimate a number — if something can't be verified, leave it out rather than guess, and never present an old number as current. Never average separate ZIP medians together to invent a regional median. Never confuse an asking price with a closed sale price, or a newly pending property with total current pending inventory.\n\n` +
@@ -6319,6 +6364,7 @@ function buildMarketUpdatePrompt(params: {
     'STEP 3 — WRITE THE EMAIL. Roughly 400 to 700 words. Open by making it about THEIR home, not a greeting or an announcement that it\'s time for another market update — lead straight into the most interesting verified finding (never open with "I hope this finds you well," "it\'s that time again," or similar). Then, as flowing conversational paragraphs (not a dry list, never an HTML table or a rendered chart — real inboxes block images and this should read fine either way), cover: what\'s currently on the market and what that inventory level means in plain language; what\'s currently pending and what that suggests about buyer activity (never implying pending means already sold); what actually closed in the last three months, with the real verified numbers (median sale price, days on market, how it compares to the three months before and a year ago) explained the way you\'d explain it to a friend, not just listed; if the data supports it, how single-family homes are behaving differently from condos/townhomes right now; how this specific area compares to a few of its neighboring communities, called out by name, using the real numbers you found; and what the overall direction of the market looks like, pulling inventory, pending, and closed data together — using objective, non-promotional language ("the latest numbers suggest," "this is worth watching") and never a prediction or a claim that now is definitively a good or bad time to buy or sell. Close by bringing it back to their own property specifically: marketwide numbers are context, not a verdict on any one home, since condition, upgrades, and location still decide actual value — then a low-pressure, non-salesy invitation to reply if they\'re curious what homes specifically in their own neighborhood are doing (not a generic call to action).\n\n' +
     'Include the real verified numbers directly in the sentences as you go (a median price, a days-on-market figure, a percent change) rather than saving them all for a table or a graphic — there are no graphics or tables in this email, every number that matters needs to live in the writing itself. End with one short line naming the data sources and the actual reporting period covered (for example: "Numbers above reflect closed sales from [month] through [month], based on Redfin and Realtor.com data pulled today.").\n\n' +
     "STYLE RULES: No hyphens anywhere (words or slashes instead, never a hyphen as a dash or in a compound modifier). No emojis, no hashtags. No corporate or salesy language, no artificial urgency, no promotional buttons or links, no generic AI-sounding phrases, no clickbait or exaggeration. Conversational, first person, complete paragraphs, roughly a sixth to eighth grade reading level — explain real estate terms in plain English rather than assuming the reader knows them. Never claim ${agentName} personally witnessed a sale or had a conversation that wasn't actually given to you as true. Match the Voice DNA above.\n" +
+    emailCraftRules(agentName) +
     learnedFeedback +
     EMOTIONAL_INTELLIGENCE_CHECK +
     '\n\nOutput format:\nSUBJECT OPTIONS:\n1. [one subject line that leads with the actual verified finding — specific and curiosity-driven, never "Monthly Market Update", "Quarterly Market Update" or "[Month] Housing Report"]\n2. [a second option]\n3. [a third option]\n\nPREVIEW TEXT:\n[one short preview line under 100 characters that teases the finding without just repeating the subject]\n\nEMAIL BODY:\n[the complete email, written as flowing paragraphs with real numbers woven in, no section headings, no tables, no graphic placeholders]'
@@ -6364,11 +6410,13 @@ function buildNewsReactionPrompt(params: {
   dna: string;
   learnedFeedback: string;
   topic?: string;
+  role?: string;
 }): string {
   const { agentName, agentCity, dna, learnedFeedback, topic } = params;
+  const role = params.role ?? "real estate agent";
   const trimmedTopic = topic?.trim();
   return (
-    `You are ${agentName}, a real estate agent in ${agentCity}, reacting to a piece of real estate or economic news for your own database — past clients, friends, family, homeowners, prospective buyers, prospective sellers, and your sphere of influence. Think of yourself as a local real estate newscaster translating a complicated national headline into something everyday people can understand. You are not trying to sell real estate here — you're reporting the news, explaining what it actually means, and letting the reader draw their own conclusions.\n\n` +
+    `You are ${agentName}, a ${role} in ${agentCity}, reacting to a piece of real estate or economic news for your own database — past clients, friends, family, homeowners, prospective buyers, prospective sellers, and your sphere of influence. Think of yourself as a local real estate newscaster translating a complicated national headline into something everyday people can understand. You are not trying to sell real estate here — you're reporting the news, explaining what it actually means, and letting the reader draw their own conclusions.\n\n` +
     `VOICE DNA:\n${dna}\n\n` +
     (trimmedTopic
       ? `THE NEWS TO REACT TO (as given to you — may be a headline, a topic, a link, or a short description):\n${trimmedTopic}\n\n`
@@ -6384,6 +6432,7 @@ function buildNewsReactionPrompt(params: {
     "MANDATORY ACCURACY RULES: never fabricate a news event, statistic, source name, URL, quote, or publication date; never present outdated news as breaking; always distinguish confirmed facts from proposals, speculation, and analyst interpretation; never imply correlation is causation; never make a definitive prediction about home values, mortgage rates, or the economy; never present a hypothetical calculation as an actual mortgage quote or personalized advice; never invent a personal opinion on the agent's behalf when one wasn't given; never introduce political advocacy either direction; and if the underlying event genuinely cannot be verified through research, write the most honest, clearly-hedged version of the email possible rather than inventing certainty.\n\n" +
     "STYLE RULES: No hyphens anywhere (words or slashes instead, never a hyphen as a dash or in a compound modifier). No emojis, no hashtags, no clickbait, no artificial urgency, no unsupported claims, no fear mongering, no sensationalism, no promotional buttons, no tracking links. Conversational, first person, complete paragraphs, roughly a sixth to eighth grade reading level — explain financial or regulatory terms in plain English, never like a national news organization or academic economist. Never claim " +
     `${agentName} personally witnessed, was told, or experienced something that wasn't actually given to you as true. Match the Voice DNA above.\n` +
+    emailCraftRules(agentName) +
     learnedFeedback +
     EMOTIONAL_INTELLIGENCE_CHECK +
     "\n\nOutput format:\nSUBJECT OPTIONS:\n1. [one subject line connecting the news to something the reader personally cares about — specific and curiosity driven, under 65 characters where practical, never generic clickbait, never just the raw headline]\n2. [a second option]\n3. [a third option]\n\nPREVIEW TEXT:\n[one short preview line under 100 characters that teases the practical relevance without repeating the subject]\n\nEMAIL BODY:\n[the complete email, written as flowing paragraphs, no section headings, no tables, no graphic placeholders]"
@@ -6446,6 +6495,9 @@ export const generateMonthlyBatch = createServerFn({ method: "POST" })
     const batchProfession = getAgentProfession(agent.voice_answers);
     const batchIsRE = isRealEstateProfession(batchProfession);
     const batchProf = batchProfession?.trim() || "real estate agent";
+    // The four automatic emails are for realtors and lenders only.
+    const batchEmailAudience = monthlyEmailAudience(batchProfession);
+    const batchEmailRole = batchEmailAudience ? emailAudienceRole(batchEmailAudience) : "real estate agent";
 
     const docs = await fetchNativeCalendarDocs(data.monthId);
     let postDocs = docs.filter((d): d is Extract<CalendarDoc, { type: "post" }> => d.type === "post");
@@ -6686,6 +6738,7 @@ export const generateMonthlyBatch = createServerFn({ method: "POST" })
               `This should read like a personal note from someone who lives in ${agentCity} and noticed a few things worth sharing. If it reads like a newsletter when done, it is wrong. Replace all [CITY], [NAME] placeholders with ${agentCity} and ${agentName}.\n` +
               "NO hyphens, including in compound modifiers (well known, not well-known). NO corporate language. NO AI tell phrases. Standard capitalization always. " +
               (data.useEmojis ? "A couple of relevant emojis are welcome if they feel natural." : "NO emojis.") +
+              emailCraftRules(agentName) +
               learnedFeedback +
               EMOTIONAL_INTELLIGENCE_CHECK +
               "\n\nOutput format:\nSUBJECT OPTIONS:\n1. [subject]\n2. [subject]\n3. [subject]\n\nEMAIL BODY:\n[full email — reads like a note, not a newsletter]";
@@ -6702,6 +6755,7 @@ export const generateMonthlyBatch = createServerFn({ method: "POST" })
               `Write this email EXACTLY as ${agentName} would write it based on their Voice DNA above, open with a scene or a pain point rather than a summary, and write to ONE person, not an audience. Replace all [CITY], [NAME], [CITY, STATE] placeholders with ${agentCity} and ${agentName}.\n` +
               "NO hyphens, including in compound modifiers (well known, not well-known). NO corporate language. NO AI-tell phrases. Standard capitalization always. " +
               (data.useEmojis ? "A couple of relevant emojis are welcome if they feel natural." : "NO emojis.") +
+              emailCraftRules(agentName) +
               learnedFeedback +
               EMOTIONAL_INTELLIGENCE_CHECK +
               "\n\n" +
@@ -6900,7 +6954,7 @@ export const generateMonthlyBatch = createServerFn({ method: "POST" })
 
     const autoEmailResults = await Promise.all([
       (async (): Promise<TablesInsert<"generated_posts"> | null> => {
-        if (localLetterAlreadyDone) return null;
+        if (localLetterAlreadyDone || !batchEmailAudience) return null;
         try {
           const prompt = buildLocalLetterPrompt({
             agentName,
@@ -6952,7 +7006,7 @@ export const generateMonthlyBatch = createServerFn({ method: "POST" })
         }
       })(),
       (async (): Promise<TablesInsert<"generated_posts"> | null> => {
-        if (holidayGreetingAlreadyDone || !thisMonthHoliday) return null;
+        if (holidayGreetingAlreadyDone || !thisMonthHoliday || !batchEmailAudience) return null;
         try {
           const prompt = buildHolidayGreetingPrompt({
             agentName,
@@ -6960,7 +7014,7 @@ export const generateMonthlyBatch = createServerFn({ method: "POST" })
             dna,
             learnedFeedback,
           });
-          const raw = await callClaude(anthropicKey, prompt, 600);
+          const raw = await callClaude(anthropicKey, prompt, 1000);
           const sm = raw.match(/SUBJECT OPTIONS:([\s\S]*?)EMAIL BODY:/);
           const bm = raw.match(/EMAIL BODY:([\s\S]*)/);
           const body = cleanCopy((bm ? bm[1]! : raw).trim());
@@ -6999,11 +7053,11 @@ export const generateMonthlyBatch = createServerFn({ method: "POST" })
         // Real-estate-only (per buildMarketUpdatePrompt's own comment) and
         // only on a quarter-end trigger month — most months this is simply
         // a no-op, same shape as the Holiday Greeting check just above.
-        if (marketUpdateAlreadyDone || !batchIsRE || !marketUpdateDueThisMonth(monthInfo.monthIndex)) {
+        if (marketUpdateAlreadyDone || !batchEmailAudience || !marketUpdateDueThisMonth(monthInfo.monthIndex)) {
           return null;
         }
         try {
-          const prompt = buildMarketUpdatePrompt({ agentName, agentCity, dna, learnedFeedback });
+          const prompt = buildMarketUpdatePrompt({ agentName, agentCity, dna, learnedFeedback, role: batchEmailRole });
           // Bigger budget than a calendar email — a 400-700 word homeowner
           // email with real researched numbers woven throughout, same
           // research-heavy shape as the Local Letter above.
@@ -7051,9 +7105,9 @@ export const generateMonthlyBatch = createServerFn({ method: "POST" })
         // month (no quarter/holiday-style gate) with no topic supplied, so
         // buildNewsReactionPrompt picks the story itself — see its own
         // comment for why that's safe now.
-        if (newsReactionAlreadyDone || !batchIsRE) return null;
+        if (newsReactionAlreadyDone || !batchEmailAudience) return null;
         try {
-          const prompt = buildNewsReactionPrompt({ agentName, agentCity, dna, learnedFeedback });
+          const prompt = buildNewsReactionPrompt({ agentName, agentCity, dna, learnedFeedback, role: batchEmailRole });
           // Same research-heavy budget as Market Update/Local Letter — this
           // one does its own web-search "pick the story" step first, then
           // the Five-Ws verification research, before ever writing a word.

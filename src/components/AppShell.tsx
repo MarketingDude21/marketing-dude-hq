@@ -64,7 +64,7 @@ const NAV = [
   },
   {
     to: "/posts",
-    label: "Individual Content",
+    label: "Content Creator",
     exact: false,
     Icon: MessagesSquare,
     requiresStep: "step2Photos" as const,

@@ -1,11 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createFileRoute } from "@tanstack/react-router";
+import { useServerFn } from "@tanstack/react-start";
+import { useMutation } from "@tanstack/react-query";
+import { MicButton } from "@/routes/marketing";
 import { supabase } from "@/integrations/supabase/client";
 import {
   getPublicUploadAgent,
   createPublicMediaUploadUrl,
   finalizePublicMediaUpload,
   listPublicMedia,
+  updatePublicMedia,
   type MediaRow,
 } from "@/lib/marketing";
 
@@ -24,8 +28,8 @@ import {
 // to also show what's already there, matching the authenticated Media tab's
 // layout: "It should follow the exact layout as the app does. This way they
 // can see what's inside there." Still narrowly scoped though — this page
-// can VIEW and ADD, but still has no Delete, no Mark used, no tag editing,
-// and no access to any other agent's content or their Google Drive folder.
+// can upload, add notes, mark used, restore, and delete within this client's
+// library only. It has no access to other clients or their Google Drive.
 //
 // The token in the URL is the only thing that identifies which agent's
 // library this reads/uploads into — see marketing.ts's getPublicUploadAgent
@@ -36,7 +40,7 @@ import {
 
 export const Route = createFileRoute("/media-upload/$token")({
   head: () => ({
-    meta: [{ title: "Social Media Images — Your Marketing Dude" }, { name: "robots", content: "noindex, nofollow" }],
+    meta: [{ title: "Photo & Video Library — Your Marketing Dude" }, { name: "description", content: "Upload and manage your client photo and video library." }, { property: "og:title", content: "Photo & Video Library — Your Marketing Dude" }, { property: "og:description", content: "Upload and manage your client photo and video library." }, { property: "og:type", content: "website" }, { name: "twitter:card", content: "summary_large_image" }, { name: "robots", content: "noindex, nofollow" }],
   }),
   component: PublicMediaUploadPage,
 });
@@ -220,6 +224,11 @@ function PublicMediaUploadPage() {
   const [note, setNote] = useState<string | null>(null);
   const [media, setMedia] = useState<MediaRow[] | null>(null);
   const [mediaError, setMediaError] = useState<string | null>(null);
+  const [status, setStatus] = useState<"available" | "used">("available");
+  const [expandedId, setExpandedId] = useState<string | null>(null);
+  const [notesDraft, setNotesDraft] = useState("");
+  const saveMedia = useServerFn(updatePublicMedia);
+  const mutation = useMutation({ mutationFn: saveMedia });
   const photoInputRef = useRef<HTMLInputElement>(null);
   const videoInputRef = useRef<HTMLInputElement>(null);
 
@@ -234,14 +243,47 @@ function PublicMediaUploadPage() {
   // they can see what's inside there." Called on first load and again after
   // any successful upload, so a newly-added photo shows up right away.
   const loadMedia = useCallback(() => {
-    listPublicMedia({ data: { token } })
+    setMediaError(null);
+    setMedia(null);
+    listPublicMedia({ data: { token, status } })
       .then((rows) => setMedia(rows))
       .catch((e) => setMediaError(e instanceof Error ? e.message : String(e)));
-  }, [token]);
+  }, [token, status]);
 
   useEffect(() => {
     loadMedia();
   }, [loadMedia]);
+
+  async function downloadMedia(item: MediaRow) {
+    if (!item.url) return;
+    try {
+      const response = await fetch(item.url);
+      if (!response.ok) throw new Error("Download failed");
+      const url = URL.createObjectURL(await response.blob());
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = item.url.split("/").pop() || item.id;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 30_000);
+    } catch {
+      setMediaError("Couldn't download this file. Use Open original to save it instead.");
+    }
+  }
+
+  async function changeMedia(item: MediaRow, action: "notes" | "used" | "restore" | "delete") {
+    if (action === "delete" && !window.confirm("Delete this photo or video permanently? This cannot be undone.")) return;
+    setMediaError(null);
+    try {
+      await mutation.mutateAsync({ data: { token, mediaId: item.id, action, ...(action === "notes" ? { notes: notesDraft } : {}) } });
+      setExpandedId(null);
+      setNote(action === "notes" ? "Notes saved." : action === "used" ? "Moved to Used." : action === "restore" ? "Moved to active." : "Photo or video deleted.");
+      loadMedia();
+    } catch (e) {
+      setMediaError(e instanceof Error ? e.message : "Couldn't save this change. Please try again.");
+    }
+  }
 
   // REWRITTEN (2026-09-23) per Mike: "very buggy... never uploaded, just
   // frozen." Two independent fixes, both above: getVideoDuration and every
@@ -367,7 +409,7 @@ function PublicMediaUploadPage() {
 
   return (
     <div className="min-h-screen bg-background px-4 py-10">
-      <div className="mx-auto w-full max-w-3xl">
+      <div className="mx-auto w-full max-w-6xl">
         <div className="rounded-3xl border border-border bg-glass p-6 backdrop-blur-2xl">
           {linkError && <p className="text-sm text-destructive">{linkError}</p>}
 
@@ -380,10 +422,10 @@ function PublicMediaUploadPage() {
                   instruction line — no filler sentence underneath it. */}
               <h1 className="font-display text-xl font-semibold">{agentName}</h1>
               <p className="mt-1 text-sm font-semibold uppercase tracking-wider text-muted-foreground">
-                Social Media Image Library
+                Photo & Video Library
               </p>
               <p className="mt-3 text-sm text-muted-foreground">
-                Upload Your Social Media Graphics Here So Your Marketing Dude Can Get To Work.
+                Upload photos or short-form video, add notes, and manage what's available for your Marketing Dude.
               </p>
               {/* Split into two separate pickers (2026-09-23) — see the note
                   above handleFiles. Photos first since that's the page's main
@@ -464,19 +506,25 @@ function PublicMediaUploadPage() {
               {/* "What's already in there" grid (2026-09-23), per Mike: "It
                   should follow the exact layout as the app does. This way
                   they can see what's inside there." Mirrors the authenticated
-                  Media tab's card layout exactly, view-only — no Delete, no
-                  Mark used, no tag editing. */}
+                  Media tab's notes and Available/Used management controls. */}
               <div className="mt-8 border-t border-border pt-6">
-                <h2 className="text-sm font-semibold text-foreground">Already uploaded</h2>
+                <div className="flex w-fit flex-wrap gap-1 rounded-full border border-border bg-glass p-1 backdrop-blur-xl">
+                  {(["available", "used"] as const).map((s) => (
+                    <button key={s} onClick={() => { setStatus(s); setExpandedId(null); }} aria-pressed={status === s}
+                      className={`rounded-full px-4 py-1.5 text-sm font-medium transition-colors ${status === s ? "bg-secondary text-foreground" : "text-muted-foreground hover:text-foreground"}`}>
+                      {s === "available" ? "Available" : "Used"}
+                    </button>
+                  ))}
+                </div>
                 {mediaError && <p className="mt-2 text-sm text-destructive">{mediaError}</p>}
                 {!mediaError && media === null && <p className="mt-2 text-sm text-muted-foreground">Loading…</p>}
                 {!mediaError && media !== null && media.length === 0 && (
-                  <p className="mt-2 text-sm text-muted-foreground">Nothing uploaded yet.</p>
+                  <p className="mt-2 text-sm text-muted-foreground">{status === "available" ? "Nothing uploaded yet." : "Nothing marked used yet."}</p>
                 )}
-                {!mediaError && media !== null && media.length > 0 && (
-                  <div className="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-3">
+                {media !== null && media.length > 0 && (
+                  <div className="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
                     {media.map((m) => (
-                      <div key={m.id} className="overflow-hidden rounded-2xl border border-border bg-glass">
+                      <div key={m.id} data-testid={`public-media-${m.id}`} className="min-w-0 overflow-hidden rounded-2xl border border-border bg-glass">
                         {m.media_type === "video"
                           ? m.url && (
                               // poster added 2026-12-06 per Mike's mobile
@@ -486,13 +534,13 @@ function PublicMediaUploadPage() {
                                 src={m.url}
                                 controls
                                 poster={m.thumbnail_url ?? undefined}
-                                preload="metadata"
+                                preload="none"
                                 playsInline
                                 className="aspect-square w-full object-cover"
                               />
                             )
                           : m.url && (
-                              <img src={m.url} alt={m.caption ?? ""} className="aspect-square w-full object-cover" />
+                              <img src={m.url} alt={m.caption ?? ""} loading="lazy" className="aspect-square w-full object-cover" />
                             )}
                         <div className="flex items-center justify-between gap-1 px-2 pt-2">
                           <span className="rounded-full bg-muted px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
@@ -502,18 +550,39 @@ function PublicMediaUploadPage() {
                             Uploaded
                           </span>
                         </div>
-                        {m.tags.length > 0 && (
-                          <div className="flex flex-wrap gap-1 p-2">
-                            {m.tags.map((tag) => (
-                              <span
-                                key={tag}
-                                className="rounded-full border border-border px-2 py-0.5 text-[10px] font-medium text-muted-foreground"
-                              >
-                                {tag}
-                              </span>
-                            ))}
-                          </div>
-                        )}
+                        <div className="px-2 pt-2">
+                          <button onClick={() => { setExpandedId(expandedId === m.id ? null : m.id); setNotesDraft(m.notes ?? ""); }}
+                            className="w-full rounded-xl border border-border bg-glass px-3 py-2 text-sm font-semibold transition-colors hover:bg-secondary">
+                            {expandedId === m.id ? "Hide details" : m.notes ? "Details" : "Add notes"}
+                          </button>
+                          {expandedId === m.id && (
+                            <div className="mt-2 space-y-2 rounded-xl border border-border bg-background/40 p-2">
+                              <textarea aria-label="Photo or video notes" value={notesDraft} onChange={(e) => setNotesDraft(e.target.value)}
+                                placeholder='e.g. "Me and my aunt Sue"' rows={2} maxLength={500}
+                                className="w-full resize-none rounded-lg border border-border bg-glass px-2 py-1.5 text-xs" />
+                              <MicButton value={notesDraft} onChange={setNotesDraft} />
+                              <div className="flex items-center gap-2">
+                                <button onClick={() => changeMedia(m, "notes")} disabled={mutation.isPending}
+                                  className="rounded-full bg-primary px-3 py-1 text-[11px] font-semibold text-primary-foreground disabled:opacity-50">
+                                  {mutation.isPending ? "Saving…" : "Save"}
+                                </button>
+                                <button onClick={() => setExpandedId(null)} className="text-[11px] font-medium text-muted-foreground">Cancel</button>
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                        <div className="flex flex-wrap gap-1 p-2">
+                          <button onClick={() => changeMedia(m, status === "available" ? "used" : "restore")} disabled={mutation.isPending}
+                            className="flex-1 rounded-full border border-border px-2 py-1 text-[11px] font-semibold transition-colors hover:bg-secondary disabled:opacity-50">
+                            {status === "available" ? "Mark used" : "Move to active"}
+                          </button>
+                          {m.url && <>
+                            <button onClick={() => downloadMedia(m)} className="rounded-full border border-border px-2 py-1 text-[11px] font-semibold transition-colors hover:bg-secondary">⬇ Download</button>
+                            <a href={m.url} target="_blank" rel="noreferrer" className="rounded-full border border-border px-2 py-1 text-[11px] font-semibold transition-colors hover:bg-secondary">Open original</a>
+                          </>}
+                          <button onClick={() => changeMedia(m, "delete")} disabled={mutation.isPending}
+                            className="rounded-full border border-destructive/40 px-2 py-1 text-[11px] font-semibold text-destructive transition-colors hover:bg-destructive/10 disabled:opacity-50">Delete</button>
+                        </div>
                       </div>
                     ))}
                   </div>

@@ -3,6 +3,7 @@ import { createServerFn } from "@tanstack/react-start";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import type { Json, TablesInsert } from "@/integrations/supabase/types";
 import { z } from "zod";
+import { publicMediaActionSchema, publicMediaUpdate, requirePublicMediaOwner } from "./public-media";
 // Type-only import (erased at compile time, so no runtime circularity with
 // voice-dna.ts's own `import { requireAgentAccess } from "@/lib/marketing"`)
 // — reused here so the Content Tone picker on My Brand (voice.tsx) and
@@ -2525,8 +2526,7 @@ export const deleteMarketingMedia = createServerFn({ method: "POST" })
 // click to copy and we can send it to anyone who can click on it and then
 // upload photos to that media library without logging in." This is the same
 // pattern as a Drive "anyone with the link can upload" folder, deliberately
-// scoped to upload-only: the public page below can never list, view, or
-// delete anything already in an agent's library, and it never exposes
+// scoped to this client's media management; it never exposes
 // agentId, email, or any other agent data — only a display name, so admin
 // can confirm they're sending the right person the right link.
 //
@@ -2654,28 +2654,44 @@ export const finalizePublicMediaUpload = createServerFn({ method: "POST" })
     return { ok: true };
   });
 
-// Public — read-only listing of this agent's uploaded media, added
-// 2026-09-23 per Mike: "It should follow the exact layout as the app does.
-// This way they can see what's inside there." A deliberate, narrow scope
-// change from this page's original upload-only design — still no Delete, no
-// Mark used, no tag editing, and no access to any other agent's content or
-// to their Google Drive folder (this only reads agent_photos, the native
-// library) — but a client with this link can now also SEE this agent's
-// already-uploaded photos/videos, not just add to them. Matches exactly the
-// "Available" view of the authenticated Media tab, nothing more.
+// Shared-link listing: notes and Available/Used views, scoped to the token's client.
 export const listPublicMedia = createServerFn({ method: "POST" })
-  .inputValidator((data: { token: string }) => data)
+  .inputValidator((data: { token: string; status?: "available" | "used" }) => z.object({ token: z.string().uuid(), status: z.enum(["available", "used"]).optional() }).parse(data))
   .handler(async ({ data }): Promise<MediaRow[]> => {
     const { agentId } = await resolveAgentIdFromUploadToken(data.token);
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
     const { data: rows, error } = await supabaseAdmin
       .from("agent_photos")
-      .select("id, url, caption, tags, media_type, source, status, created_at, used_at, thumbnail_url")
+      .select("id, url, caption, tags, notes, media_type, source, status, created_at, used_at, thumbnail_url")
       .eq("agent_id", agentId)
-      .eq("status", "available")
+      .eq("status", data.status ?? "available")
       .order("created_at", { ascending: false });
     if (error) throw new Error(supabaseErrorMessage(error, "Something went wrong saving this."));
     return (rows ?? []) as MediaRow[];
+  });
+
+export const updatePublicMedia = createServerFn({ method: "POST" })
+  .inputValidator((data: { token: string; mediaId: string; action: "notes" | "used" | "restore" | "delete"; notes?: string }) => publicMediaActionSchema.parse(data))
+  .handler(async ({ data }): Promise<{ ok: true }> => {
+    const { agentId } = await resolveAgentIdFromUploadToken(data.token);
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+    const { data: media, error: readError } = await supabaseAdmin.from("agent_photos")
+      .select("agent_id, storage_path").eq("agent_id", agentId).eq("id", data.mediaId).maybeSingle();
+    if (readError) throw new Error(supabaseErrorMessage(readError, "Couldn't load this photo."));
+    requirePublicMediaOwner(media?.agent_id, agentId);
+    if (data.action === "delete") {
+      if (media?.storage_path) {
+        const { error } = await supabaseAdmin.storage.from("media").remove([media.storage_path]);
+        if (error) throw new Error(supabaseErrorMessage(error, "Couldn't delete this file."));
+      }
+      const { error } = await supabaseAdmin.from("agent_photos").delete().eq("agent_id", agentId).eq("id", data.mediaId);
+      if (error) throw new Error(supabaseErrorMessage(error, "Couldn't delete this photo."));
+    } else {
+      const { error } = await supabaseAdmin.from("agent_photos").update(publicMediaUpdate(data.action, data.notes))
+        .eq("agent_id", agentId).eq("id", data.mediaId);
+      if (error) throw new Error(supabaseErrorMessage(error, "Couldn't save this change."));
+    }
+    return { ok: true };
   });
 
 // ============================================================================

@@ -36,3 +36,5 @@
 - Review emails use photosByLine + EmailInlinePhoto. Why: match workspace placement and credits.
 - Content Creator scans pass the picks from CreatorMediaPicker as onlyFileIds (server narrows with chosenOnly, src/lib/creator-media.ts). Why: scan exactly what the agent picked.
 - Start Here locks use stepsStillNeeded (src/lib/onboarding-steps.ts); a step's own page never waits on that step. Why: Upload Photos was locked until photos existed.
+
+- Scope public media by token to prevent leaks.

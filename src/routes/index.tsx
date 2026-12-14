@@ -40,7 +40,8 @@ const MODULES = [
     desc: "Import your contacts. We find your real sphere, clean it, tag it, and turn it into marketing lists worth mailing.",
     meta: "Who you should actually market to",
     action: "Open",
-    requiresStep: "step2Photos" as const,
+    // Step 4: opens once the first month's content exists, same as the page.
+    requiresStep: "contentCreated" as const,
   },
   {
     to: "/voice",
@@ -70,7 +71,8 @@ const MODULES = [
   },
 ] as const;
 
-const MODULE_LOCK_TITLE: Record<"step1Brand" | "step2Photos", string> = {
+const MODULE_LOCK_TITLE: Record<"step1Brand" | "step2Photos" | "contentCreated", string> = {
+  contentCreated: "Create your first month's content first — see Start Here",
   step1Brand: "Finish My Brand first — see Start Here",
   step2Photos: "Upload your photos first — see Start Here",
 };

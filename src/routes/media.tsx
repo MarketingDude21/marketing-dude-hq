@@ -36,6 +36,9 @@ function MediaPage() {
     <AgentScopedPage
       title="Upload Photos/Videos"
       tagline="Your photo and video library — upload, add notes, and download what's ready to use."
+      // Step 2 of Start Here: opens once My Brand is done. It must never wait
+      // on photos, since this is the page where photos get uploaded.
+      needs="brand"
     >
       {({ agentId, isAdmin }) => (
         <div className="mt-5">

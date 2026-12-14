@@ -127,6 +127,7 @@ import {
 } from "@/lib/marketing";
 import { CreatorMediaPicker, type CreatorMediaItem } from "@/components/CreatorMediaPicker";
 import { getStoredAdminAgent, setStoredAdminAgent } from "@/lib/admin-agent-selection";
+import { stepsStillNeeded, type OnboardingNeed } from "@/lib/onboarding-steps";
 import { MUSIC_MOODS, musicTrackPath, pickMusicMood } from "@/lib/music-samples";
 import { placeNewBlock, snapPosition, stackBlocks } from "@/lib/overlay-layout";
 import { pickTextStyle, type EditorLook } from "@/lib/editor-look";
@@ -1245,10 +1246,13 @@ function MarketingPage() {
 export function OnboardingGate({
   agentId,
   isAdmin,
+  needs = "photos",
   children,
 }: {
   agentId: string;
   isAdmin: boolean;
+  /** The Start Here step this page waits on. Upload Photos waits on My Brand only. */
+  needs?: OnboardingNeed;
   children: React.ReactNode;
 }) {
   // Added 2026-11-25 (same-day hotfix) — reuse AppShell's own fetch of this
@@ -1301,11 +1305,15 @@ export function OnboardingGate({
   (see database.tsx's own new gate, and getOnboardingProgress's
   contentCreated signal). */
   }
-  if (!progress.step2Photos) {
-    const missing = [
-      !progress.step1Brand && "My Brand",
-      !progress.step2Photos && `uploading at least ${MIN_ONBOARDING_PHOTOS} photos`,
-    ].filter((x): x is string => Boolean(x));
+  const needed = stepsStillNeeded(progress, needs);
+  if (needed.length) {
+    const missing = needed.map((step) =>
+      step === "brand"
+        ? "My Brand"
+        : step === "photos"
+          ? `uploading at least ${MIN_ONBOARDING_PHOTOS} photos`
+          : "your first month's content",
+    );
     return (
       <Card className="mt-5">
         <h2 className="font-display text-lg font-semibold">Finish onboarding first</h2>
@@ -1329,8 +1337,10 @@ export function AgentScopedPage({
   title,
   tagline,
   skipOnboardingGate = false,
+  needs = "photos",
   children,
 }: {
+  needs?: OnboardingNeed;
   title: string;
   tagline: string;
   // Added 2026-11-25 — Start Here is the one AgentScopedPage caller whose
@@ -1568,7 +1578,7 @@ export function AgentScopedPage({
           agentName: selected.name,
         })
       ) : (
-        <OnboardingGate agentId={selected.id} isAdmin={access.role === "admin"}>
+        <OnboardingGate agentId={selected.id} isAdmin={access.role === "admin"} needs={needs}>
           {children({
             agentId: selected.id,
             agentEmail: selected.email,

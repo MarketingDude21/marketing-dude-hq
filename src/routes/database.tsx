@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { Pencil, Check, X } from "lucide-react";
-import { AppShell, useOnboardingProgress } from "@/components/AppShell";
+import { stepsStillNeeded } from "@/lib/onboarding-steps";
+import { AppShell, useOnboardingProgressContext } from "@/components/AppShell";
 import {
   getSoiAccess,
   provisionSoiClient,
@@ -875,7 +876,6 @@ function DatabasePage() {
   // is never "an agent" to useOnboardingProgress, so they always get the
   // unlocked default and bypass this entirely, same as every other gate in
   // this app.
-  const progress = useOnboardingProgress();
   const [access, setAccess] = useState<SoiAccess | null>(null);
   const [accessError, setAccessError] = useState<string | null>(null);
   const [clients, setClients] = useState<ClientOption[]>([]);
@@ -1019,27 +1019,6 @@ function DatabasePage() {
     );
   }
 
-  if (access.role === "client" && !progress.contentCreated) {
-    return (
-      <AppShell>
-        <PageHeader />
-        <Card className="mt-5">
-          <h2 className="font-display text-lg font-semibold">Finish onboarding first</h2>
-          <p className="mt-2 text-sm text-muted-foreground">
-            Build Your Database unlocks once your first month's content has been created — see Start Here for exactly
-            where you stand.
-          </p>
-          <Link
-            to="/start-here"
-            className="mt-4 inline-block rounded-2xl bg-primary px-5 py-2.5 text-sm font-semibold text-primary-foreground shadow-lg shadow-primary/30 transition-transform hover:-translate-y-0.5"
-          >
-            Go to Start Here
-          </Link>
-        </Card>
-      </AppShell>
-    );
-  }
-
   if (access.role === "team" && !selected) {
     return (
       <AppShell>
@@ -1092,8 +1071,42 @@ function DatabasePage() {
         clientName={selected.name}
         onChangeClient={access.role === "team" ? () => selectClient(null) : undefined}
       />
-      <Workspace clientId={selected.id} clientName={selected.name} />
+      <FirstContentGuard isClient={access.role === "client"}>
+        <Workspace clientId={selected.id} clientName={selected.name} />
+      </FirstContentGuard>
     </AppShell>
+  );
+}
+
+// Step 4 of Start Here. Rendered inside AppShell so it reads the progress
+// AppShell actually fetched; read above AppShell it only ever saw the
+// unlocked default, so the lock never applied. The team is never locked, and
+// a failed check leaves the page open.
+function FirstContentGuard({ isClient, children }: { isClient: boolean; children: React.ReactNode }) {
+  const { progress, ready } = useOnboardingProgressContext();
+  if (!isClient) return <>{children}</>;
+  if (!ready) {
+    return (
+      <Card className="mt-5">
+        <p className="text-sm text-muted-foreground">Loading…</p>
+      </Card>
+    );
+  }
+  if (stepsStillNeeded(progress, "content").length === 0) return <>{children}</>;
+  return (
+    <Card className="mt-5">
+      <h2 className="font-display text-lg font-semibold">Finish onboarding first</h2>
+      <p className="mt-2 text-sm text-muted-foreground">
+        Build Your Database unlocks once your first month's content has been created — see Start Here for exactly where
+        you stand.
+      </p>
+      <Link
+        to="/start-here"
+        className="mt-4 inline-block rounded-2xl bg-primary px-5 py-2.5 text-sm font-semibold text-primary-foreground shadow-lg shadow-primary/30 transition-transform hover:-translate-y-0.5"
+      >
+        Go to Start Here
+      </Link>
+    </Card>
   );
 }
 

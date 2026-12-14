@@ -108,8 +108,11 @@ const UNLOCKED_PROGRESS: OnboardingProgress = {
 // ONE place that actually calls getOnboardingProgress for "the logged-in
 // agent's own progress" — everyone else reads the same fetch back out of
 // context instead of repeating it.
-type OnboardingContextValue = { agentId: string | null; progress: OnboardingProgress };
-const UNLOCKED_CONTEXT: OnboardingContextValue = { agentId: null, progress: UNLOCKED_PROGRESS };
+// `ready` turns true once the check has finished (found, not an agent, or
+// failed), so a page can wait instead of briefly showing the unlocked default.
+type OnboardingContextValue = { agentId: string | null; progress: OnboardingProgress; ready: boolean };
+const UNLOCKED_CONTEXT: OnboardingContextValue = { agentId: null, progress: UNLOCKED_PROGRESS, ready: false };
+const UNLOCKED_READY: OnboardingContextValue = { ...UNLOCKED_CONTEXT, ready: true };
 const OnboardingProgressContext = createContext<OnboardingContextValue>(UNLOCKED_CONTEXT);
 
 function useOnboardingProgressFetch(): OnboardingContextValue {
@@ -125,14 +128,14 @@ function useOnboardingProgressFetch(): OnboardingContextValue {
     getMarketingAccess()
       .then(async (access) => {
         if (access.role !== "agent") {
-          if (!cancelled) setState(UNLOCKED_CONTEXT);
+          if (!cancelled) setState(UNLOCKED_READY);
           return;
         }
         const p = await getOnboardingProgress({ data: { agentId: access.agentId } });
-        if (!cancelled) setState({ agentId: access.agentId, progress: p });
+        if (!cancelled) setState({ agentId: access.agentId, progress: p, ready: true });
       })
       .catch(() => {
-        if (!cancelled) setState(UNLOCKED_CONTEXT);
+        if (!cancelled) setState(UNLOCKED_READY);
       });
     return () => {
       cancelled = true;

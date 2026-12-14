@@ -1617,10 +1617,12 @@ function Workspace({ agentId, agentEmail, isAdmin }: { agentId: string; agentEma
   // Create Individual Posts and Media each needed their own top-level
   // section/tile (see the new /posts and /media routes, both built on
   // PostsTab/MediaTab exported from this same file) rather than living one
-  // tab deep in here. Google Drive stays here, by Mike's own choice, since
-  // it's used alongside the content calendar generator (pulling Drive
-  // photos into posts) rather than as its own standalone destination.
+  // tab deep in here. Drive is for edited-video clients and is only shown
+  // when their folder link has been saved.
   const [tab, setTab] = useState<"calendar" | "drive">("calendar");
+  const [connectedDrive, setConnectedDrive] = useState<{ agentId: string; folderId: string | null } | null>(null);
+  const [showDriveSetup, setShowDriveSetup] = useState(false);
+  const hasDrive = connectedDrive?.agentId === agentId && Boolean(connectedDrive.folderId);
   // Which month's workspace is open on the calendar tab — LIFTED UP here
   // from ContentCalendarTab (2026-09-29) per Mike: "anytime you click off or
   // you move to another screen and you come back to the generate my monthly
@@ -1643,6 +1645,13 @@ function Workspace({ agentId, agentEmail, isAdmin }: { agentId: string; agentEma
   // it remounted on a tab switch) — this is the one place that does now.
   useEffect(() => {
     setActiveMonth(null);
+    setTab("calendar");
+    setShowDriveSetup(false);
+    let cancelled = false;
+    listAgentDriveMedia({ data: { agentId, folderOnly: true } })
+      .then((d) => { if (!cancelled) setConnectedDrive({ agentId, folderId: d.folderId }); })
+      .catch(() => { if (!cancelled) setConnectedDrive({ agentId, folderId: null }); });
+    return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [agentId]);
   return (
@@ -1655,7 +1664,7 @@ function Workspace({ agentId, agentEmail, isAdmin }: { agentId: string; agentEma
           it used to be. */}
       <div className="flex justify-center sm:justify-start">
         <div className="flex flex-wrap justify-center gap-1 rounded-full border border-border bg-glass p-1 backdrop-blur-xl w-fit">
-          {(["calendar", "drive"] as const).map((t) => (
+          {(hasDrive ? ["calendar", "drive"] as const : ["calendar"] as const).map((t) => (
             <button
               key={t}
               onClick={() => setTab(t)}
@@ -1663,7 +1672,7 @@ function Workspace({ agentId, agentEmail, isAdmin }: { agentId: string; agentEma
                 tab === t ? "bg-secondary text-foreground" : "text-muted-foreground hover:text-foreground"
               }`}
             >
-              {t === "calendar" ? "Content Calendar" : "Google Drive"}
+              {t === "calendar" ? "Content Calendar" : "Edited Videos–Google Drive"}
             </button>
           ))}
         </div>
@@ -1677,7 +1686,18 @@ function Workspace({ agentId, agentEmail, isAdmin }: { agentId: string; agentEma
             setActiveMonth={setActiveMonth}
           />
         )}
-        {tab === "drive" && <DriveTab agentId={agentId} agentEmail={agentEmail} isAdmin={isAdmin} />}
+        {isAdmin && connectedDrive?.agentId === agentId && !hasDrive && (
+          <button onClick={() => setShowDriveSetup((open) => !open)} className="mt-4 text-sm font-medium text-muted-foreground underline">
+            {showDriveSetup ? "Close edited-video setup" : "Connect edited-video folder"}
+          </button>
+        )}
+        {((tab === "drive" && hasDrive) || (isAdmin && showDriveSetup)) && (
+          <DriveTab agentId={agentId} agentEmail={agentEmail} isAdmin={isAdmin} onFolderChanged={(folderId) => {
+            setConnectedDrive({ agentId, folderId });
+            setShowDriveSetup(false);
+            setTab(folderId ? "drive" : "calendar");
+          }} />
+        )}
       </div>
     </div>
   );
@@ -10014,7 +10034,7 @@ export function MediaTab({ agentId, isAdmin }: { agentId: string; isAdmin: boole
 // agents on YMD's video services who still send long-form footage through
 // Drive. Nothing here ever writes back to Drive; their existing Drive
 // workflow (upload, the "used" subfolder move) is completely untouched.
-function DriveTab({ agentId, agentEmail, isAdmin }: { agentId: string; agentEmail: string | null; isAdmin: boolean }) {
+function DriveTab({ agentId, agentEmail, isAdmin, onFolderChanged }: { agentId: string; agentEmail: string | null; isAdmin: boolean; onFolderChanged: (folderId: string | null) => void }) {
   const [data, setData] = useState<{ folderId: string | null; files: DriveFile[] } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [folderInput, setFolderInput] = useState("");
@@ -10081,6 +10101,7 @@ function DriveTab({ agentId, agentEmail, isAdmin }: { agentId: string; agentEmai
     try {
       await setAgentDriveFolder({ data: { agentId, driveFolderId: folderInput } });
       setSaveNote(`Saved — this agent's Drive folder is now ${folderInput.trim()}.`);
+      onFolderChanged(folderInput.trim());
       setFolderInput("");
       reload();
     } catch (e) {
@@ -10101,6 +10122,7 @@ function DriveTab({ agentId, agentEmail, isAdmin }: { agentId: string; agentEmai
     try {
       await setAgentDriveFolder({ data: { agentId, driveFolderId: "" } });
       setSaveNote("Removed — this agent's Drive connection is cleared.");
+      onFolderChanged(null);
       reload();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -10112,10 +10134,9 @@ function DriveTab({ agentId, agentEmail, isAdmin }: { agentId: string; agentEmai
   return (
     <div className="space-y-4">
       <Card>
-        <h3 className="font-display text-sm font-semibold">This agent's Google Drive folder</h3>
+        <h3 className="font-display text-sm font-semibold">Edited Videos–Google Drive</h3>
         <p className="mt-1 text-xs text-muted-foreground">
-          A live, read-only view of what's actually in their Drive folder right now — mainly useful for agents on our
-          video services who still send long-form footage through Drive. This never writes anything back to Drive;
+          For clients whose videos we edit: a live, read-only view of their connected Drive folder. This never writes anything back to Drive;
           uploading and marking things used still happens exactly as it does today, over there, untouched.
         </p>
         {/* Cross-check for admin (2026-09-18) — per Mike's report that a

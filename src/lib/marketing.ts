@@ -3653,7 +3653,7 @@ export const getPublicReviewDriveThumbnails = createServerFn({ method: "POST" })
 
 export const listAgentDriveMedia = createServerFn({ method: "GET" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((data: { agentId: string; status?: "available" | "used" | "all" }) => data)
+  .inputValidator((data: { agentId: string; status?: "available" | "used" | "all"; folderOnly?: boolean }) => data)
   .handler(async ({ data, context }): Promise<{ folderId: string | null; files: DriveFile[] }> => {
     const email = (context.claims as { email?: string } | undefined)?.email;
     await requireAgentAccess(context.userId, email, data.agentId);
@@ -3666,6 +3666,8 @@ export const listAgentDriveMedia = createServerFn({ method: "GET" })
     if (agentErr) throw new Error(supabaseErrorMessage(agentErr, "Couldn't load this agent."));
     const folderId = agent?.drive_folder_id ?? null;
     if (!folderId) return { folderId: null, files: [] };
+    // Tab visibility depends on the saved link, not Google's availability.
+    if (data.folderOnly) return { folderId, files: [] };
 
     const accessToken = await getDriveAccessToken();
     await verifyDriveFolderAccessible(folderId, accessToken);

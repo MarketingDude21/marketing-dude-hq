@@ -48,3 +48,6 @@
 
 - [x] Monthly video scripts: add Local Development Update as template #2.
 - [x] Monthly video scripts: 2 educational (#1), 1 local community (#2), 1 national news (#3); preserve manual extras; 8 rule tests and full 122-test suite passed. Full live generation not retested.
+
+- [x] Check Alex Tuccio’s monthly categories against the 8/4/2 baseline: found 1 photo post, 4 baseline photo Reels, 2 carousels and shared-calendar extras; only 7 photos and no videos. Show baseline separately. His saved month was cleared during checks, not by this work.
+- [x] Audit monthly generator quota/classification paths; fix repeat Reel overfill and incomplete photo top-ups, with regression tests and desktop/phone baseline checks. A full AI generation run was not performed.

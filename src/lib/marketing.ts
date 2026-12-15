@@ -1,3 +1,4 @@
+import { photoDurationSeconds } from "./reel-photo-timing";
 import type { LocalPhoto, PickedPhotoInput } from "./local-letter-photos";
 import { createServerFn } from "@tanstack/react-start";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
@@ -10,7 +11,7 @@ import { publicMediaActionSchema, publicMediaUpdate, requirePublicMediaOwner } f
 // captionPhotoInVoice below share one definition of the 4 tone labels
 // instead of two that could quietly drift apart.
 import type { BrandBioTone } from "@/lib/voice-dna";
-import { carouselPickCount } from "@/lib/carousel-concept";
+import { carouselPickCount, carouselConceptInput, carouselReplacementInput, replaceCarouselMetadata } from "@/lib/carousel-concept";
 import { unusedMediaCounts } from "@/lib/monthly-media-plan";
 import {
   emailAudienceRole,
@@ -9529,7 +9530,7 @@ export const generateCarouselSlides = createServerFn({ method: "POST" })
 // buildCarouselConcept's own comment) since this carousel already exists.
 export const regenerateCarouselConcept = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((data: { agentId: string; postId: string; topic?: string }) => data)
+  .inputValidator((data) => carouselConceptInput.parse(data))
   .handler(async ({ data, context }): Promise<{ caption: string; slides: { text: string }[] }> => {
     const email = (context.claims as { email?: string } | undefined)?.email;
     await requireAgentAccess(context.userId, email, data.agentId);
@@ -9540,7 +9541,7 @@ export const regenerateCarouselConcept = createServerFn({ method: "POST" })
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
     const { data: row, error } = await supabaseAdmin
       .from("generated_posts")
-      .select("id, agent_id, content_type, metadata")
+      .select("id, agent_id, content_type, content, metadata")
       .eq("id", data.postId)
       .eq("agent_id", data.agentId)
       .single();
@@ -9553,18 +9554,20 @@ export const regenerateCarouselConcept = createServerFn({ method: "POST" })
     };
     const slides = meta.carousel_slides ?? [];
     if (!slides.length) throw new Error("This carousel has no slides to rescan.");
-    const mediaIds = Array.from(new Set(slides.map((s) => s.mediaId).filter((x): x is string => !!x)));
+    const mediaIds = data.sourceMediaId ? [data.sourceMediaId] : Array.from(new Set(slides.map((s) => s.mediaId).filter((x): x is string => !!x)));
     if (!mediaIds.length) {
       throw new Error("Can't find this carousel's original photos anymore — try editing each slide by hand instead.");
     }
     const { data: mediaRows, error: mediaErr } = await supabaseAdmin
       .from("agent_photos")
       .select("id, url")
-      .in("id", mediaIds);
+      .in("id", mediaIds)
+      .eq("agent_id", data.agentId)
+      .eq("media_type", "photo");
     if (mediaErr) throw new Error(supabaseErrorMessage(mediaErr, "Couldn't load this media item."));
     const urlById = new Map((mediaRows ?? []).map((m) => [m.id, m.url]));
     const format: "multi-photo" | "repeated-photo" =
-      meta.carousel_format === "repeated-photo" ? "repeated-photo" : "multi-photo";
+      data.sourceMediaId || meta.carousel_format === "repeated-photo" ? "repeated-photo" : "multi-photo";
     const photos =
       format === "repeated-photo"
         ? (() => {
@@ -9584,7 +9587,7 @@ export const regenerateCarouselConcept = createServerFn({ method: "POST" })
       anthropicKey,
       data.agentId,
       format,
-      data.topic ?? meta.topic ?? "",
+      ` ${data.topic ?? meta.topic ?? ""}\nWrite a completely different concept from the rejected caption: ${row.content}. Do not reuse its hook or story.`,
       photos,
       slides.length,
     );
@@ -9716,7 +9719,7 @@ export const updateCarouselSlide = createServerFn({ method: "POST" })
 // racing each other against the same row.
 export const replaceCarouselConcept = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((data: { agentId: string; postId: string; caption: string; slides: CarouselSlide[] }) => data)
+  .inputValidator((data) => carouselReplacementInput.parse(data))
   .handler(async ({ data, context }): Promise<{ ok: true }> => {
     const email = (context.claims as { email?: string } | undefined)?.email;
     await requireAgentAccess(context.userId, email, data.agentId);
@@ -9731,11 +9734,17 @@ export const replaceCarouselConcept = createServerFn({ method: "POST" })
     if (error) throw new Error(supabaseErrorMessage(error, "Something went wrong saving this."));
     if (!row || row.content_type !== "carousel") throw new Error("That post isn't a carousel.");
     const meta = (row.metadata ?? {}) as Record<string, unknown>;
+    const ids = Array.from(new Set(data.slides.map((slide) => slide.mediaId).filter((id): id is string => !!id)));
+    if (ids.length) {
+      const { data: owned, error: mediaError } = await supabaseAdmin.from("agent_photos").select("id").eq("agent_id", data.agentId).eq("media_type", "photo").in("id", ids);
+      if (mediaError || owned?.length !== ids.length) throw new Error("Choose photos from this client's Media Library.");
+    }
+    const replacement = replaceCarouselMetadata(meta, data.slides);
     const { error: updateErr } = await supabaseAdmin
       .from("generated_posts")
       .update({
         content: data.caption.trim(),
-        metadata: { ...meta, carousel_slides: data.slides },
+        metadata: replacement as NonNullable<Json>,
         updated_at: new Date().toISOString(),
       })
       .eq("id", data.postId);
@@ -10821,7 +10830,7 @@ export const submitReelRender = createServerFn({ method: "POST" })
         }
         cursor += length;
       } else {
-        const length = Math.max(0.5, clip.lengthSec);
+        const length = photoDurationSeconds(clip.lengthSec);
         backgroundClips.push({
           asset: { type: "image", src: clip.url },
           start: Math.round(cursor * 100) / 100,

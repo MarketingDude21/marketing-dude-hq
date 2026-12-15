@@ -43,3 +43,5 @@
 
 - SOI review membership uses PRIMARY_REVIEW_LISTS/isPrimaryReviewSurvivor; Full Contact preview/export share fetchReviewedContacts, and combined preview/export share fetchFinalMarketableContacts. Why: kept contacts and counts must agree across every path.
 - Missing-mailing-address count, download and Append Data matching use hasMailingAddress, buildMissingAddressCsv, phoneMatchKey and emailMatchKey (src/lib/soi-review.ts) over fetchFinalMarketableContacts. Why: the list sent out, the count shown and the merge back must agree.
+- Photo Reel defaults, minimums and render lengths use reel-photo-timing.ts; per-photo/apply-all controls share the same values. Why: reading time must match preview and delivered video.
+- Carousel replacement uses carouselConceptInput/carouselReplacementInput and replaceCarouselMetadata; selected source IDs are agent-owned photos and all slides change in one save. Why: whole-carousel rescans preserve calendar placement and cannot silently overwrite a changed slide count.

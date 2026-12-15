@@ -3,6 +3,8 @@ import { z } from "zod";
 export const carouselConceptInput = z.object({
   agentId: z.string().uuid(),
   postId: z.string().uuid(),
+  topic: z.string().max(4000).optional(),
+  sourceMediaId: z.string().uuid().optional(),
 });
 
 export const carouselReplacementInput = carouselConceptInput.extend({
@@ -11,7 +13,7 @@ export const carouselReplacementInput = carouselConceptInput.extend({
     text: z.string().trim().min(1),
     imageUrl: z.string().url(),
     mediaId: z.string().uuid().nullish(),
-    style: z.enum(["white", "box", "yellow", "outline"]).optional(),
+    style: z.enum(["white", "black", "box", "yellow", "outline"]).optional(),
   })).min(1).max(7),
 });
 
@@ -24,7 +26,10 @@ export function replaceCarouselMetadata(
   if (!Array.isArray(previous) || previous.length !== slides.length) {
     throw new Error("The carousel's slides changed — reopen it before rescanning.");
   }
-  return { ...metadata, carousel_slides: slides };
+  const ids = new Set(slides.map((s) => s.mediaId).filter(Boolean));
+  return { ...metadata, carousel_slides: slides,
+    ...(ids.size === 1 ? { media_id: slides[0]?.mediaId, carousel_format: "repeated-photo" } : {}),
+  };
 }
 // Every month always gets its full set of carousels: ask for every open slot,
 // limited only by how many unused photos there are to choose from.

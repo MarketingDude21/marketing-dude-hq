@@ -1,3 +1,4 @@
+import { DEFAULT_PHOTO_DURATION_SEC, MIN_PHOTO_DURATION_SEC, MAX_PHOTO_DURATION_SEC, photoDurationSeconds } from "@/lib/reel-photo-timing";
 import { EmailPhotoCredit } from "@/components/EmailPhotoCredit";
 import { LocalPhotoSearch } from "@/components/LocalPhotoSearch";
 import { EmailInlinePhoto } from "@/components/EmailInlinePhoto";
@@ -4734,6 +4735,8 @@ function PostCard({
   // slide with that new text over its CURRENT photo and style, and saves
   // all of it back in one shot (replaceCarouselConcept).
   const [carouselRescanBusy, setCarouselRescanBusy] = useState(false);
+  const [carouselPhotoPickerOpen, setCarouselPhotoPickerOpen] = useState(false);
+  const [carouselSourcePhoto, setCarouselSourcePhoto] = useState<MediaRow | null>(null);
   const [carouselRescanError, setCarouselRescanError] = useState<string | null>(null);
 
   async function ensureCarouselMediaLoaded(): Promise<MediaRow[]> {
@@ -4821,14 +4824,14 @@ function PostCard({
       if (!slides.length) throw new Error("This carousel has no slides to rescan.");
       const media = await ensureCarouselMediaLoaded();
       const { caption, slides: newTexts } = await regenerateCarouselConcept({
-        data: { agentId, postId: post.id },
+        data: { agentId, postId: post.id, ...(carouselSourcePhoto ? { sourceMediaId: carouselSourcePhoto.id } : {}) },
       });
       const rebuilt: CarouselSlide[] = [];
       for (let i = 0; i < slides.length; i++) {
         const oldSlide = slides[i]!;
         const text = newTexts[i]?.text || oldSlide.text;
         const style = (oldSlide.style as OverlayStyle | undefined) ?? "box";
-        const rawUrl = oldSlide.mediaId ? media.find((m) => m.id === oldSlide.mediaId)?.url : undefined;
+        const rawUrl = carouselSourcePhoto?.url ?? (oldSlide.mediaId ? media.find((m) => m.id === oldSlide.mediaId)?.url : undefined);
         if (!rawUrl) {
           throw new Error(
             `Slide ${i + 1}'s original photo is missing from your Media Library — edit that slide by hand instead.`,
@@ -4846,9 +4849,11 @@ function PostCard({
         const { error: uploadErr } = await supabase.storage.from("media").uploadToSignedUrl(path, token, blob);
         if (uploadErr) throw uploadErr;
         const { data: pub } = supabase.storage.from("media").getPublicUrl(path);
-        rebuilt.push({ text, imageUrl: pub.publicUrl, mediaId: oldSlide.mediaId, style });
+        rebuilt.push({ text, imageUrl: pub.publicUrl, mediaId: carouselSourcePhoto?.id ?? oldSlide.mediaId, style });
       }
       await replaceCarouselConcept({ data: { agentId, postId: post.id, caption, slides: rebuilt } });
+      setCarouselSourcePhoto(null);
+      setCarouselPhotoPickerOpen(false);
       setEditingSlideIndex(null);
       onChanged();
     } catch (e) {
@@ -5097,9 +5102,37 @@ function PostCard({
                 per-slide Edit above — gets a fresh caption and fresh text
                 for every slide at once, instead of rewriting each one by
                 hand. */}
+            <div className="mt-3 rounded-xl border border-border bg-secondary/40 p-3">
+              <p className="text-xs text-muted-foreground">Keep the current photos, or choose one new main photo for every slide. Rescan rewrites the whole carousel together.</p>
+              <button
+                disabled={carouselRescanBusy || slideBusy}
+                onClick={async () => {
+                  setCarouselRescanError(null);
+                  try { await ensureCarouselMediaLoaded(); setCarouselPhotoPickerOpen(true); }
+                  catch (e) { setCarouselRescanError(e instanceof Error ? e.message : String(e)); }
+                }}
+                className="mt-2 rounded-full border border-primary px-3 py-2 text-xs font-semibold text-primary"
+              >Choose new carousel photo</button>
+              {carouselSourcePhoto && <div className="mt-2 flex items-center gap-3">
+                <img src={carouselSourcePhoto.url ?? ""} alt="Selected carousel photo" className="size-20 rounded-lg object-cover" />
+                <p className="text-xs">New photo selected · replaces every slide when you rescan</p>
+                <button disabled={carouselRescanBusy} onClick={() => setCarouselSourcePhoto(null)} className="text-xs underline">Keep current photos</button>
+              </div>}
+              {carouselPhotoPickerOpen && <div className="mt-3">
+                <div className="grid max-h-72 grid-cols-3 gap-2 overflow-y-auto sm:grid-cols-5">
+                  {(carouselMedia ?? []).filter((m) => m.media_type === "photo" && m.url).map((m) => <button
+                    key={m.id} aria-label={`Choose carousel photo ${m.caption || m.id}`} aria-pressed={carouselSourcePhoto?.id === m.id}
+                    disabled={carouselRescanBusy} onClick={() => { setCarouselSourcePhoto(m); setCarouselPhotoPickerOpen(false); }}
+                    className="overflow-hidden rounded-lg border-2 border-border focus:border-primary"
+                  ><img src={m.url ?? ""} alt="" loading="lazy" className="aspect-square w-full object-cover" /></button>)}
+                </div>
+                {(carouselMedia ?? []).filter((m) => m.media_type === "photo" && m.url).length === 0 && <p className="text-xs">Upload a photo to the Media Library first.</p>}
+                <button onClick={() => setCarouselPhotoPickerOpen(false)} className="mt-2 text-xs underline">Close carousel photo picker</button>
+              </div>}
+            </div>
             <button
               onClick={() => void rescanCarousel()}
-              disabled={carouselRescanBusy}
+              disabled={carouselRescanBusy || slideBusy}
               className="mt-2 flex items-center gap-1.5 rounded-full border border-primary px-3 py-1.5 text-xs font-semibold text-primary transition-colors hover:bg-primary/10 disabled:opacity-50"
             >
               {carouselRescanBusy ? "Rescanning…" : "🔄 Rescan this carousel"}
@@ -6572,9 +6605,6 @@ function FontSizeControl({ value, onChange }: { value: number; onChange: (v: num
 const MAX_TEXTS_PER_CLIP = 5;
 const MIN_SEGMENT_SECONDS = 0.3;
 const MAX_REEL_CLIPS = 8;
-const DEFAULT_PHOTO_DURATION_SEC = 3;
-const MIN_PHOTO_DURATION_SEC = 1;
-const MAX_PHOTO_DURATION_SEC = 15;
 const MIN_CLIP_TRIM_SECONDS = 1;
 
 // A new text block's starting spot cycles through these instead of always
@@ -8226,6 +8256,7 @@ function TextOverlayEditor({
                     <button
                       key={m.id}
                       onClick={() => addClipFromLibrary(m)}
+                      aria-label={`Add ${m.media_type} clip ${m.caption || m.id}`}
                       className="overflow-hidden rounded-lg border border-border transition-colors hover:border-primary"
                     >
                       {m.media_type === "video" ? (
@@ -8710,10 +8741,10 @@ function TextOverlayEditor({
   ) : null;
   const textPanel = photoClip ? (
     <>
-            {clips.length > 1 && (
-              <div className="mt-2 flex items-center gap-2 text-xs text-muted-foreground">
-                <span>Show this photo for</span>
+              <div className="mt-2 flex flex-wrap items-center gap-2 rounded-xl border border-border bg-secondary/40 p-3 text-xs">
+                <label htmlFor={`photo-duration-${photoClip.id}`}>Show this photo for</label>
                 <input
+                  id={`photo-duration-${photoClip.id}`}
                   type="number"
                   min={MIN_PHOTO_DURATION_SEC}
                   max={MAX_PHOTO_DURATION_SEC}
@@ -8725,10 +8756,7 @@ function TextOverlayEditor({
                         c.id === photoClip.id && c.kind === "photo"
                           ? {
                               ...c,
-                              photoDurationSec: Math.min(
-                                MAX_PHOTO_DURATION_SEC,
-                                Math.max(MIN_PHOTO_DURATION_SEC, Number(e.target.value) || DEFAULT_PHOTO_DURATION_SEC),
-                              ),
+                              photoDurationSec: photoDurationSeconds(Number(e.target.value)),
                             }
                           : c,
                       ),
@@ -8736,9 +8764,12 @@ function TextOverlayEditor({
                   }
                   className="w-16 rounded-md border border-border bg-glass px-1.5 py-0.5"
                 />
-                <span>seconds</span>
+                <span>seconds · minimum 5, up to 15</span>
+                {clips.filter((c) => c.kind === "photo").length > 1 && <button
+                  className="rounded-full border border-primary px-3 py-1 font-semibold text-primary"
+                  onClick={() => setClips((cur) => cur.map((c) => c.kind === "photo" ? { ...c, photoDurationSec: photoClip.photoDurationSec } : c))}
+                >Apply timing to all photos</button>}
               </div>
-            )}
 
             <div className="mt-3 space-y-2">
               {photoClip.texts.map((t, i) => (

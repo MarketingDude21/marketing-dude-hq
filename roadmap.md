@@ -60,3 +60,5 @@
 - [x] Final export: all kept review buckets included; Incomplete/Non-qualified in Marketable; Pamala’s 347-contact CSV matches preview, includes 4 kept Incomplete and 33 kept Non-qualified; phone layout and 146 tests pass.
 - [x] Append Data: three-step missing-mailing-address round trip; appended lists merged into the final database (Mike 2026-12-15)
 - [ ] Append Data: test a real returned data-company file end to end (needs a returned file from Mike)
+- [x] Carousel: chosen main-photo replacement wired through whole-carousel generation/save; selection browser-tested and metadata rules tested. Full AI rebuild/save not exercised on client content.
+- [x] Photo Reels: five-second default/minimum shared with render service; browser verified extending to seven seconds, new clips and apply-all. Finished video not rendered during checks.

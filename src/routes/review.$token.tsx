@@ -83,14 +83,15 @@ const CONTENT_TYPE_LABEL: Record<string, string> = {
   post: "Social post",
   email: "Email",
   video: "Video script",
+  carousel: "Carousel",
 };
 
 // Same grouping the admin calendar view uses (marketing.tsx's CATEGORY_ORDER
 // / CATEGORY_META / categorizePost / BatchSection) — duplicated here rather
 // than imported since routes don't currently share a components module.
-type ContentCategory = "post" | "canva" | "email" | "video";
+type ContentCategory = "post" | "canva" | "email" | "video" | "carousel";
 
-const CATEGORY_ORDER: ContentCategory[] = ["post", "canva", "email", "video"];
+const CATEGORY_ORDER: ContentCategory[] = ["post", "carousel", "canva", "email", "video"];
 
 const CATEGORY_META: Record<ContentCategory, { label: string; icon: string; accent: string }> = {
   post: {
@@ -113,11 +114,17 @@ const CATEGORY_META: Record<ContentCategory, { label: string; icon: string; acce
     icon: "🎬",
     accent: "border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300",
   },
+  carousel: {
+    label: "Carousels",
+    icon: "🖼️",
+    accent: "border-rose-500/30 bg-rose-500/10 text-rose-700 dark:text-rose-300",
+  },
 };
 
 function categorizePost(post: PostRow): ContentCategory {
   if (post.content_type === "email") return "email";
   if (post.content_type === "video") return "video";
+  if (post.content_type === "carousel") return "carousel";
   return post.metadata?.canva_link ? "canva" : "post";
 }
 
@@ -786,7 +793,10 @@ function PublicEmailPhotosPanel({
         <div className="mb-3 grid gap-3 sm:grid-cols-3">
           {photos.map((p) => {
             const displayUrl = p.driveFileId ? (driveThumbs[p.driveFileId] ?? p.url) : p.url;
-            const thisPhotoFailed = !!p.driveFileId && failedDriveThumbs.has(p.driveFileId);
+            // A web photo's own site can start refusing to show it, so every
+            // photo here reports a failed load, not only Drive ones.
+            const failKey = p.driveFileId ?? p.id;
+            const thisPhotoFailed = failedDriveThumbs.has(failKey);
             return (
               <div key={p.id} className="rounded-2xl border border-border bg-muted p-2">
                 <div className="overflow-hidden rounded-xl border border-border">
@@ -794,14 +804,19 @@ function PublicEmailPhotosPanel({
                     <video src={p.url} controls className="aspect-square w-full object-contain" />
                   ) : thisPhotoFailed ? (
                     <div className="flex aspect-square w-full flex-col items-center justify-center gap-1 p-2 text-center text-[10px] text-muted-foreground">
-                      <span>Couldn't load this photo from Drive</span>
+                      <span>
+                        {p.driveFileId
+                          ? "Couldn't load this photo from Drive"
+                          : "This photo no longer opens, so it is left out of the email. Remove it and add another."}
+                      </span>
                     </div>
                   ) : (
                     <img
                       src={displayUrl}
                       alt=""
+                      referrerPolicy="no-referrer"
                       className="aspect-square w-full object-contain"
-                      onError={() => p.driveFileId && setFailedDriveThumbs((s) => new Set(s).add(p.driveFileId!))}
+                      onError={() => setFailedDriveThumbs((s) => new Set(s).add(failKey))}
                     />
                   )}
                 </div>
@@ -1696,6 +1711,7 @@ function PublicPostCard({
   // have ability to add multiple posts to it since it's a reel."
   const isReel = post.content_type === "post" && !!post.metadata?.canva_link;
   const photoUrl = post.metadata?.media_url || post.metadata?.drive_thumbnail_url || null;
+  const carouselSlides = (post.metadata?.carousel_slides ?? []).filter((s) => s.imageUrl);
   const driveFileId = post.metadata?.drive_file_id;
   const mainPhotoFailed = !!driveFileId && failedDriveThumbs.has(driveFileId);
   const displayPhotoUrl = driveFileId ? (driveThumbs[driveFileId] ?? photoUrl) : photoUrl;
@@ -1726,6 +1742,37 @@ function PublicPostCard({
             driveFolderId={driveFolderId}
             onChanged={() => onChanged(post.id)}
           />
+        )}
+        {/* A carousel keeps its pictures in carousel_slides, not media_url, so
+            it needs its own strip or the card shows no images at all. */}
+        {post.content_type === "carousel" && carouselSlides.length > 0 && (
+          <div className="mb-3">
+            <div className="flex gap-3 overflow-x-auto pb-1">
+              {carouselSlides.map((slide, i) => (
+                <div key={slide.imageUrl} className="w-44 shrink-0 overflow-hidden rounded-xl border border-border bg-muted">
+                  <a href={slide.imageUrl} target="_blank" rel="noreferrer">
+                    <img
+                      src={slide.imageUrl}
+                      alt={`Slide ${i + 1}`}
+                      loading="lazy"
+                      width={400}
+                      height={500}
+                      className="aspect-[4/5] w-full object-contain"
+                    />
+                  </a>
+                  <button
+                    onClick={() => downloadRemoteFile(slide.imageUrl, `carousel-slide-${i + 1}.jpg`)}
+                    className="w-full border-t border-border bg-glass py-1 text-[11px] font-semibold text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+                  >
+                    ⬇ Slide {i + 1}
+                  </button>
+                </div>
+              ))}
+            </div>
+            <p className="mt-1 text-[11px] text-muted-foreground">
+              {carouselSlides.length} slides · swipe sideways to see them all, tap one to open it full size.
+            </p>
+          </div>
         )}
         {post.content_type === "post" && !isReel && (
           <div className="mb-3">

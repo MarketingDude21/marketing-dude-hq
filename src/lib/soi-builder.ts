@@ -2,6 +2,7 @@ import { createServerFn } from "@tanstack/react-start";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import { callClaude } from "@/lib/marketing";
+import { PRIMARY_REVIEW_LISTS, isPrimaryReviewSurvivor } from "@/lib/soi-review";
 
 // ============================================================================
 // Build My Database / SOI Builder — native integration
@@ -905,7 +906,7 @@ async function fetchContactsWithFlags(
   reviewType: string,
 ): Promise<(SoiContactRow & { flagged: boolean })[]> {
   let rows: (SoiContactRow & { flagged: boolean })[] = [];
-  for (let from = 0; ; from += PAGE_SIZE) {
+  for (let from = 0; ; ) {
     const { data, error } = await admin
       .from("contacts")
       .select(
@@ -915,6 +916,7 @@ async function fetchContactsWithFlags(
       .eq("list_assignment", listAssignment)
       .eq("review_flags.review_type", reviewType)
       .order("last_name", { ascending: true })
+      .order("id", { ascending: true })
       .range(from, from + PAGE_SIZE - 1);
     if (error) throw error;
     const page = (data ?? []).map((row: Record<string, unknown>) => {
@@ -924,9 +926,24 @@ async function fetchContactsWithFlags(
       return { ...(contact as SoiContactRow), flagged };
     });
     rows = rows.concat(page);
-    if (page.length < PAGE_SIZE) break;
+    if (page.length === 0) break;
+    from += page.length;
   }
   return rows;
+}
+
+async function fetchReviewedContacts(admin: SupabaseClient, clientId: string) {
+  const groups = await Promise.all(PRIMARY_REVIEW_LISTS.map((list) => fetchContactsWithFlags(admin, clientId, list, "primary")));
+  return groups.flat().filter(isPrimaryReviewSurvivor).map(({ flagged, ...contact }) => contact);
+}
+
+async function fetchFinalMarketableContacts(admin: SupabaseClient, clientId: string) {
+  const [reviewed, full, email] = await Promise.all([
+    fetchReviewedContacts(admin, clientId),
+    fetchContactsForList(admin, clientId, "appended_full_data"),
+    fetchContactsForList(admin, clientId, "appended_email"),
+  ]);
+  return dedupeContactRows([...reviewed, ...full, ...email]);
 }
 
 // Review-flag joins for the 3-step wizard (primary review_type only - the
@@ -961,13 +978,15 @@ export const getSoiListView = createServerFn({ method: "GET" })
   .inputValidator(
     (data: {
       clientId: string;
-      view: "nonqualified" | "realtor_excluded" | "business_excluded" | "facebook_audience" | "final_full_contact";
+      view: "nonqualified" | "realtor_excluded" | "business_excluded" | "facebook_audience" | "final_full_contact" | "combine_marketable";
     }) => data,
   )
   .handler(async ({ data, context }): Promise<SoiContactRow[]> => {
     const admin = getSoiAdminClient();
     const email = (context.claims as { email?: string } | undefined)?.email;
     await requireClientAccess(admin, email, data.clientId);
+
+    if (data.view === "combine_marketable") return fetchFinalMarketableContacts(admin, data.clientId);
 
     if (data.view === "nonqualified" || data.view === "realtor_excluded" || data.view === "business_excluded") {
       return fetchContactsForList(admin, data.clientId, data.view);
@@ -991,12 +1010,7 @@ export const getSoiListView = createServerFn({ method: "GET" })
     // anyone Mike actually checks "keep" there, who also happens to have a
     // complete 8-field record, now counts toward this list same as a kept
     // Email List/Incomplete contact already did.
-    const reviewLists = ["direct_mail", "email_phone", "email_list", "incomplete", "nonqualified"] as const;
-    const groups = await Promise.all(
-      reviewLists.map((l) => fetchContactsWithFlags(admin, data.clientId, l, "primary")),
-    );
-    const allContacts = groups.flat();
-    return allContacts.filter((c) => isPrimaryReviewSurvivor(c) && hasAllEightContactFields(c));
+    return (await fetchReviewedContacts(admin, data.clientId)).filter(hasAllEightContactFields);
   });
 
 export const setSoiReviewFlag = createServerFn({ method: "POST" })
@@ -1617,16 +1631,6 @@ type DatazappReviewRow = {
 // Hoisting this out and having BOTH the on-screen count and the download use
 // the same function removes the drift entirely rather than just patching one
 // side of it.
-function isPrimaryReviewSurvivor(c: SoiContactRow & { flagged: boolean }): boolean {
-  if (c.list_assignment === "direct_mail" || c.list_assignment === "email_phone") return !c.flagged;
-  // "nonqualified" added 2026-10-15 - Mike wants it cleaned up the same way
-  // as email_list/incomplete: opt-IN, checked = "yes, I know this person,
-  // keep them" - didn't qualify automatically for another list doesn't mean
-  // Mike doesn't actually want them on his final list.
-  if (c.list_assignment === "email_list" || c.list_assignment === "incomplete" || c.list_assignment === "nonqualified")
-    return c.flagged;
-  return false;
-}
 function hasAllEightContactFields(c: SoiContactRow): boolean {
   return !!(c.first_name && c.last_name && c.email && c.phone && c.address && c.city && c.state && c.zip);
 }
@@ -2162,7 +2166,7 @@ export const exportSoiListLocal = createServerFn({ method: "POST" })
   .inputValidator(
     (data: {
       clientId: string;
-      scope: "final_full_contact" | "appended_full_data" | "appended_email" | "combine_marketable";
+      scope: "final_full_contact" | "appended_full_data" | "appended_email" | "combine_marketable" | "complete" | "email_list" | "incomplete" | "nonqualified";
     }) => data,
   )
   .handler(async ({ data, context }) => {
@@ -2171,6 +2175,13 @@ export const exportSoiListLocal = createServerFn({ method: "POST" })
     await requireClientAccess(admin, email, data.clientId);
 
     const stamp = new Date().toISOString().slice(0, 10);
+
+    if (data.scope === "complete" || data.scope === "email_list" || data.scope === "incomplete" || data.scope === "nonqualified") {
+      const lists = data.scope === "complete" ? ["direct_mail", "email_phone"] : [data.scope];
+      const groups = await Promise.all(lists.map((list) => fetchContactsWithFlags(admin, data.clientId, list, "primary")));
+      const kept = groups.flat().filter(isPrimaryReviewSurvivor);
+      return { files: { [`${data.scope}-kept-${stamp}.csv`]: buildContactsCsvV2(kept) }, count: kept.length };
+    }
 
     if (data.scope === "appended_full_data" || data.scope === "appended_email") {
       const rows = await fetchContactsForList(admin, data.clientId, data.scope);
@@ -2181,11 +2192,7 @@ export const exportSoiListLocal = createServerFn({ method: "POST" })
     if (data.scope === "final_full_contact") {
       // "nonqualified" added 2026-10-15 - see the comment on getSoiListView's
       // own copy of this list above for why.
-      const reviewLists = ["direct_mail", "email_phone", "email_list", "incomplete", "nonqualified"] as const;
-      const groups = await Promise.all(
-        reviewLists.map((l) => fetchContactsWithFlags(admin, data.clientId, l, "primary")),
-      );
-      const survivors = groups.flat().filter((c) => isPrimaryReviewSurvivor(c) && hasAllEightContactFields(c));
+      const survivors = (await fetchReviewedContacts(admin, data.clientId)).filter(hasAllEightContactFields);
       return { files: { [`final-full-contact-${stamp}.csv`]: buildContactsCsvV2(survivors) }, count: survivors.length };
     }
 
@@ -2226,17 +2233,7 @@ export const exportSoiListLocal = createServerFn({ method: "POST" })
     // original (less complete) row and the later appended (more complete)
     // row collapse into one - blank-fill-only, never overwriting a real
     // value either side already had.
-    const surveyedLists = ["direct_mail", "email_phone", "email_list", "incomplete"] as const;
-    const surveyedGroups = await Promise.all(
-      surveyedLists.map((l) => fetchContactsWithFlags(admin, data.clientId, l, "primary")),
-    );
-    const keptRows: SoiContactRow[] = surveyedGroups
-      .flat()
-      .filter((c) => isPrimaryReviewSurvivor(c))
-      .map(({ flagged, ...rest }) => rest);
-    const appendedLists = ["appended_full_data", "appended_email"] as const;
-    const appendedGroups = await Promise.all(appendedLists.map((l) => fetchContactsForList(admin, data.clientId, l)));
-    const combined = dedupeContactRows([...keptRows, ...appendedGroups.flat()]);
+    const combined = await fetchFinalMarketableContacts(admin, data.clientId);
     return {
       files: { [`final-marketable-database-${stamp}.csv`]: buildContactsCsvV2(combined) },
       count: combined.length,

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { Pencil, Check, X } from "lucide-react";
+import { Pencil, Check, X, ArrowRight, Download } from "lucide-react";
 import { stepsStillNeeded } from "@/lib/onboarding-steps";
 import { AppShell, useOnboardingProgressContext } from "@/components/AppShell";
 import {
@@ -46,6 +46,12 @@ export const Route = createFileRoute("/database")({
       {
         name: "description",
         content: "Clean and segment your contact database into marketing lists.",
+      },
+      { property: "og:title", content: "Build My Database — Your Marketing Dude" },
+      { property: "og:description", content: "Review your contacts and download one final marketing database." },
+      { property: "og:type", content: "website" },
+      { name: "twitter:card", content: "summary" },
+      { name: "application-name", content: "Your Marketing Dude",
       },
     ],
   }),
@@ -111,7 +117,7 @@ const BREAKDOWN_CARDS = [
   },
   {
     key: "nonqualified",
-    label: "Nonqualified",
+    label: "Non-qualified",
     lists: ["nonqualified"] as const,
     // 2026-10-15 - Mike: "The No qualifies list needs the ability to be
     // cleaned up too... this is essentially the basis of the final combined
@@ -167,14 +173,8 @@ const REVIEW_STEPS = [
     description: "Missing enough info to sort automatically. Check off anyone you actually know and want to keep.",
   },
   {
-    key: "final_full_contact",
-    label: "Final Combined List",
-    kind: "view" as const,
-    description: "Everyone who made it through review with a complete record — ready to use.",
-  },
-  {
     key: "nonqualified",
-    label: "Nonqualified",
+    label: "Non-qualified",
     // 2026-10-15 - was a read-only "view" step; Mike asked for this to be
     // cleanable "the same process as email list clean up," since it's part
     // of the basis for the final combined list. Opt-IN, same as Email
@@ -187,22 +187,10 @@ const REVIEW_STEPS = [
       "Didn't qualify automatically for any other list. Check off anyone you actually know and want to keep.",
   },
   {
-    key: "facebook_audience",
-    label: "Facebook Audience",
+    key: "final_full_contact",
+    label: "Final Combined List",
     kind: "view" as const,
-    description: "Everyone with an email or phone, excluding realtors and businesses.",
-  },
-  {
-    key: "realtor_excluded",
-    label: "Realtors",
-    kind: "view" as const,
-    description: "Excluded as fellow real estate agents, not clients.",
-  },
-  {
-    key: "business_excluded",
-    label: "Businesses",
-    kind: "view" as const,
-    description: "Excluded as businesses, not individuals.",
+    description: "All kept contacts combined, including those with missing data.",
   },
 ] as const;
 
@@ -1177,13 +1165,14 @@ function Workspace({ clientId, clientName }: { clientId: string; clientName: str
   const [resetCounter, setResetCounter] = useState(0);
   return (
     <div className="mt-5">
-      <div className="flex flex-wrap gap-1 rounded-full border border-border bg-glass p-1 backdrop-blur-xl w-fit">
+      <div className="flex flex-wrap gap-1 rounded-full border border-border bg-card p-2 backdrop-blur-xl w-fit">
         {(["upload", "review", "append", "export"] as const).map((t) => (
           <button
             key={t}
             onClick={() => setTab(t)}
-            className={`rounded-full px-4 py-1.5 text-sm font-medium transition-colors ${
-              tab === t ? "bg-secondary text-foreground" : "text-muted-foreground hover:text-foreground"
+            aria-pressed={tab === t}
+            className={`rounded-xl border-2 px-5 py-3 text-sm font-semibold transition-colors focus-visible:ring-2 focus-visible:ring-ring ${
+              tab === t ? "border-primary bg-primary text-primary-foreground" : "border-border bg-secondary text-foreground hover:border-primary"
             }`}
           >
             {t === "upload" ? "Upload" : t === "review" ? "Review" : t === "append" ? "Append Data" : "Export"}
@@ -1209,6 +1198,7 @@ function Workspace({ clientId, clientName }: { clientId: string; clientName: str
             clientId={clientId}
             clientName={clientName}
             lastProcessReport={lastProcessReport}
+            onExport={() => setTab("export")}
           />
         )}
         {tab === "append" && <AppendDataTab key={resetCounter} clientId={clientId} clientName={clientName} />}
@@ -2732,10 +2722,12 @@ function ReviewTab({
   clientId,
   clientName,
   lastProcessReport,
+  onExport,
 }: {
   clientId: string;
   clientName: string;
   lastProcessReport: ProcessReport | null;
+  onExport: () => void;
 }) {
   const [stepKey, setStepKey] = useState<(typeof REVIEW_STEPS)[number]["key"]>("complete");
   const step = REVIEW_STEPS.find((s) => s.key === stepKey) ?? REVIEW_STEPS[0];
@@ -2779,12 +2771,7 @@ function ReviewTab({
     }
 
     setLoading(true);
-    const request =
-      step.kind === "review"
-        ? Promise.all(step.lists.map((l) => getSoiReviewCandidates({ data: { clientId, listAssignment: l } })))
-        : getSoiListView({ data: { clientId, view: step.key } }).then((rows) => [
-            rows.map((r) => ({ ...r, flagged: false })),
-          ]);
+    const request = Promise.all(step.lists.map((l) => getSoiReviewCandidates({ data: { clientId, listAssignment: l } })));
     request
       .then((results) => setContacts(results.flat()))
       // A failed fetch used to just leave this list empty with no
@@ -2871,10 +2858,7 @@ function ReviewTab({
       )
     : contacts;
   const allChecked = filtered.length > 0 && filtered.every((c) => c.flagged);
-  const showListColumn =
-    step.kind === "review"
-      ? step.lists.length > 1
-      : step.key === "final_full_contact" || step.key === "facebook_audience";
+  const showListColumn = step.kind === "review" && step.lists.length > 1;
   // Same full-address layout on every screen, not just Incomplete, so Mike
   // can see how the data sorts on any list at a glance.
   const showAddressColumns = true;
@@ -2901,21 +2885,30 @@ function ReviewTab({
   return (
     <div>
       <DatabaseBreakdown clientId={clientId} lastProcessReport={lastProcessReport} refreshSignal={refreshSignal} />
-      <div className="flex flex-wrap gap-2">
-        {REVIEW_STEPS.map((s) => (
-          <button
-            key={s.key}
-            onClick={() => setStepKey(s.key)}
-            className={`rounded-full px-4 py-1.5 text-sm font-medium transition-colors ${
-              stepKey === s.key ? "bg-secondary" : "border border-border hover:bg-secondary/50"
-            }`}
-          >
-            {s.label}
-          </button>
-        ))}
+      <div className="mt-5 rounded-2xl border border-border bg-card p-4">
+        <h2 className="font-display text-lg font-semibold">Review your contacts, one list at a time</h2>
+        <p className="mt-1 text-sm text-muted-foreground">Click each step below. Everyone you keep goes into your final marketable database, even if information is missing.</p>
+        <div role="tablist" aria-label="Contact review steps" className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+          {REVIEW_STEPS.map((s, index) => (
+            <button
+              key={s.key}
+              role="tab"
+              aria-selected={stepKey === s.key}
+              aria-controls="contact-review-panel"
+              onClick={() => setStepKey(s.key)}
+              className={`flex min-h-24 items-center gap-3 rounded-xl border-2 px-4 py-3 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background ${
+                stepKey === s.key ? "border-primary bg-primary text-primary-foreground shadow-lg shadow-primary/20" : "border-border bg-secondary text-foreground hover:border-primary hover:bg-primary/15"
+              }`}
+            >
+              <span aria-hidden="true" className="flex size-7 shrink-0 items-center justify-center rounded-full border border-current text-sm font-bold">{index + 1}</span>
+              <span className="min-w-0 text-sm font-semibold">{s.label}<span className={`mt-1 block text-xs font-normal ${stepKey === s.key ? "text-primary-foreground" : "text-muted-foreground"}`}>{s.key === "final_full_contact" ? "Combine & download" : s.optOut ? "Check to remove" : "Check to keep"}</span></span>
+            </button>
+          ))}
+        </div>
       </div>
+      <div id="contact-review-panel" role="tabpanel" aria-label={step.label}>
       {step.key === "final_full_contact" ? (
-        <FinalCombinedListStep clientId={clientId} clientName={clientName} />
+        <FinalCombinedListStep clientId={clientId} clientName={clientName} onExport={onExport} />
       ) : (
         <>
           {stepCopy ? (
@@ -3158,6 +3151,7 @@ function ReviewTab({
           </Card>
         </>
       )}
+      </div>
     </div>
   );
 }
@@ -3168,7 +3162,8 @@ function ReviewTab({
 // sync with what the server function actually returns.
 type NeedsDataContact = NonNullable<Awaited<ReturnType<typeof exportSoiList>>["contacts"]>[number];
 
-function FinalCombinedListStep({ clientId, clientName }: { clientId: string; clientName: string }) {
+function FinalCombinedListStep({ clientId, clientName, onExport }: { clientId: string; clientName: string; onExport: () => void }) {
+  const [combinedCount, setCombinedCount] = useState<number | null>(null);
   const [view, setView] = useState<"summary" | "select">("summary");
   const [fullContactCount, setFullContactCount] = useState<number | null>(null);
   const [needsData, setNeedsData] = useState<NeedsDataContact[] | null>(null);
@@ -3191,9 +3186,11 @@ function FinalCombinedListStep({ clientId, clientName }: { clientId: string; cli
     setLoadError(null);
     Promise.all([
       getSoiListView({ data: { clientId, view: "final_full_contact" } }),
+      getSoiListView({ data: { clientId, view: "combine_marketable" } }),
       exportSoiList({ data: { clientId, scope: "needs_data_list" } }),
     ])
-      .then(([fullContact, needs]) => {
+      .then(([fullContact, combined, needs]) => {
+        setCombinedCount(combined.length);
         setFullContactCount(fullContact.length);
         setNeedsData(needs.contacts ?? []);
       })
@@ -3216,8 +3213,8 @@ function FinalCombinedListStep({ clientId, clientName }: { clientId: string; cli
       // used only from the "select" view below) is untouched - not reported
       // broken, still goes through the original remote function.
       const result =
-        scope === "final_full_contact"
-          ? await exportSoiListLocal({ data: { clientId, scope: "final_full_contact" } })
+        (scope === "final_full_contact" || scope === "combine_marketable")
+          ? await exportSoiListLocal({ data: { clientId, scope } })
           : await exportSoiList({ data: { clientId, scope } });
       for (const [name, content] of Object.entries(result.files ?? {})) {
         const blob = new Blob([content], { type: "text/csv" });
@@ -3513,10 +3510,19 @@ function FinalCombinedListStep({ clientId, clientName }: { clientId: string; cli
 
   return (
     <div className="mt-4 grid gap-4 sm:grid-cols-2">
+      <Card className="border-primary/50 sm:col-span-2">
+        <h2 className="font-display text-xl font-semibold">Your final marketable database</h2>
+        <p className="mt-2 text-sm text-muted-foreground">All contacts kept in Your Most Complete Data, Email List, Incomplete and Non-qualified, plus appended contacts. Missing information does not exclude anyone you kept. Duplicates are merged.</p>
+        <p className="mt-3 font-display text-3xl font-bold">{combinedCount ?? 0} <span className="text-base font-normal text-muted-foreground">contacts</span></p>
+        <div className="mt-4 flex flex-wrap gap-3">
+          <Button onClick={() => downloadCsv("combine_marketable")} disabled={downloading === "combine_marketable"}><Download className="mr-2 inline size-4" />{downloading === "combine_marketable" ? "Preparing…" : "Download final combined list"}</Button>
+          <Button variant="secondary" onClick={onExport}>Go to Export <ArrowRight className="ml-2 inline size-4" /></Button>
+        </div>
+      </Card>
       <Card>
         <h2 className="font-display text-lg font-semibold">Full Contact</h2>
         <p className="mt-1 text-sm text-muted-foreground">
-          Everyone who made it through review with a complete record — ready to use.
+          Complete-record subset only. Contacts with missing fields are still included in your final marketable database.
         </p>
         <p className="mt-3 font-display text-3xl font-bold">{fullContactCount ?? 0}</p>
         <div className="mt-4">
@@ -3561,15 +3567,15 @@ function FinalCombinedListStep({ clientId, clientName }: { clientId: string; cli
 // `local: false` entry is untouched from before this reorg - still the
 // original remote export-lists call.
 const MARKETABLE_SCOPES = [
-  { scope: "complete", label: "Full Direct Mail + Email/Phone", local: false },
-  { scope: "email_list", label: "Email List", local: false },
+  { scope: "complete", label: "Your Most Complete Data — kept", local: true },
+  { scope: "email_list", label: "Email List — kept", local: true },
+  { scope: "incomplete", label: "Incomplete — kept", local: true },
+  { scope: "nonqualified", label: "Non-qualified — kept", local: true },
   { scope: "appended_full_data", label: "Appended Full Data", local: true },
   { scope: "appended_email", label: "Appended Email", local: true },
 ] as const;
 
 const NON_MARKETABLE_SCOPES = [
-  { scope: "incomplete", label: "Incomplete", local: false },
-  { scope: "nonqualified", label: "Nonqualified", local: false },
   { scope: "realtor_excluded", label: "Realtor Excluded", local: false },
   { scope: "business_excluded", label: "Business Excluded", local: false },
 ] as const;
@@ -3584,7 +3590,7 @@ function ExportTab({ clientId, clientName }: { clientId: string; clientName: str
         ? await exportSoiListLocal({
             data: {
               clientId,
-              scope: scope as "final_full_contact" | "appended_full_data" | "appended_email" | "combine_marketable",
+              scope: scope as "final_full_contact" | "appended_full_data" | "appended_email" | "combine_marketable" | "complete" | "email_list" | "incomplete" | "nonqualified",
             },
           })
         : await exportSoiList({ data: { clientId, scope } });
@@ -3604,25 +3610,11 @@ function ExportTab({ clientId, clientName }: { clientId: string; clientName: str
 
   return (
     <div className="space-y-4">
-      <Card>
-        <h2 className="font-display text-lg font-semibold">Final: Full Contact (ready to use)</h2>
-        <p className="mt-1 text-sm text-muted-foreground">
-          Everyone who made it through review with a complete record (name, address, city, state, zip, email, AND phone)
-          - the one list that's ready to use as-is, pulled fresh from every bucket below.
-        </p>
-        <div className="mt-3">
-          <Button onClick={() => runExport("final_full_contact", true)} disabled={busyScope === "final_full_contact"}>
-            {busyScope === "final_full_contact" ? "Preparing…" : "Download"}
-          </Button>
-        </div>
-      </Card>
 
       <Card>
         <h2 className="font-display text-lg font-semibold">Marketable</h2>
         <p className="mt-1 text-sm text-muted-foreground">
-          Everyone worth marketing to in some form - combine them all into one deduped database when you're ready. "Full
-          Direct Mail + Email/Phone" below is the same bucket the "Final: Full Contact" list above is pulled from, just
-          not narrowed down to only the fully-complete records - most of the time the two will look very similar.
+          All contacts you kept, including Incomplete and Non-qualified contacts with missing information. Download one combined database or the kept contacts from each list below.
         </p>
         <div className="mt-4 grid gap-2 sm:grid-cols-2">
           {MARKETABLE_SCOPES.map((s) => (
@@ -3641,7 +3633,7 @@ function ExportTab({ clientId, clientName }: { clientId: string; clientName: str
             {busyScope === "combine_marketable" ? "Preparing…" : "Combine all into one final database"}
           </Button>
           <p className="mt-2 text-sm text-muted-foreground">
-            Combines everyone you kept on Direct Mail, Email/Phone, Email List, and Incomplete — plus Appended Full Data
+            Combines everyone you kept on Direct Mail, Email/Phone, Email List, Incomplete, and Non-qualified — plus Appended Full Data
             and Appended Email above — into one CSV, matching and merging anyone who shows up more than once (by email,
             then phone, then name) instead of listing them twice. Being incomplete, or not yet selected for Datazap
             research, never keeps someone off this list — they just show up with whatever fields they already have.
@@ -3650,8 +3642,22 @@ function ExportTab({ clientId, clientName }: { clientId: string; clientName: str
       </Card>
 
       <Card>
+        <h2 className="font-display text-lg font-semibold">Full Contact — complete-record subset</h2>
+        <p className="mt-1 text-sm text-muted-foreground">
+          Everyone who made it through review with a complete record (name, address, city, state, zip, email, AND phone)
+          — a subset only. Use the combined Marketable download above to include everyone you kept, even with missing fields.
+        </p>
+        <div className="mt-3">
+          <Button onClick={() => runExport("final_full_contact", true)} disabled={busyScope === "final_full_contact"}>
+            {busyScope === "final_full_contact" ? "Preparing…" : "Download"}
+          </Button>
+        </div>
+      </Card>
+
+
+      <Card>
         <h2 className="font-display text-lg font-semibold">Non-Marketable</h2>
-        <p className="mt-1 text-sm text-muted-foreground">Not worth spending marketing budget on, at least for now.</p>
+        <p className="mt-1 text-sm text-muted-foreground">Realtors and businesses excluded from your marketing lists. Kept Incomplete and Non-qualified contacts are in Marketable above.</p>
         <div className="mt-4 grid gap-2 sm:grid-cols-2">
           {NON_MARKETABLE_SCOPES.map((s) => (
             <Button

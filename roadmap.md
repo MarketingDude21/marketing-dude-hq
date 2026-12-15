@@ -56,3 +56,5 @@
 - [x] Alex Tuccio December: rebalanced from 1 post / 4 Reels / 2 carousels to 4/2/1 (Mike approved 2026-12-15); converted two existing photo Reels and one carousel without replacing their photos or writing. Signed-in browser and saved-row checks passed.
 - [x] Monthly generator: traced Alex's missing posts to the old run building 2 carousels and 4 photo Reels first, leaving only 1 of 7 photos for a regular post. The proportional-target fix now reserves 4/2/1; four pre-written Canva Reels remain separate shared-calendar extras.
 - [ ] Should emails and video scripts also be cut for a small library? (no decision yet; kept at 4 and 4 for now)
+- [x] Database review: obvious ordered buttons; Non-qualified before Final Combined List; auxiliary lists only on Export; Append unchanged.
+- [x] Final export: all kept review buckets included; Incomplete/Non-qualified in Marketable; Pamala’s 347-contact CSV matches preview, includes 4 kept Incomplete and 33 kept Non-qualified; phone layout and 146 tests pass.

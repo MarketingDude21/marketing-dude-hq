@@ -35,6 +35,7 @@ import type { RenderJobView } from "@/lib/reel-render.server";
 import { restoreContractions, stripQuotesKeepApostrophes } from "@/lib/overlay-text";
 import { CLAUDE_NO_PRETHINKING, claudeTokenBudget, parseMonthInfo, resumableContent } from "@/lib/claude-options";
 import { chosenOnly } from "@/lib/creator-media";
+import { EDUCATIONAL_VIDEO_TEMPLATE, LOCAL_DEVELOPMENT_VIDEO_TEMPLATE, nationalNewsVideoDirection, videoResearchResult, withMonthlyVideoScripts } from "@/lib/monthly-video-scripts";
 
 // ============================================================================
 // Monthly Marketing — native integration
@@ -4697,6 +4698,9 @@ function buildChatSystemPrompt(
       base +
       "Right now you're helping write a VIDEO SCRIPT. Below is a real example of the kind of script this agency has fed into AI before — treat it as reference grounding for tone and shape, NOT a rigid template to fill in word-for-word every time. This agent's real script library also has a mix of short-form and long-form scripts, so match the length and structure to what THIS video actually needs rather than defaulting to this one example.\n\n" +
       `REFERENCE EXAMPLE (education/single-topic shape):\n${VIDEO_SCRIPT_REFERENCE_TEMPLATE}\n\n` +
+      `For a Local Development Update or template #2 request, use this structure, researching and verifying a real development in the agent's market before writing:\n${LOCAL_DEVELOPMENT_VIDEO_TEMPLATE}\n\n` +
+      `Template #1 is educational:\n${EDUCATIONAL_VIDEO_TEMPLATE}\n\n` +
+      `For national news or template #3, use:\n${nationalNewsVideoDirection(agentCity, "the current month")}\n\n` +
       "Write scripts to be SPOKEN, not read — short sentences, natural pauses. Ask what the video is about and whether they want short-form or long-form if it isn't already clear, otherwise just write it."
     );
   }
@@ -6418,6 +6422,7 @@ export const generateMonthlyBatch = createServerFn({ method: "POST" })
     let postDocs = docs.filter((d): d is Extract<CalendarDoc, { type: "post" }> => d.type === "post");
     let emailDocs = docs.filter((d): d is Extract<CalendarDoc, { type: "email" }> => d.type === "email");
     let videoDocs = docs.filter((d): d is Extract<CalendarDoc, { type: "video" }> => d.type === "video");
+    videoDocs = withMonthlyVideoScripts(videoDocs, agentCity, data.month);
 
     // Added 2026-12-02 — this used to only ever run once, on an empty
     // month, as half of the old "Generate content" button (see that
@@ -6799,6 +6804,7 @@ export const generateMonthlyBatch = createServerFn({ method: "POST" })
           // response budget as the script text, and 600 was sized for a
           // 150-word script with no search involved.
           const videoRaw = await callClaude(anthropicKey, videoPrompt, 1200, { webSearch: true });
+          const research = videoResearchResult(videoRaw, vd.title);
           // FIXED 2026-11-18 per Mike's screenshot: with web search on,
           // Claude narrates its own search ("I'll search for some current
           // information about these New Jersey communities... Great, I have
@@ -6830,8 +6836,8 @@ export const generateMonthlyBatch = createServerFn({ method: "POST" })
           // keeps everything from there on, colon or no colon.
           // The model sometimes writes a short "let me look that up" note right before
           // HOOK with no line break, so look for the label itself first.
-          const hookLineMatch = videoRaw.match(/\bHOOK\b[ \t]*[(:]/) ?? videoRaw.match(/^[ \t]*HOOK\b.*$/im);
-          const vraw = cleanCopy((hookLineMatch ? videoRaw.slice(hookLineMatch.index!) : videoRaw).trim());
+          const hookLineMatch = research.script.match(/\bHOOK\b[ \t]*[(:]/) ?? research.script.match(/^[ \t]*HOOK\b.*$/im);
+          const vraw = cleanCopy((hookLineMatch ? research.script.slice(hookLineMatch.index!) : research.script).trim());
           // Same empty-content guard as the email loop just above, added
           // 2026-12-01 for the same reason — nothing here ever checked that
           // a script actually came back with something in it before saving.
@@ -6847,7 +6853,7 @@ export const generateMonthlyBatch = createServerFn({ method: "POST" })
             status: "pending",
             month: data.month,
             scheduled_for: targetDateToScheduledFor(vd.targetDate),
-            metadata: { batch_id: batchId, month: data.month, goal: vd.goal, source: "content_calendar" },
+            metadata: { batch_id: batchId, month: data.month, goal: vd.goal, source: "content_calendar", source_references: research.references },
           };
         } catch (err) {
           // Skip, keep going.

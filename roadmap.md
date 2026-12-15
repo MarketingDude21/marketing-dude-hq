@@ -45,3 +45,6 @@
 - [x] Content Creator: Scan my photos and Reels start by picking the photo or video from the Media Library (no random scans); Idea Factory moved to the last tab (Mike 2026-12-13)
 
 - [x] Public client photo library: main-library card controls for notes, used/active, downloads and confirmed delete; browser checked upload, persistence, phone layout and invalid links; ownership rules tested.
+
+- [x] Monthly video scripts: add Local Development Update as template #2.
+- [x] Monthly video scripts: 2 educational (#1), 1 local community (#2), 1 national news (#3); preserve manual extras; 8 rule tests and full 122-test suite passed. Full live generation not retested.

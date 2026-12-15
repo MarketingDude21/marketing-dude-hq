@@ -42,3 +42,4 @@
 - Monthly post/Reel/carousel counts: scaledMonthlyTargets (monthly-media-plan.ts).
 
 - SOI review membership uses PRIMARY_REVIEW_LISTS/isPrimaryReviewSurvivor; Full Contact preview/export share fetchReviewedContacts, and combined preview/export share fetchFinalMarketableContacts. Why: kept contacts and counts must agree across every path.
+- Missing-mailing-address count, download and Append Data matching use hasMailingAddress, buildMissingAddressCsv, phoneMatchKey and emailMatchKey (src/lib/soi-review.ts) over fetchFinalMarketableContacts. Why: the list sent out, the count shown and the merge back must agree.

@@ -2,7 +2,14 @@ import { createServerFn } from "@tanstack/react-start";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import { callClaude } from "@/lib/marketing";
-import { PRIMARY_REVIEW_LISTS, isPrimaryReviewSurvivor } from "@/lib/soi-review";
+import {
+  PRIMARY_REVIEW_LISTS,
+  buildMissingAddressCsv,
+  emailMatchKey,
+  hasMailingAddress,
+  isPrimaryReviewSurvivor,
+  phoneMatchKey,
+} from "@/lib/soi-review";
 
 // ============================================================================
 // Build My Database / SOI Builder — native integration
@@ -1790,16 +1797,22 @@ async function upsertAppendedContacts(
   listAssignment: string,
 ): Promise<{ updated: number; inserted: number }> {
   const existing = await fetchAllContactsForClient(admin, clientId);
+  // Phone first, then email: many contacts missing a mailing address have no
+  // phone on file, and an unmatched row would be added as a second person.
   const byPhone = new Map<string, SoiContactRow>();
+  const byEmail = new Map<string, SoiContactRow>();
   for (const c of existing) {
-    if (c.phone) byPhone.set(c.phone, c);
+    const pk = phoneMatchKey(c.phone);
+    if (pk && !byPhone.has(pk)) byPhone.set(pk, c);
+    const ek = emailMatchKey(c.email);
+    if (ek && !byEmail.has(ek)) byEmail.set(ek, c);
   }
 
   const updates: Promise<unknown>[] = [];
   const toInsert: Record<string, unknown>[] = [];
 
   for (const row of rows) {
-    const match = row.phone ? byPhone.get(row.phone) : undefined;
+    const match = byPhone.get(phoneMatchKey(row.phone)) ?? byEmail.get(emailMatchKey(row.email));
     if (!match) {
       toInsert.push({ client_id: clientId, list_assignment: listAssignment, ...row });
       continue;
@@ -2161,12 +2174,25 @@ function dedupeContactRows(rows: SoiContactRow[]): SoiContactRow[] {
   return out;
 }
 
+// How many people on the final marketable database can't be mailed yet. Same
+// population as the missing_mailing_address download and the combined export.
+export const getMailingAddressGap = createServerFn({ method: "GET" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((data: { clientId: string }) => data)
+  .handler(async ({ data, context }) => {
+    const admin = getSoiAdminClient();
+    const email = (context.claims as { email?: string } | undefined)?.email;
+    await requireClientAccess(admin, email, data.clientId);
+    const all = await fetchFinalMarketableContacts(admin, data.clientId);
+    return { total: all.length, missing: all.filter((c) => !hasMailingAddress(c)).length };
+  });
+
 export const exportSoiListLocal = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .inputValidator(
     (data: {
       clientId: string;
-      scope: "final_full_contact" | "appended_full_data" | "appended_email" | "combine_marketable" | "complete" | "email_list" | "incomplete" | "nonqualified";
+      scope: "final_full_contact" | "appended_full_data" | "appended_email" | "combine_marketable" | "complete" | "email_list" | "incomplete" | "nonqualified" | "missing_mailing_address";
     }) => data,
   )
   .handler(async ({ data, context }) => {
@@ -2175,6 +2201,11 @@ export const exportSoiListLocal = createServerFn({ method: "POST" })
     await requireClientAccess(admin, email, data.clientId);
 
     const stamp = new Date().toISOString().slice(0, 10);
+
+    if (data.scope === "missing_mailing_address") {
+      const missing = (await fetchFinalMarketableContacts(admin, data.clientId)).filter((c) => !hasMailingAddress(c));
+      return { files: { [`missing-mailing-address-${stamp}.csv`]: buildMissingAddressCsv(missing) }, count: missing.length };
+    }
 
     if (data.scope === "complete" || data.scope === "email_list" || data.scope === "incomplete" || data.scope === "nonqualified") {
       const lists = data.scope === "complete" ? ["direct_mail", "email_phone"] : [data.scope];

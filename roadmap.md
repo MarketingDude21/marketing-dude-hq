@@ -58,3 +58,5 @@
 - [ ] Should emails and video scripts also be cut for a small library? (no decision yet; kept at 4 and 4 for now)
 - [x] Database review: obvious ordered buttons; Non-qualified before Final Combined List; auxiliary lists only on Export; Append unchanged.
 - [x] Final export: all kept review buckets included; Incomplete/Non-qualified in Marketable; Pamala’s 347-contact CSV matches preview, includes 4 kept Incomplete and 33 kept Non-qualified; phone layout and 146 tests pass.
+- [x] Append Data: three-step missing-mailing-address round trip; appended lists merged into the final database (Mike 2026-12-15)
+- [ ] Append Data: test a real returned data-company file end to end (needs a returned file from Mike)

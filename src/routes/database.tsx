@@ -20,6 +20,7 @@ import {
   exportSoiList,
   exportSoiListLocal,
   previewDatazappAppend,
+  getMailingAddressGap,
   finalizeDatazappAppend,
   previewDatazappEmailList,
   finalizeDatazappEmailList,
@@ -1199,9 +1200,12 @@ function Workspace({ clientId, clientName }: { clientId: string; clientName: str
             clientName={clientName}
             lastProcessReport={lastProcessReport}
             onExport={() => setTab("export")}
+            onAppend={() => setTab("append")}
           />
         )}
-        {tab === "append" && <AppendDataTab key={resetCounter} clientId={clientId} clientName={clientName} />}
+        {tab === "append" && (
+          <AppendDataTab key={resetCounter} clientId={clientId} clientName={clientName} onExport={() => setTab("export")} />
+        )}
         {tab === "export" && <ExportTab key={resetCounter} clientId={clientId} clientName={clientName} />}
       </div>
     </div>
@@ -1876,7 +1880,20 @@ function withClientSuffix(filename: string, clientName: string): string {
 // involved anywhere. The result is a standalone downloadable list, the
 // same kind of thing as "Final Full Contact" elsewhere in this tab, not a
 // write to any contact record.
-function AppendDataTab({ clientId, clientName }: { clientId: string; clientName: string }) {
+function AppendDataTab({
+  clientId,
+  clientName,
+  onExport,
+}: {
+  clientId: string;
+  clientName: string;
+  onExport: () => void;
+}) {
+  // Step 1: who on the final list still can't be mailed. Reloaded after each
+  // merge so the number shows what the returned file filled in.
+  const [gap, setGap] = useState<{ total: number; missing: number } | null>(null);
+  const [gapError, setGapError] = useState<string | null>(null);
+  const [gapDownloading, setGapDownloading] = useState(false);
   const [fileName, setFileName] = useState<string | null>(null);
   const [rows, setRows] = useState<Record<string, string>[] | null>(null);
   const [preview, setPreview] = useState<DatazappPreview | null>(null);
@@ -1912,6 +1929,36 @@ function AppendDataTab({ clientId, clientName }: { clientId: string; clientName:
   // DatazappRowOverride in soi-builder.ts) - it never touches the uploaded
   // file or the matching logic, and only takes effect once a row gets
   // finalized/downloaded (handleFinalize/handleEmailFinalize pass it along).
+  useEffect(() => {
+    let cancelled = false;
+    setGapError(null);
+    getMailingAddressGap({ data: { clientId } })
+      .then((g) => {
+        if (!cancelled) setGap(g);
+      })
+      .catch((e) => {
+        if (!cancelled) setGapError(e instanceof Error ? e.message : String(e));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [clientId, finalizeResult, emailFinalizeResult]);
+
+  async function downloadMissingAddressList() {
+    setGapDownloading(true);
+    setGapError(null);
+    try {
+      const result = await exportSoiListLocal({ data: { clientId, scope: "missing_mailing_address" } });
+      for (const [name, content] of Object.entries(result.files ?? {})) {
+        triggerCsvDownload(withClientSuffix(name, clientName), content);
+      }
+    } catch (e) {
+      setGapError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setGapDownloading(false);
+    }
+  }
+
   const [overrides, setOverrides] = useState<Map<number, DatazappRowOverride>>(new Map());
   const [editingRowIndex, setEditingRowIndex] = useState<number | null>(null);
   const [editDraft, setEditDraft] = useState<DatazappRowOverride>({});
@@ -2191,20 +2238,65 @@ function AppendDataTab({ clientId, clientName }: { clientId: string; clientName:
 
   return (
     <div className="space-y-4">
+      <Card className="border-primary/50">
+        <h2 className="font-display text-xl font-semibold">Fill in missing mailing addresses</h2>
+        <p className="mt-1 text-sm text-muted-foreground">
+          Three steps: download who is missing an address, send that file to the data company, then upload what they
+          send back. Everything is merged into one final database.
+        </p>
+        <ol className="mt-4 grid gap-3 lg:grid-cols-3">
+          <li className="rounded-2xl border-2 border-border bg-glass p-4">
+            <p className="text-xs font-semibold uppercase tracking-wide text-primary">Step 1</p>
+            <h3 className="mt-1 font-display text-base font-semibold">Download the missing-address list</h3>
+            <p className="mt-2 font-display text-3xl font-bold tabular-nums" data-testid="missing-address-count">
+              {gap ? gap.missing : "…"}
+            </p>
+            <p className="text-sm text-muted-foreground">
+              {gap
+                ? `of ${gap.total} kept contacts have no full mailing address`
+                : "Counting kept contacts without a mailing address…"}
+            </p>
+            <div className="mt-3">
+              <Button onClick={downloadMissingAddressList} disabled={gapDownloading || !gap || gap.missing === 0}>
+                <Download className="mr-2 inline size-4" />
+                {gapDownloading ? "Preparing…" : "Download list to append"}
+              </Button>
+            </div>
+            {gapError && <p className="mt-2 text-sm text-destructive">Couldn't load this list: {gapError}</p>}
+          </li>
+          <li className="rounded-2xl border-2 border-border bg-glass p-4">
+            <p className="text-xs font-semibold uppercase tracking-wide text-primary">Step 2</p>
+            <h3 className="mt-1 font-display text-base font-semibold">Upload the file that came back</h3>
+            <p className="mt-2 text-sm text-muted-foreground">
+              Use the upload box below. You choose who to keep, and their new addresses are filled in on the contacts
+              you already have. Nothing already on file is overwritten.
+            </p>
+          </li>
+          <li className="rounded-2xl border-2 border-border bg-glass p-4">
+            <p className="text-xs font-semibold uppercase tracking-wide text-primary">Step 3</p>
+            <h3 className="mt-1 font-display text-base font-semibold">Download the final database</h3>
+            <p className="mt-2 text-sm text-muted-foreground">
+              Export gives you one merged list for the client, with every address that was found.
+            </p>
+            <div className="mt-3">
+              <Button variant="secondary" onClick={onExport}>
+                Go to Export <ArrowRight className="ml-2 inline size-4" />
+              </Button>
+            </div>
+          </li>
+        </ol>
+      </Card>
+
       <Card>
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
-            <h2 className="font-display text-lg font-semibold">Append Data</h2>
+            <h2 className="font-display text-lg font-semibold">Step 2 — Upload the returned file</h2>
             <p className="mt-1 text-sm text-muted-foreground">
-              Upload the file DataZapp sent back after appending emails or direct-mail addresses to the contacts you
-              sent them. We check DataZapp's own appended name against the original name already in the file before
-              trusting any of it — common nicknames (Mike/Michael, Kate/Catherine) count as a match, and a
-              same-household match (last name agrees, first name doesn't) still gets the mailing address, just not the
-              email. Once you check who to keep below and click to add them, that data is written straight into this
-              client's database — filling in whatever was missing (email, phone, address, city, state, zip) without
-              overwriting anything already there — and saved as its own "Appended Full Data" list (Export tab, under
-              Marketable). Every checkbox below saves automatically as you click it — anyone else who opens this screen
-              for this client sees the same list, up to date.
+              We check the name the data company sent back against the original name in the file before trusting it —
+              common nicknames (Mike/Michael, Kate/Catherine) count as a match, and a same-household match (last name
+              agrees, first name doesn't) still gets the mailing address, just not the email. Check who to keep below
+              and click to add them: their data fills in whatever was missing on this client's contacts and is merged
+              into the final database on Export. Every checkbox saves automatically as you click it.
             </p>
           </div>
           {fileName && (
@@ -2449,13 +2541,16 @@ function AppendDataTab({ clientId, clientName }: { clientId: string; clientName:
         <Card>
           <h3 className="font-display text-base font-semibold">List ready</h3>
           <p className="mt-2 text-sm text-muted-foreground">
-            {finalizeResult.keptCount} contact{finalizeResult.keptCount === 1 ? "" : "s"} saved to this client's
-            "Appended Full Data" list (find it on the Export tab, under Marketable) — {finalizeResult.written.inserted}{" "}
-            new, {finalizeResult.written.updated} filled in on an existing contact. Here's the same list as a CSV too,
-            ready to upload wherever else you need it (Suite Assist, or anywhere else).
+            {finalizeResult.keptCount} contact{finalizeResult.keptCount === 1 ? "" : "s"} merged into this client's
+            final database — {finalizeResult.written.updated} filled in on an existing contact,{" "}
+            {finalizeResult.written.inserted} added as new. Go to Export for the one merged list, or download just
+            these appended contacts below.
           </p>
           {finalizeResult.csv ? (
-            <div className="mt-3">
+            <div className="mt-3 flex flex-wrap gap-3">
+              <Button onClick={onExport}>
+                Go to Export <ArrowRight className="ml-2 inline size-4" />
+              </Button>
               <Button
                 variant="secondary"
                 onClick={() =>
@@ -2651,9 +2746,9 @@ function AppendDataTab({ clientId, clientName }: { clientId: string; clientName:
         <Card>
           <h3 className="font-display text-base font-semibold">Email list ready</h3>
           <p className="mt-2 text-sm text-muted-foreground">
-            {emailFinalizeResult.keptCount} contact{emailFinalizeResult.keptCount === 1 ? "" : "s"} saved to this
-            client's "Appended Email" list (Export tab, under Marketable) — {emailFinalizeResult.written.inserted} new,{" "}
-            {emailFinalizeResult.written.updated} filled in on an existing contact.
+            {emailFinalizeResult.keptCount} contact{emailFinalizeResult.keptCount === 1 ? "" : "s"} merged into this
+            client's final database — {emailFinalizeResult.written.updated} filled in on an existing contact,{" "}
+            {emailFinalizeResult.written.inserted} added as new.
           </p>
           {emailFinalizeResult.csv ? (
             <div className="mt-3">
@@ -2723,11 +2818,13 @@ function ReviewTab({
   clientName,
   lastProcessReport,
   onExport,
+  onAppend,
 }: {
   clientId: string;
   clientName: string;
   lastProcessReport: ProcessReport | null;
   onExport: () => void;
+  onAppend: () => void;
 }) {
   const [stepKey, setStepKey] = useState<(typeof REVIEW_STEPS)[number]["key"]>("complete");
   const step = REVIEW_STEPS.find((s) => s.key === stepKey) ?? REVIEW_STEPS[0];
@@ -2908,7 +3005,7 @@ function ReviewTab({
       </div>
       <div id="contact-review-panel" role="tabpanel" aria-label={step.label}>
       {step.key === "final_full_contact" ? (
-        <FinalCombinedListStep clientId={clientId} clientName={clientName} onExport={onExport} />
+        <FinalCombinedListStep clientId={clientId} clientName={clientName} onExport={onExport} onAppend={onAppend} />
       ) : (
         <>
           {stepCopy ? (
@@ -3156,135 +3253,51 @@ function ReviewTab({
   );
 }
 
-// Type of one entry in exportSoiList's `contacts` array (used by the
-// needs_data_list / needs_data_download scopes) - pulled from exportSoiList's
-// own return type instead of hand-duplicated, so this can never drift out of
-// sync with what the server function actually returns.
-type NeedsDataContact = NonNullable<Awaited<ReturnType<typeof exportSoiList>>["contacts"]>[number];
-
-function FinalCombinedListStep({ clientId, clientName, onExport }: { clientId: string; clientName: string; onExport: () => void }) {
+function FinalCombinedListStep({
+  clientId,
+  clientName,
+  onExport,
+  onAppend,
+}: {
+  clientId: string;
+  clientName: string;
+  onExport: () => void;
+  onAppend: () => void;
+}) {
   const [combinedCount, setCombinedCount] = useState<number | null>(null);
-  const [view, setView] = useState<"summary" | "select">("summary");
   const [fullContactCount, setFullContactCount] = useState<number | null>(null);
-  const [needsData, setNeedsData] = useState<NeedsDataContact[] | null>(null);
+  const [missingAddressCount, setMissingAddressCount] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [downloading, setDownloading] = useState<string | null>(null);
-  const [search, setSearch] = useState("");
-  const [selectAllBusy, setSelectAllBusy] = useState(false);
-
-  // Inline pencil-icon editing, 2026-11-05 - same direct updateReviewContact
-  // write as ReviewTab above (this table also reads real, saved `contacts`
-  // rows with a stable id).
-  const [editingContactId, setEditingContactId] = useState<string | null>(null);
-  const [editDraft, setEditDraft] = useState<ReviewEditDraft>({});
-  const [savingEdit, setSavingEdit] = useState(false);
 
   useEffect(() => {
-    setView("summary");
     setLoading(true);
     setLoadError(null);
     Promise.all([
       getSoiListView({ data: { clientId, view: "final_full_contact" } }),
-      getSoiListView({ data: { clientId, view: "combine_marketable" } }),
-      exportSoiList({ data: { clientId, scope: "needs_data_list" } }),
+      getMailingAddressGap({ data: { clientId } }),
     ])
-      .then(([fullContact, combined, needs]) => {
-        setCombinedCount(combined.length);
+      .then(([fullContact, gap]) => {
+        setCombinedCount(gap.total);
         setFullContactCount(fullContact.length);
-        setNeedsData(needs.contacts ?? []);
+        setMissingAddressCount(gap.missing);
       })
       .catch((e) => setLoadError(e instanceof Error ? e.message : String(e)))
       .finally(() => setLoading(false));
   }, [clientId]);
 
-  async function downloadCsv(scope: string) {
+  // Both downloads use the same local logic as the counts on this screen, so
+  // the file and the number shown can never disagree.
+  async function downloadCsv(scope: "final_full_contact" | "combine_marketable") {
     setDownloading(scope);
     try {
-      // Bug fix, 2026-10-15: this screen's own Full Contact count above
-      // comes from getSoiListView's final_full_contact branch (correct,
-      // already fixed) - but the download used to go through the remote
-      // export-lists Edge Function instead, which still has a known
-      // URL-length-limit bug for a big client and came back with a
-      // header-only, zero-row CSV for one of Mike's clients despite the
-      // on-screen count showing 391. exportSoiListLocal reuses the exact
-      // same local logic the on-screen count already uses, so the two can
-      // never disagree again. "needs_data_download" (a different scope,
-      // used only from the "select" view below) is untouched - not reported
-      // broken, still goes through the original remote function.
-      const result =
-        (scope === "final_full_contact" || scope === "combine_marketable")
-          ? await exportSoiListLocal({ data: { clientId, scope } })
-          : await exportSoiList({ data: { clientId, scope } });
+      const result = await exportSoiListLocal({ data: { clientId, scope } });
       for (const [name, content] of Object.entries(result.files ?? {})) {
-        const blob = new Blob([content], { type: "text/csv" });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement("a");
-        a.href = url;
-        a.download = withClientSuffix(name, clientName);
-        a.click();
-        URL.revokeObjectURL(url);
+        triggerCsvDownload(withClientSuffix(name, clientName), content);
       }
     } finally {
       setDownloading(null);
-    }
-  }
-
-  async function toggleSelected(contactId: string, next: boolean) {
-    setNeedsData((cur) => (cur ? cur.map((c) => (c.id === contactId ? { ...c, already_selected: next } : c)) : cur));
-    await setSoiReviewFlag({ data: { clientId, contactId, reviewType: "datazap_append", flagged: next } });
-  }
-
-  // Bulk version of toggleSelected, added 2026-10-12 per Mike's "select all
-  // button" request on this screen — applies to whichever rows are
-  // currently visible (so it respects the search box: searching first, then
-  // "Select all" only checks off the filtered matches, not the whole list).
-  // Only fires a setSoiReviewFlag call for rows that actually need to
-  // change, same no-op-skipping care toggleSelected's callers already rely
-  // on elsewhere in this file.
-  async function toggleAllVisible(contacts: NeedsDataContact[], next: boolean) {
-    const ids = new Set(contacts.map((c) => c.id));
-    setNeedsData((cur) => (cur ? cur.map((c) => (ids.has(c.id) ? { ...c, already_selected: next } : c)) : cur));
-    await Promise.all(
-      contacts
-        .filter((c) => c.already_selected !== next)
-        .map((c) =>
-          setSoiReviewFlag({ data: { clientId, contactId: c.id, reviewType: "datazap_append", flagged: next } }),
-        ),
-    );
-  }
-
-  function startEdit(c: NeedsDataContact) {
-    setEditingContactId(c.id);
-    setEditDraft({
-      first_name: c.first_name ?? "",
-      last_name: c.last_name ?? "",
-      email: c.email ?? "",
-      phone: c.phone ?? "",
-      address: c.address ?? "",
-      city: c.city ?? "",
-      state: c.state ?? "",
-      zip: c.zip ?? "",
-    });
-  }
-
-  function cancelEdit() {
-    setEditingContactId(null);
-    setEditDraft({});
-  }
-
-  async function saveEdit(contactId: string) {
-    setSavingEdit(true);
-    try {
-      const fields = editDraft;
-      await updateReviewContact({ data: { clientId, contactId, fields } });
-      setNeedsData((cur) => (cur ? cur.map((c) => (c.id === contactId ? { ...c, ...fields } : c)) : cur));
-      setEditingContactId(null);
-      setEditDraft({});
-    } catch (e) {
-      setLoadError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setSavingEdit(false);
     }
   }
 
@@ -3296,215 +3309,11 @@ function FinalCombinedListStep({ clientId, clientName, onExport }: { clientId: s
     );
   }
 
-  if (loading || !needsData) {
+  if (loading) {
     return (
       <Card className="mt-4">
         <p className="text-sm text-muted-foreground">Loading…</p>
       </Card>
-    );
-  }
-
-  if (view === "select") {
-    const q = search.trim().toLowerCase();
-    const filtered = q
-      ? needsData.filter((c) =>
-          [c.first_name, c.last_name, c.email, c.phone].some((v) => (v ?? "").toLowerCase().includes(q)),
-        )
-      : needsData;
-    const selectedCount = needsData.filter((c) => c.already_selected).length;
-    // Drives the header button's label/behavior — respects the search box,
-    // same as toggleAllVisible itself: with no search typed, "filtered" is
-    // just everyone, so this is a plain select-all; with a search typed, it
-    // only covers the visible matches.
-    const allFilteredSelected = filtered.length > 0 && filtered.every((c) => c.already_selected);
-    async function onSelectAllClick() {
-      setSelectAllBusy(true);
-      try {
-        await toggleAllVisible(filtered, !allFilteredSelected);
-      } finally {
-        setSelectAllBusy(false);
-      }
-    }
-    return (
-      <div className="mt-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h2 className="font-display text-lg font-semibold">Needs Data — select who to research</h2>
-            <p className="mt-1 text-sm text-muted-foreground">
-              Datazap charges per contact appended, so check off only the people worth paying to research.{" "}
-              {selectedCount} selected.
-            </p>
-          </div>
-          <div className="flex gap-2">
-            <Button variant="secondary" onClick={() => setView("summary")}>
-              ← Back
-            </Button>
-            <Button
-              onClick={() => downloadCsv("needs_data_download")}
-              disabled={downloading === "needs_data_download" || selectedCount === 0}
-            >
-              {downloading === "needs_data_download" ? "Preparing…" : "Download selected for Datazap"}
-            </Button>
-          </div>
-        </div>
-        <input
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-          placeholder="Search name, email, or phone…"
-          className="mt-4 w-full max-w-md rounded-2xl border border-border bg-background px-4 py-2.5 text-sm outline-none ring-ring transition focus:ring-2"
-        />
-        <Card className="mt-4">
-          <div className="overflow-x-auto">
-            {/* Same frozen-columns fix as the review table above (2026-09-25) —
-                identical column layout, same scrolling complaint would apply. */}
-            <table className="w-full text-sm">
-              <thead>
-                <tr className="text-left text-muted-foreground">
-                  <th className="sticky left-0 z-10 w-24 min-w-24 max-w-24 truncate bg-background pb-2 pr-4">
-                    First name
-                  </th>
-                  <th className="sticky left-24 z-10 w-28 min-w-28 max-w-28 truncate border-r border-border bg-background pb-2 pr-4">
-                    Last name
-                  </th>
-                  <th className="pb-2 pr-4">Email</th>
-                  <th className="whitespace-nowrap pb-2 pr-4">Phone</th>
-                  <th className="pb-2 pr-4">Address</th>
-                  <th className="whitespace-nowrap pb-2 pr-4">City</th>
-                  <th className="whitespace-nowrap pb-2 pr-4">State</th>
-                  <th className="whitespace-nowrap pb-2 pr-4">Zip</th>
-                  <th className="whitespace-nowrap pb-2 pr-4">Missing</th>
-                  <th className="sticky right-0 z-10 whitespace-nowrap border-l border-border bg-background pb-2 pl-3">
-                    {/* "Select all" button, added 2026-10-12 per Mike's
-                        request on this exact screen — toggles every
-                        currently-visible (filtered) row at once instead of
-                        making someone click each checkbox by hand. Flips to
-                        "Clear all" once everything visible is already
-                        checked, so it's reversible with the same button. */}
-                    <div className="flex items-center gap-2">
-                      <span>Select</span>
-                      <button
-                        type="button"
-                        onClick={onSelectAllClick}
-                        disabled={selectAllBusy || filtered.length === 0}
-                        className="text-xs font-medium normal-case text-primary underline-offset-2 transition-colors hover:underline disabled:opacity-60"
-                      >
-                        {selectAllBusy ? "Working…" : allFilteredSelected ? "Clear all" : "Select all"}
-                      </button>
-                    </div>
-                  </th>
-                </tr>
-              </thead>
-              <tbody>
-                {filtered.map((c) => {
-                  const isEditing = editingContactId === c.id;
-                  return (
-                    <tr key={c.id} className="border-t border-border">
-                      <td
-                        title={c.first_name || undefined}
-                        className="sticky left-0 z-10 w-24 min-w-24 max-w-24 truncate bg-background py-2 pr-4"
-                      >
-                        <EditableTextCell
-                          value={c.first_name}
-                          editing={isEditing}
-                          draftValue={editDraft.first_name ?? ""}
-                          onDraftChange={(v) => setEditDraft((d) => ({ ...d, first_name: v }))}
-                        />
-                      </td>
-                      <td
-                        title={c.last_name || undefined}
-                        className="sticky left-24 z-10 w-28 min-w-28 max-w-28 truncate border-r border-border bg-background py-2 pr-4"
-                      >
-                        <EditableTextCell
-                          value={c.last_name}
-                          editing={isEditing}
-                          draftValue={editDraft.last_name ?? ""}
-                          onDraftChange={(v) => setEditDraft((d) => ({ ...d, last_name: v }))}
-                        />
-                      </td>
-                      <td className="py-2 pr-4">
-                        <EditableTextCell
-                          value={c.email}
-                          editing={isEditing}
-                          draftValue={editDraft.email ?? ""}
-                          onDraftChange={(v) => setEditDraft((d) => ({ ...d, email: v }))}
-                        />
-                      </td>
-                      <td className="whitespace-nowrap py-2 pr-4">
-                        <EditableTextCell
-                          value={c.phone}
-                          editing={isEditing}
-                          draftValue={editDraft.phone ?? ""}
-                          onDraftChange={(v) => setEditDraft((d) => ({ ...d, phone: v }))}
-                        />
-                      </td>
-                      <td className="py-2 pr-4">
-                        <EditableTextCell
-                          value={c.address}
-                          editing={isEditing}
-                          draftValue={editDraft.address ?? ""}
-                          onDraftChange={(v) => setEditDraft((d) => ({ ...d, address: v }))}
-                        />
-                      </td>
-                      <td className="whitespace-nowrap py-2 pr-4">
-                        <EditableTextCell
-                          value={c.city}
-                          editing={isEditing}
-                          draftValue={editDraft.city ?? ""}
-                          onDraftChange={(v) => setEditDraft((d) => ({ ...d, city: v }))}
-                        />
-                      </td>
-                      <td className="whitespace-nowrap py-2 pr-4">
-                        <EditableTextCell
-                          value={c.state}
-                          editing={isEditing}
-                          draftValue={editDraft.state ?? ""}
-                          onDraftChange={(v) => setEditDraft((d) => ({ ...d, state: v }))}
-                        />
-                      </td>
-                      <td className="whitespace-nowrap py-2 pr-4">
-                        <EditableTextCell
-                          value={c.zip}
-                          editing={isEditing}
-                          draftValue={editDraft.zip ?? ""}
-                          onDraftChange={(v) => setEditDraft((d) => ({ ...d, zip: v }))}
-                        />
-                      </td>
-                      <td className="py-2 pr-4">
-                        <span className="rounded-full bg-muted px-2.5 py-1 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-                          {c.missing.join(", ") || "—"}
-                        </span>
-                      </td>
-                      <td className="sticky right-0 z-10 border-l border-border bg-background py-2 pl-3">
-                        <div className="flex items-center gap-2">
-                          <input
-                            type="checkbox"
-                            checked={c.already_selected}
-                            onChange={(e) => toggleSelected(c.id, e.target.checked)}
-                          />
-                          {isEditing ? (
-                            <SaveCancelIconButtons
-                              onSave={() => saveEdit(c.id)}
-                              onCancel={cancelEdit}
-                              saving={savingEdit}
-                            />
-                          ) : (
-                            <EditIconButton onClick={() => startEdit(c)} />
-                          )}
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-            {filtered.length === 0 && (
-              <p className="text-sm text-muted-foreground">
-                {needsData.length === 0 ? "Nobody needs more data." : "No matches for that search."}
-              </p>
-            )}
-          </div>
-        </Card>
-      </div>
     );
   }
 
@@ -3532,15 +3341,15 @@ function FinalCombinedListStep({ clientId, clientName, onExport }: { clientId: s
         </div>
       </Card>
       <Card>
-        <h2 className="font-display text-lg font-semibold">Needs Data</h2>
+        <h2 className="font-display text-lg font-semibold">Missing mailing address</h2>
         <p className="mt-1 text-sm text-muted-foreground">
-          Survived review but missing at least one field. Datazap charges per contact appended, so pick exactly who's
-          worth paying to research rather than sending everyone.
+          Kept contacts you can't mail yet. Download this list in Append Data, send it to the data company, then upload
+          what comes back to fill in the addresses.
         </p>
-        <p className="mt-3 font-display text-3xl font-bold">{needsData.length}</p>
+        <p className="mt-3 font-display text-3xl font-bold">{missingAddressCount ?? 0}</p>
         <div className="mt-4">
-          <Button variant="secondary" onClick={() => setView("select")}>
-            Review &amp; select →
+          <Button variant="secondary" onClick={onAppend}>
+            Go to Append Data <ArrowRight className="ml-2 inline size-4" />
           </Button>
         </div>
       </Card>
@@ -3571,8 +3380,6 @@ const MARKETABLE_SCOPES = [
   { scope: "email_list", label: "Email List — kept", local: true },
   { scope: "incomplete", label: "Incomplete — kept", local: true },
   { scope: "nonqualified", label: "Non-qualified — kept", local: true },
-  { scope: "appended_full_data", label: "Appended Full Data", local: true },
-  { scope: "appended_email", label: "Appended Email", local: true },
 ] as const;
 
 const NON_MARKETABLE_SCOPES = [
@@ -3633,10 +3440,9 @@ function ExportTab({ clientId, clientName }: { clientId: string; clientName: str
             {busyScope === "combine_marketable" ? "Preparing…" : "Combine all into one final database"}
           </Button>
           <p className="mt-2 text-sm text-muted-foreground">
-            Combines everyone you kept on Direct Mail, Email/Phone, Email List, Incomplete, and Non-qualified — plus Appended Full Data
-            and Appended Email above — into one CSV, matching and merging anyone who shows up more than once (by email,
-            then phone, then name) instead of listing them twice. Being incomplete, or not yet selected for Datazap
-            research, never keeps someone off this list — they just show up with whatever fields they already have.
+            The one list to give the client: everyone you kept in review, with the mailing addresses and emails added
+            through Append Data already merged in. Anyone who shows up more than once is combined into one row, and
+            nobody is left off for missing information.
           </p>
         </div>
       </Card>

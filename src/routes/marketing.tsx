@@ -80,6 +80,7 @@ import {
   saveChatMessageAsPost,
   logPhotoScanToChat,
   listAgentScannableVideos,
+  getMonthlyMediaSupply,
   captionVideoFrames,
   captionReelSequence,
   applyRegeneratedVideoCaption,
@@ -140,7 +141,7 @@ import {
   type OverlayStyleId,
 } from "@/lib/overlay-styles";
 import type { RenderTarget } from "@/lib/reel-render-jobs";
-import { monthlyMediaPlan } from "@/lib/monthly-media-plan";
+import { monthlyMediaPlan, photoPostsToScan, scaledMonthlyTargets, type MonthlyTargets } from "@/lib/monthly-media-plan";
 // Connect status lives in voice-dna.ts (the "Connect Facebook & Instagram"
 // card on My Brand writes it) — read-only here, just to know whether the
 // schedule box below should show platform options or a "connect first"
@@ -10984,7 +10985,7 @@ function ContentCalendarTab({
     setGeneratingId(m.id);
     setActionErr(m.id, "");
     try {
-      const current = monthlyMediaPlan(await listMarketingPosts({ data: { agentId, month: m.month } }));
+      const { current, targets } = await monthlyRunPlan(agentId, m.month);
       // UNIFIED 2026-12-06 alongside MonthWorkspace's own scanAndGenerate —
       // this quick action only ever runs on a month with no content yet
       // (see this function's own doc comment above and renderMonthCard
@@ -10999,17 +11000,20 @@ function ContentCalendarTab({
       // let the Reel fallback and the regular photo scan race for the same
       // unused photos and risk picking one into two different posts.
       const [reelsSettled, carouselsSettled] = await Promise.allSettled([
-        autoBuildMonthlyVideoReels(agentId, m.month, current.videoReelIds, current.reels),
-        autoBuildMonthlyCarousels(agentId, m.month),
+        autoBuildMonthlyVideoReels(agentId, m.month, current.videoReelIds, current.reels, targets.reels),
+        autoBuildMonthlyCarousels(agentId, m.month, targets.carousels),
       ]);
       const reelsTotalAfter = reelsSettled.status === "fulfilled" ? reelsSettled.value.totalAfter : current.reels;
-      const photoReelFallbackNeeded = MAX_VIDEO_REELS_PER_MONTH - reelsTotalAfter;
+      const photoReelFallbackNeeded = targets.reels - reelsTotalAfter;
+      const postsToScan = photoPostsToScan(current, targets);
       const fallbackNote = await autoBuildMonthlyPhotoReelFallback(agentId, m.month, photoReelFallbackNeeded, current.photoReelIds);
       const [scanSettled, calendarSettled] = await Promise.allSettled([
         // targetCount: 8 — see runLibraryScan's matching comment; this
         // quick action (per its own doc comment above) only ever runs on a
         // month with no content yet, so it's always that first-scan case.
-        scanMediaLibraryForMonth({ data: { agentId, month: m.month, targetCount: current.photoScanTarget, excludeFileIds: current.photoIds } }),
+        postsToScan > 0
+          ? scanMediaLibraryForMonth({ data: { agentId, month: m.month, targetCount: postsToScan, excludeFileIds: current.photoIds } })
+          : Promise.resolve(null),
         generateMonthlyBatch({
           data: { agentId, monthId: m.id, month: m.month, useHashtags: false, useEmojis: false },
         }),
@@ -11060,7 +11064,7 @@ function ContentCalendarTab({
         );
       }
       if (scanSettled.status === "fulfilled") {
-        parts.push(buildPhotoScanNote(scanSettled.value));
+        parts.push(scanSettled.value ? buildPhotoScanNote(scanSettled.value) : NO_POSTS_TO_SCAN_NOTE);
       } else {
         parts.push(
           `Photo scan for social posts failed: ${scanSettled.reason instanceof Error ? scanSettled.reason.message : String(scanSettled.reason)}`,
@@ -11555,6 +11559,20 @@ function downloadContentExport(posts: Post[], monthLabel: string) {
 // the library" (self-explanatory, fixable by uploading more) versus an
 // actual bug. Pulled out here so both entry points show the identical note
 // instead of one of them staying silent.
+const NO_POSTS_TO_SCAN_NOTE =
+  "Photo posts: nothing more to add with the media available. Upload more photos to grow this month.";
+
+// One fresh read of what the month has and what the library can still give,
+// turned into this run's targets (full 8/4/2, or a proportional smaller month).
+async function monthlyRunPlan(agentId: string, month: string) {
+  const [rows, supply] = await Promise.all([
+    listMarketingPosts({ data: { agentId, month } }),
+    getMonthlyMediaSupply({ data: { agentId } }),
+  ]);
+  const current = monthlyMediaPlan(rows);
+  return { current, targets: scaledMonthlyTargets(current, supply) };
+}
+
 function buildPhotoScanNote(res: Awaited<ReturnType<typeof scanMediaLibraryForMonth>>): string {
   const heicNote =
     res.unsupportedFormatSkipped > 0
@@ -11600,13 +11618,14 @@ async function autoBuildMonthlyVideoReels(
   month: string,
   alreadyScannedVideoMediaIds: string[],
   existingReelCount: number,
+  reelTarget: number = MAX_VIDEO_REELS_PER_MONTH,
 ): Promise<{ note: string; totalAfter: number }> {
   const already = existingReelCount;
   try {
-    const remainingSlots = MAX_VIDEO_REELS_PER_MONTH - already;
+    const remainingSlots = reelTarget - already;
     if (remainingSlots <= 0) {
       return {
-        note: `This month already has its ${MAX_VIDEO_REELS_PER_MONTH} scanned Reels — that's the monthly cap.`,
+        note: `This month already has its ${reelTarget} scanned Reel${reelTarget === 1 ? "" : "s"}.`,
         totalAfter: already,
       };
     }
@@ -11662,7 +11681,7 @@ async function autoBuildMonthlyVideoReels(
     return {
       note:
         `Scanned ${items.length} video${items.length === 1 ? "" : "s"} into Reels (${madeIt} of ` +
-        `${MAX_VIDEO_REELS_PER_MONTH} this month).${failureSuffix}`,
+        `${reelTarget} this month).${failureSuffix}`,
       totalAfter: madeIt,
     };
   } catch (e) {
@@ -11724,12 +11743,13 @@ async function autoBuildMonthlyPhotoReelFallback(
 // vision call; this just composites each returned slide's text onto its
 // real photo (same client-side canvas step the manual tab uses, since this
 // server runtime has no image-compositing library available) and saves it.
-async function autoBuildMonthlyCarousels(agentId: string, month: string): Promise<string> {
+async function autoBuildMonthlyCarousels(agentId: string, month: string, limit = 2): Promise<string> {
   try {
-    const result = await pickMonthlyCarouselCandidates({ data: { agentId, month } });
+    if (limit <= 0) return "No carousel this month: there isn't enough media for one yet.";
+    const result = await pickMonthlyCarouselCandidates({ data: { agentId, month, limit } });
     if (!result.picks.length) {
       return result.remaining <= 0
-        ? "This month's 2 carousels are already built."
+        ? `This month's ${limit} carousel${limit === 1 ? " is" : "s are"} already built.`
         : "Carousels couldn't be built this time — there may be no unused photos left. Upload more photos, then scan again.";
     }
     let built = 0;
@@ -11843,6 +11863,7 @@ function MonthWorkspace({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   const [posts, setPosts] = useState<Post[] | null>(null);
+  const [mediaSupply, setMediaSupply] = useState<{ photos: number; videos: number } | null>(null);
   const [postsError, setPostsError] = useState<string | null>(null);
   // Defaults open (2026-09-18, per Mike: "have it already open... I want that
   // feature. It should already be open... people can see that you can scan
@@ -11979,6 +12000,9 @@ function MonthWorkspace({
   function loadPosts(opts?: { clear?: boolean }) {
     if (opts?.clear) setPosts(null);
     setPostsError(null);
+    getMonthlyMediaSupply({ data: { agentId } })
+      .then(setMediaSupply)
+      .catch(() => setMediaSupply(null));
     listMarketingPosts({ data: { agentId, month: folder.month } })
       .then((p) => setPosts(p as Post[]))
       .catch((e) => setPostsError(e instanceof Error ? e.message : String(e)));
@@ -12023,14 +12047,13 @@ function MonthWorkspace({
   // scan call + note wording instead of drifting apart. Returns the raw
   // result plus the note it builds, rather than setting state directly —
   // the caller decides where that note goes.
-  async function runLibraryScan(current: ReturnType<typeof monthlyMediaPlan>): Promise<{
+  async function runLibraryScan(current: ReturnType<typeof monthlyMediaPlan>, targetCount: number): Promise<{
     res: Awaited<ReturnType<typeof scanMediaLibraryForMonth>>;
     note: string;
   }> {
     const alreadyScanned = current.photoIds;
     // Finish the eight-post baseline first; only a completed baseline gets
     // the owner's deliberate "scan another five" behavior.
-    const targetCount = current.photoScanTarget;
     const res = await scanMediaLibraryForMonth({
       data: { agentId, month: folder.month, excludeFileIds: alreadyScanned, targetCount },
     });
@@ -12079,7 +12102,7 @@ function MonthWorkspace({
     setScanNote(null);
     try {
       // Read a fresh snapshot rather than counts left on screen before an edit.
-      const current = monthlyMediaPlan(await listMarketingPosts({ data: { agentId, month: folder.month } }));
+      const { current, targets } = await monthlyRunPlan(agentId, folder.month);
       const alreadyScannedVideoIds = current.videoReelIds;
       const alreadyScannedPhotoReelIds = current.photoReelIds;
 
@@ -12093,12 +12116,13 @@ function MonthWorkspace({
       // fallback and the regular photo scan never race for the same
       // unused photos and risk picking one into two different posts.
       const [reelsSettled, carouselsSettled] = await Promise.allSettled([
-        autoBuildMonthlyVideoReels(agentId, folder.month, alreadyScannedVideoIds, current.reels),
-        autoBuildMonthlyCarousels(agentId, folder.month),
+        autoBuildMonthlyVideoReels(agentId, folder.month, alreadyScannedVideoIds, current.reels, targets.reels),
+        autoBuildMonthlyCarousels(agentId, folder.month, targets.carousels),
       ]);
       const reelsTotalAfter =
         reelsSettled.status === "fulfilled" ? reelsSettled.value.totalAfter : current.reels;
-      const photoReelFallbackNeeded = MAX_VIDEO_REELS_PER_MONTH - reelsTotalAfter;
+      const photoReelFallbackNeeded = targets.reels - reelsTotalAfter;
+      const postsToScan = photoPostsToScan(current, targets);
       const fallbackNote = await autoBuildMonthlyPhotoReelFallback(
         agentId,
         folder.month,
@@ -12107,7 +12131,7 @@ function MonthWorkspace({
       );
 
       const [scanSettled, calendarSettled] = await Promise.allSettled([
-        runLibraryScan(current),
+        postsToScan > 0 ? runLibraryScan(current, postsToScan) : Promise.resolve(null),
         generateMonthlyBatch({
           data: { agentId, monthId: folder.id, month: folder.month, useHashtags, useEmojis },
         }),
@@ -12117,8 +12141,8 @@ function MonthWorkspace({
       const parts: string[] = [];
 
       if (scanSettled.status === "fulfilled") {
-        newestBatchId = scanSettled.value.res.batchId ?? newestBatchId;
-        parts.push(scanSettled.value.note);
+        newestBatchId = scanSettled.value?.res.batchId ?? newestBatchId;
+        parts.push(scanSettled.value?.note ?? NO_POSTS_TO_SCAN_NOTE);
       } else {
         parts.push(
           `Photo scan for social posts failed: ${scanSettled.reason instanceof Error ? scanSettled.reason.message : String(scanSettled.reason)}`,
@@ -12239,6 +12263,12 @@ function MonthWorkspace({
   const emailCount = (docs ?? []).filter((d) => d.type === "email").length;
   const videoCount = (docs ?? []).filter((d) => d.type === "video").length;
   const baseline = monthlyMediaPlan(batchPosts);
+  // Until the library count arrives, show the full month rather than a guess.
+  const targets: MonthlyTargets = mediaSupply
+    ? scaledMonthlyTargets(baseline, mediaSupply)
+    : { posts: 8, reels: 4, carousels: 2, reduced: false };
+  const baselineShort =
+    baseline.posts < targets.posts || baseline.reels < targets.reels || baseline.carousels < targets.carousels;
 
   return (
     <div className="space-y-4">
@@ -12253,9 +12283,10 @@ function MonthWorkspace({
             <h3 className="font-display text-sm font-semibold">{folder.month}</h3>
             {posts !== null && (
               <div aria-label="Monthly media baseline" className="mt-2 text-sm">
-                <p>{baseline.posts}/8 photo posts · {baseline.reels}/4 Reels · {baseline.carousels}/2 carousels</p>
+                <p>{baseline.posts}/{targets.posts} photo posts · {baseline.reels}/{targets.reels} Reels · {baseline.carousels}/{targets.carousels} carousels</p>
+                {targets.reduced && <p className="mt-1 text-xs text-muted-foreground">Smaller month: there isn't enough media for the full 8 posts, 4 Reels and 2 carousels, so each is cut in proportion. Upload more photos or videos to grow it.</p>}
                 {baseline.extraCalendarItems > 0 && <p className="mt-1 text-xs text-muted-foreground">Plus {baseline.extraCalendarItems} shared-calendar items, separate from this baseline.</p>}
-                {(baseline.posts < 8 || baseline.reels < 4 || baseline.carousels < 2) && <p className="mt-1 text-xs text-muted-foreground">Baseline incomplete. Scan again to fill missing slots; if unused media runs out, upload more photos or videos.</p>}
+                {baselineShort && <p className="mt-1 text-xs text-muted-foreground">Baseline incomplete. Scan again to fill missing slots; if unused media runs out, upload more photos or videos.</p>}
               </div>
             )}
             {docsError ? (

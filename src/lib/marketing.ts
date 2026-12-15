@@ -11,6 +11,7 @@ import { publicMediaActionSchema, publicMediaUpdate, requirePublicMediaOwner } f
 // instead of two that could quietly drift apart.
 import type { BrandBioTone } from "@/lib/voice-dna";
 import { carouselPickCount } from "@/lib/carousel-concept";
+import { unusedMediaCounts } from "@/lib/monthly-media-plan";
 import {
   emailAudienceRole,
   emailCraftRules,
@@ -8877,6 +8878,33 @@ export const scanMediaLibraryForMonth = createServerFn({ method: "POST" })
 // (the actual vision call), split the same way for the same reason: frame
 // extraction has to happen in the browser, so the caption call below is a
 // separate round trip from this list.
+// Counts the library items a monthly run can still use, so a small library
+// gets a proportionally smaller month (scaledMonthlyTargets).
+export const getMonthlyMediaSupply = createServerFn({ method: "GET" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((data: { agentId: string }) => data)
+  .handler(async ({ data, context }): Promise<{ photos: number; videos: number }> => {
+    const email = (context.claims as { email?: string } | undefined)?.email;
+    await requireAgentAccess(context.userId, email, data.agentId);
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+    const [media, posts] = await Promise.all([
+      supabaseAdmin
+        .from("agent_photos")
+        .select("id, media_type, url")
+        .eq("agent_id", data.agentId)
+        .eq("status", "available")
+        .order("id")
+        .limit(1000),
+      supabaseAdmin.from("generated_posts").select("metadata").eq("agent_id", data.agentId).order("id").limit(1000),
+    ]);
+    if (media.error) throw new Error(supabaseErrorMessage(media.error, "Couldn't read the media library."));
+    if (posts.error) throw new Error(supabaseErrorMessage(posts.error, "Couldn't read this agent's content."));
+    return unusedMediaCounts(
+      (media.data ?? []).filter((m) => m.url),
+      (posts.data ?? []).map((row) => row.metadata as Parameters<typeof unusedMediaCounts>[1][number]),
+    );
+  });
+
 export const listAgentScannableVideos = createServerFn({ method: "GET" })
   .middleware([requireSupabaseAuth])
   .inputValidator(
@@ -9740,7 +9768,7 @@ const CAROUSEL_AUTOPICK_POOL = 10;
 
 export const pickMonthlyCarouselCandidates = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((data: { agentId: string; month: string }) => data)
+  .inputValidator((data: { agentId: string; month: string; limit?: number }) => data)
   .handler(
     async ({
       data,
@@ -9769,7 +9797,9 @@ export const pickMonthlyCarouselCandidates = createServerFn({ method: "POST" })
         .eq("month", data.month)
         .eq("archived", false);
       if (quotaErr) throw new Error(supabaseErrorMessage(quotaErr, "Couldn't check this month's quota."));
-      const remaining = Math.max(0, CAROUSEL_MONTHLY_LIMIT - (existingRows?.length ?? 0));
+      // A small library gets a smaller month, so the caller may lower the limit.
+      const limit = Math.max(0, Math.min(CAROUSEL_MONTHLY_LIMIT, Math.floor(data.limit ?? CAROUSEL_MONTHLY_LIMIT)));
+      const remaining = Math.max(0, limit - (existingRows?.length ?? 0));
       if (remaining <= 0) return { picks: [], remaining: 0 };
 
       const { data: agent } = await supabaseAdmin

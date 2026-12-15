@@ -27,3 +27,73 @@ export function monthlyMediaPlan(rows: readonly MonthlyPost[]) {
     remainingReels: Math.max(0, MONTHLY_MEDIA_TARGETS.reels - reels),
   };
 }
+export type MonthlyTargets = { posts: number; reels: number; carousels: number; reduced: boolean };
+type Counts = { posts: number; reels: number; carousels: number };
+
+/** Splits `total` pieces by weight, largest remainder first, never past a cap. */
+function share(total: number, weights: readonly number[], caps: readonly number[]): number[] {
+  const sum = weights.reduce((a, b) => a + b, 0);
+  const quotas = weights.map((w) => (total * w) / sum);
+  const out = quotas.map((q, i) => Math.min(caps[i] ?? 0, Math.floor(q)));
+  let left = Math.min(total, caps.reduce((a, b) => a + b, 0)) - out.reduce((a, b) => a + b, 0);
+  const order = quotas.map((q, i) => ({ i, rest: q - Math.floor(q) })).sort((a, b) => b.rest - a.rest || a.i - b.i);
+  while (left > 0) {
+    let placed = false;
+    for (const { i } of order) {
+      if (left > 0 && (out[i] ?? 0) < (caps[i] ?? 0)) {
+        out[i] = (out[i] ?? 0) + 1;
+        left--;
+        placed = true;
+      }
+    }
+    if (!placed) break;
+  }
+  return out;
+}
+
+/**
+ * Owner rule (2026-12-15): a library too small for the full 8/4/2 month gets
+ * every media deliverable cut in the same proportion, so 7 photos become
+ * 4 posts, 2 Reels and 1 carousel instead of Reels and carousels taking all.
+ * Each piece uses one photo or video; videos can only become Reels.
+ */
+export function scaledMonthlyTargets(have: Counts, unused: { photos: number; videos: number }): MonthlyTargets {
+  const full = MONTHLY_MEDIA_TARGETS;
+  const videoReels = Math.min(Math.max(0, unused.videos), Math.max(0, full.reels - have.reels));
+  const total = have.posts + have.reels + have.carousels + Math.max(0, unused.photos) + videoReels;
+  if (total >= full.posts + full.reels + full.carousels) return { ...full, reduced: false };
+  const [, reelShare = 0] = share(total, [full.posts, full.reels, full.carousels], [full.posts, full.reels, full.carousels]);
+  // Videos go to Reels first, and nothing already made is taken away.
+  const reels = Math.min(full.reels, Math.max(reelShare, have.reels + videoReels));
+  const photoPieces = Math.max(0, total - reels);
+  const [postShare = 0, carouselShare = 0] = share(photoPieces, [full.posts, full.carousels], [full.posts, full.carousels]);
+  let posts = Math.max(postShare, have.posts);
+  let carousels = Math.max(carouselShare, have.carousels);
+  if (posts + carousels > photoPieces) {
+    if (carousels > carouselShare) posts = Math.max(have.posts, photoPieces - carousels);
+    else carousels = Math.max(have.carousels, photoPieces - posts);
+  }
+  return { posts, reels, carousels, reduced: true };
+}
+
+/** How many photo posts the next scan should ask for. */
+export function photoPostsToScan(current: { posts: number; photoScanTarget: number }, targets: MonthlyTargets): number {
+  return targets.reduced ? Math.max(0, targets.posts - current.posts) : current.photoScanTarget;
+}
+
+type MediaRow = { id: string; media_type: string | null };
+type UsedMeta = { media_id?: string | null; carousel_slides?: { mediaId?: string | null }[] | null } | null;
+
+/** Available library items that no generated piece has claimed yet. */
+export function unusedMediaCounts(media: readonly MediaRow[], postMetadata: readonly UsedMeta[]) {
+  const used = new Set<string>();
+  for (const meta of postMetadata) {
+    if (meta?.media_id) used.add(meta.media_id);
+    for (const slide of meta?.carousel_slides ?? []) if (slide?.mediaId) used.add(slide.mediaId);
+  }
+  const free = media.filter((m) => !used.has(m.id));
+  return {
+    photos: free.filter((m) => m.media_type === "photo").length,
+    videos: free.filter((m) => m.media_type === "video").length,
+  };
+}

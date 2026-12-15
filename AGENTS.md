@@ -29,12 +29,14 @@
 - Monthly email audience and the craft and sign-off rules every email prompt appends live in src/lib/monthly-emails.ts (monthlyEmailAudience, emailCraftRules). Why: every email writer must follow the same owner rules.
 - Every email writer gets its photos from emailPhotos in src/lib/marketing.ts (plan in src/lib/email-photo-plan.ts, previews place them with photosByLine; web picks must pass shopOrStockPhoto). Why: one planner keeps photos and placement consistent and keeps shop or stock images out.
 - Content Creator offers all four email types to every profession (contentCreatorEmailRole); only the monthly run uses monthlyEmailAudience.
-- Local Letter photos use local-letter-photos.server.ts (Commons first, Firecrawl web fallback); keep source, author, license and rights warnings in previews, review links and exports. Monthly and one-off emails share it.
+- Local Letter photos: local-letter-photos.server.ts (Commons first, Firecrawl fallback); keep credit, license and rights warnings everywhere they show.
 - The email "Local Photos" picker (src/components/LocalPhotoSearch.tsx) searches through searchLocalPhotos and saves through normalizePickedPhoto; the server decides whether reuse rights are verified. Why: a browser-supplied "free to use" flag must not be trusted.
 - Rescan on a post or reel writes words only, through rescanPostUpdate and rescanAvoidNote in src/lib/rescan-concept.ts; it never changes the attached photo or video, and it passes the rejected caption and on-screen text to the writer. Why: rescan means "same media, different concept".
 
-- Review emails use photosByLine + EmailInlinePhoto. Why: match workspace placement and credits.
+- Review emails use photosByLine + EmailInlinePhoto.
 - Content Creator scans pass the picks from CreatorMediaPicker as onlyFileIds (server narrows with chosenOnly, src/lib/creator-media.ts). Why: scan exactly what the agent picked.
 - Start Here locks use stepsStillNeeded (src/lib/onboarding-steps.ts); a step's own page never waits on that step. Why: Upload Photos was locked until photos existed.
 
 - Scope public media by token to prevent leaks.
+
+- Monthly post/Reel/carousel counts: scaledMonthlyTargets (monthly-media-plan.ts).

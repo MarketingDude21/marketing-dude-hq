@@ -51,3 +51,7 @@
 
 - [x] Check Alex Tuccio’s monthly categories against the 8/4/2 baseline: found 1 photo post, 4 baseline photo Reels, 2 carousels and shared-calendar extras; only 7 photos and no videos. Show baseline separately. His saved month was cleared during checks, not by this work.
 - [x] Audit monthly generator quota/classification paths; fix repeat Reel overfill and incomplete photo top-ups, with regression tests and desktop/phone baseline checks. A full AI generation run was not performed.
+
+- [x] Small libraries: cut posts, Reels and carousels in proportion (7 photos = 4/2/1) instead of Reels and carousels taking everything (Mike 2026-12-15). Rule tests pass; live run on Alex pending his answer.
+- [ ] Alex Tuccio December: rebalance from 1 post / 4 Reels / 2 carousels to 4/2/1 (waits on Mike's answer; removes 2 Reels and 1 carousel).
+- [ ] Should emails and video scripts also be cut for a small library? (waits on Mike; kept at 4 and 4 for now)

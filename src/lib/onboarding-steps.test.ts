@@ -15,10 +15,13 @@ describe("stepsStillNeeded", () => {
     expect(stepsStillNeeded({ ...none, step1Brand: true, step2Photos: true }, "photos")).toEqual([]);
   });
 
-  it("keeps the database locked until the first month's content exists", () => {
-    expect(stepsStillNeeded({ step1Brand: true, step2Photos: true, contentCreated: false }, "content")).toEqual([
-      "content",
-    ]);
-    expect(stepsStillNeeded({ step1Brand: true, step2Photos: true, contentCreated: true }, "content")).toEqual([]);
+  it("opens the database on day one with no content steps completed", () => {
+    expect(stepsStillNeeded(none, "database")).toEqual([]);
+  });
+
+  it("keeps the database open throughout the content challenge", () => {
+    expect(stepsStillNeeded({ ...none, step1Brand: true }, "database")).toEqual([]);
+    expect(stepsStillNeeded({ ...none, step1Brand: true, step2Photos: true }, "database")).toEqual([]);
+    expect(stepsStillNeeded({ step1Brand: true, step2Photos: true, contentCreated: true }, "database")).toEqual([]);
   });
 });

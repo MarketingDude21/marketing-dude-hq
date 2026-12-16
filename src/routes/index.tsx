@@ -1,5 +1,6 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { AppShell, useOnboardingProgress } from "@/components/AppShell";
+import { stepsStillNeeded } from "@/lib/onboarding-steps";
 import { useAuth } from "@/hooks/useAuth";
 
 export const Route = createFileRoute("/")({
@@ -23,12 +24,7 @@ export const Route = createFileRoute("/")({
   component: HomePage,
 });
 
-// requiresStep added 2026-11-25 alongside the Start Here onboarding redesign
-// (see AppShell's NAV comment) — replaces the old single "locked unless
-// voice DNA done" check with the real per-step chain: Build My Database
-// needs Step 2 (photos) done first, Monthly Marketing needs Step 3
-// (database) done, and My Voice DNA stays null/never-locked since it's
-// where Step 1 gets cleared in the first place.
+// Database access is independent of the three content steps.
 const MODULES = [
   {
     to: "/database",
@@ -40,8 +36,7 @@ const MODULES = [
     desc: "Import your contacts. We find your real sphere, clean it, tag it, and turn it into marketing lists worth mailing.",
     meta: "Who you should actually market to",
     action: "Open",
-    // Step 4: opens once the first month's content exists, same as the page.
-    requiresStep: "contentCreated" as const,
+    requiresStep: "database" as const,
   },
   {
     to: "/voice",
@@ -67,14 +62,13 @@ const MODULES = [
     action: "View",
     // Re-gated 2026-12-10, see AppShell.tsx's NAV comment — this now
     // unlocks off photos, matching the real Step 3 order.
-    requiresStep: "step2Photos" as const,
+    requiresStep: "photos" as const,
   },
 ] as const;
 
-const MODULE_LOCK_TITLE: Record<"step1Brand" | "step2Photos" | "contentCreated", string> = {
-  contentCreated: "Create your first month's content first — see Start Here",
-  step1Brand: "Finish My Brand first — see Start Here",
-  step2Photos: "Upload your photos first — see Start Here",
+const MODULE_LOCK_TITLE: Record<"database" | "photos", string> = {
+  database: "Available from day one",
+  photos: "Upload your photos first — see Start Here",
 };
 
 const DOES = [
@@ -136,7 +130,7 @@ function WorkspaceHome() {
           // onboarded for yet. Each card now checks its own requiresStep
           // instead of one shared flag — "/voice" (Voice DNA) stays exempt,
           // it's where Step 1 gets cleared in the first place.
-          const isLocked = m.requiresStep !== null && !progress[m.requiresStep];
+          const isLocked = m.requiresStep !== null && stepsStillNeeded(progress, m.requiresStep).length > 0;
           if (isLocked && m.requiresStep) {
             return (
               <div

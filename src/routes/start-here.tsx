@@ -1,17 +1,6 @@
-// New top-level route added 2026-11-25 per Mike's challenge-onboarding
-// walkthrough: "Start Here" is a new nav item, rightmost, and everything
-// underneath it is a step, not a page of its own — some steps click through
-// to their real screen (My Brand, Upload Photos/Videos, Build My Database),
-// one (Create your first month's content) just reflects that Create My
-// Monthly Content + Individual Content have unlocked. Reuses
-// AgentScopedPage the same way every other top-level route in this app
-// does (see media.tsx) — this page's whole job is showing real per-step
-// status, so unlike AppShell's nav lock it does NOT fail-open/bypass for an
-// admin acting as an agent; a dude checking in on someone during a live
-// session wants the real answer, not a fake "all done."
 import { useEffect, useState } from "react";
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { CheckCircle2, Circle, Lock } from "lucide-react";
+import { ArrowRight, CheckCircle2, Circle, Database, Lock } from "lucide-react";
 import { AgentScopedPage } from "@/routes/marketing";
 import { useOnboardingProgressContext } from "@/components/AppShell";
 import { getOnboardingProgress, MIN_ONBOARDING_PHOTOS, type OnboardingProgress } from "@/lib/marketing";
@@ -22,9 +11,10 @@ export const Route = createFileRoute("/start-here")({
       { title: "Start Here — Your Marketing Dude" },
       {
         name: "description",
-        content: "The 4 steps that get your account fully set up and your first month's content unlocked.",
+        content: "Three steps to start creating content, plus a database you can build from day one.",
       },
       { property: "og:title", content: "Start Here — Your Marketing Dude" },
+      { property: "og:description", content: "Set up your brand, upload photos, and create content. Build your database any time." },
       { property: "og:type", content: "website" },
       { name: "twitter:card", content: "summary_large_image" },
     ],
@@ -145,10 +135,9 @@ function StepsChecklist({ agentId }: { agentId: string }) {
         </Card>
       )}
       <Card>
-        <h2 className="font-display text-lg font-semibold">Get fully set up</h2>
+        <h2 className="font-display text-lg font-semibold">Your content process</h2>
         <p className="mt-1 text-sm text-muted-foreground">
-          4 steps, in order. Finish one and the next opens up — once your photos are uploaded, your first month's
-          content unlocks; once that's created, your database unlocks.
+          Follow these 3 steps in order to create your first month of content. Your database is separate — you can start it any time.
         </p>
         <div className="mt-5 space-y-3">
           <StepRow
@@ -170,16 +159,6 @@ function StepsChecklist({ agentId }: { agentId: string }) {
             linkTo="/media"
             linkLabel="Upload"
           />
-          {/* Step 3/4 labels swapped 2026-12-06, and the REAL order fixed to
-          match 2026-12-10 per Mike's follow-up: "step 1 is my brand. Step 2
-          is upload photos... then create your first month's content
-          unlocks... And then once they create the first month's content,
-          then your database unlocks." Create your first month's content
-          (Step 3) now really does unlock off photos alone — it no longer
-          secretly waits on the database. Build Your Database (Step 4) now
-          really is gated behind Step 3, using the new contentCreated signal
-          (see getOnboardingProgress in marketing.ts) instead of being
-          open-access like it was before this round. */}
           <StepRow
             stepNumber={3}
             title="Create your first month's content"
@@ -190,16 +169,24 @@ function StepsChecklist({ agentId }: { agentId: string }) {
             linkTo={progress.step2Photos ? "/marketing" : undefined}
             linkLabel="Open"
           />
-          <StepRow
-            stepNumber={4}
-            title="Build Your Database"
-            description="Upload your contacts so your team can build out your real database for you."
-            done={progress.databaseBuilt}
-            locked={!progress.contentCreated}
-            lockedNote="Create your first month's content first."
-            linkTo="/database"
-            linkLabel="Upload"
-          />
+        </div>
+      </Card>
+      <Card className="border-accent/40">
+        <div className="flex flex-col gap-5 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex min-w-0 items-start gap-4">
+            <div className="flex size-12 shrink-0 items-center justify-center rounded-2xl bg-accent/15 text-accent">
+              <Database className="size-6" aria-hidden="true" />
+            </div>
+            <div className="min-w-0">
+              <p className="text-xs font-semibold uppercase tracking-wider text-accent">Available from day one</p>
+              <h2 className="mt-1 font-display text-lg font-semibold">Build Your Database</h2>
+              <p className="mt-2 max-w-xl text-sm text-muted-foreground">Work on your contacts alongside the challenge. Upload what you have now, then come back to add more, review, and fill in missing details.</p>
+              <p className="mt-2 text-xs text-muted-foreground">Separate from the content steps. No waiting or prerequisites.</p>
+            </div>
+          </div>
+          <Link to="/database" className="inline-flex shrink-0 items-center justify-center gap-2 rounded-full bg-accent px-5 py-3 text-sm font-semibold text-accent-foreground transition-colors hover:bg-accent/90 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-accent">
+            Build Your Database <ArrowRight className="size-4" aria-hidden="true" />
+          </Link>
         </div>
       </Card>
     </div>
@@ -210,7 +197,7 @@ function StartHerePage() {
   return (
     <AgentScopedPage
       title="Start Here"
-      tagline="The 4 steps that get your account fully set up and your first month's content unlocked."
+      tagline="Three steps to start creating content, plus a database you can build from day one."
       skipOnboardingGate
     >
       {({ agentId }) => <StepsChecklist agentId={agentId} />}

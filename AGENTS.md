@@ -35,7 +35,7 @@
 
 - Review emails use photosByLine + EmailInlinePhoto.
 - Content Creator scans pass the picks from CreatorMediaPicker as onlyFileIds (server narrows with chosenOnly, src/lib/creator-media.ts). Why: scan exactly what the agent picked.
-- Start Here locks use stepsStillNeeded (src/lib/onboarding-steps.ts); a step's own page never waits on that step. Why: Upload Photos was locked until photos existed.
+- Start Here content locks use stepsStillNeeded (src/lib/onboarding-steps.ts); database access is always independent, including home shortcuts. Why: clients work on contacts from day one while completing the three content steps.
 
 - Scope public media by token to prevent leaks.
 

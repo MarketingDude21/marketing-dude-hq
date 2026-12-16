@@ -52,8 +52,8 @@ import logoWhite from "@/assets/logo-white.png";
 // getOnboardingProgress comment) -- Create My Monthly Content + Individual
 // Content now unlock off step2Photos (Step 3 no longer secretly waits on
 // the database). Build Your Database has no top-nav entry at all (reached
-// only via Start Here / its direct URL), so its own new gate lives in
-// database.tsx instead of here.
+// via Start Here / its direct URL) and is available from day one,
+// independently of the content steps.
 const NAV = [
   {
     to: "/marketing",

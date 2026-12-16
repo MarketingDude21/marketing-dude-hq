@@ -1237,15 +1237,8 @@ function MarketingPage() {
 // an agent's behalf is how onboarding usually gets finished in the first
 // place (uploading a headshot, running the interview with them on a call),
 // so locking admin out here would make it impossible to ever do that setup.
-// UPGRADED 2026-11-25 per Mike's challenge-onboarding walkthrough — this
-// used to only check "brand done" (voice DNA + headshot + logo). Create My
-// Monthly Content now reflects the real Step 4 unlock: it only opens once
-// Step 3 (Build Your Database) is done, which itself requires Step 2
-// (photos) and Step 1 (brand) first. Reads the same getOnboardingProgress
-// this page's nav (AppShell) and Start Here already use, so the three
-// never disagree about whether someone's unlocked. Exported so Individual
-// Content (posts.tsx) — which unlocks on the exact same Step 3 signal — can
-// reuse this instead of growing its own separate copy.
+// Content pages wait on brand/photos using the shared Start Here rules.
+// Database access is independent and never waits on this gate.
 export function OnboardingGate({
   agentId,
   isAdmin,
@@ -1301,13 +1294,6 @@ export function OnboardingGate({
       </Card>
     );
 
-  {
-    /* Re-gated 2026-12-10 per Mike: Create My Monthly Content + Individual
-  Content now unlock once photos are done, not once the database is built
-  -- Build Your Database moved to Step 4, unlocking only AFTER this section
-  (see database.tsx's own new gate, and getOnboardingProgress's
-  contentCreated signal). */
-  }
   const needed = stepsStillNeeded(progress, needs);
   if (needed.length) {
     const missing = needed.map((step) =>

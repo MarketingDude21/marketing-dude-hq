@@ -62,3 +62,4 @@
 - [ ] Append Data: test a real returned data-company file end to end (needs a returned file from Mike)
 - [x] Carousel: chosen main-photo replacement wired through whole-carousel generation/save; selection browser-tested and metadata rules tested. Full AI rebuild/save not exercised on client content.
 - [x] Photo Reels: five-second default/minimum shared with render service; browser verified extending to seven seconds, new clips and apply-all. Finished video not rendered during checks.
+- [x] Start Here: three content steps plus separate day-one Build Your Database; removed page/home onboarding locks. Desktop/phone navigation and day-one rule tests passed.

@@ -1,4 +1,5 @@
 import { photoDurationSeconds } from "./reel-photo-timing";
+import { reelOutputSize } from "./reel-output-size";
 import type { LocalPhoto, PickedPhotoInput } from "./local-letter-photos";
 import { createServerFn } from "@tanstack/react-start";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
@@ -10480,8 +10481,10 @@ function shotstackErrorMessage(
   status: number,
   action: "render" | "preview request",
 ): string {
-  const responseMessage = json.response?.["message"];
-  const detail = json.errors?.[0]?.detail ?? (typeof responseMessage === "string" ? responseMessage : undefined);
+  // A plan-limit refusal puts its reason in response.error, not response.message.
+  const text = (v: unknown) => (typeof v === "string" && v.trim() ? v : undefined);
+  const detail =
+    json.errors?.[0]?.detail ?? text(json.response?.["error"]) ?? text(json.response?.["message"]);
   if (detail) return detail;
   // A bare word such as "Forbidden" says nothing about who refused, and the
   // app's own request check answers with the same word. Name the video
@@ -10489,18 +10492,6 @@ function shotstackErrorMessage(
   const bare = json.errors?.[0]?.title ?? json.message;
   console.error(`[shotstack] ${action} refused`, status, JSON.stringify(json).slice(0, 500));
   return `The video service refused this ${action} (status ${status}${bare ? `: ${bare}` : ""}). Try again in a minute.`;
-}
-
-// Shotstack wants an explicit output frame size in whole, even pixels
-// (H.264 requires even dimensions). Clamped to a sane range in case a
-// browser ever reports something wildly off; falls back to a safe default
-// when the source dimensions weren't captured at all (0 or missing).
-function shotstackOutputSize(widthPx: number, heightPx: number): { width: number; height: number } {
-  const toEven = (n: number) => Math.max(2, Math.min(4096, Math.round(n / 2) * 2));
-  if (!widthPx || !heightPx || widthPx <= 0 || heightPx <= 0) {
-    return { width: 1280, height: 720 };
-  }
-  return { width: toEven(widthPx), height: toEven(heightPx) };
 }
 
 // Shotstack positions a clip at one of 9 named anchors, then nudges it with a
@@ -10747,7 +10738,7 @@ export const submitReelRender = createServerFn({ method: "POST" })
     // Resolved once up front so every text block's own html-asset frame
     // (see shotstackTextAsset) is sized against the SAME output frame the
     // render actually uses below, not recomputed per text block.
-    const outputSize = shotstackOutputSize(data.outputWidthPx, data.outputHeightPx);
+    const outputSize = reelOutputSize(data.outputWidthPx, data.outputHeightPx);
 
     const key = shotstackKey();
     const base = shotstackBase();

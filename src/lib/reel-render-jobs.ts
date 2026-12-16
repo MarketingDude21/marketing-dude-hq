@@ -69,6 +69,22 @@ export function editorSource(
   return { url: source.url, mediaType: source.mediaType };
 }
 
+/** True for a file the text editor made: a photo or video that already has text in the picture. */
+export function hasTextAlready(url: unknown): boolean {
+  return typeof url === "string" && /-text-overlay\.[a-z0-9]+(?:[?#]|$)/i.test(url);
+}
+
+/**
+ * True when what is showing already has text in the picture and its clean
+ * original is not on record. The editor must not open on it: any text added
+ * would sit on top of the text already there.
+ */
+export function needsOriginal(current: { url: string }, saved: unknown): boolean {
+  if (!hasTextAlready(current.url)) return false;
+  const source = readTextSource(saved);
+  return !source || source.renderedUrl !== current.url || hasTextAlready(source.url);
+}
+
 /** The original to remember: the one already on record if this is a re-edit, else what is showing now. */
 export function nextTextSource(
   saved: unknown,
@@ -78,6 +94,8 @@ export function nextTextSource(
   const earlier = readTextSource(saved);
   if (earlier && earlier.renderedUrl === current.url) return { ...earlier, renderedUrl };
   if (typeof current.url !== "string" || !current.url) return null;
+  // A file that already has text is never a clean original.
+  if (hasTextAlready(current.url)) return null;
   return {
     url: current.url,
     mediaType: current.mediaType === "video" ? "video" : "photo",

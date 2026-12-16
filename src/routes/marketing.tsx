@@ -142,7 +142,7 @@ import {
   overlayTextShadow,
   type OverlayStyleId,
 } from "@/lib/overlay-styles";
-import { editorSource, type RenderTarget } from "@/lib/reel-render-jobs";
+import { editorSource, needsOriginal, type RenderTarget } from "@/lib/reel-render-jobs";
 import { monthlyMediaPlan, photoPostsToScan, scaledMonthlyTargets, type MonthlyTargets } from "@/lib/monthly-media-plan";
 // Connect status lives in voice-dna.ts (the "Connect Facebook & Instagram"
 // card on My Brand writes it) — read-only here, just to know whether the
@@ -3472,15 +3472,11 @@ function EmailPhotosPanel({
                   </button>
                 </div>
                 {editingPhotoId === p.id && (
-                  <TextOverlayEditor
+                  <TextEditorGate
                     agentId={agentId}
-                    {...(() => {
-                      const src = editorSource(
-                        { url: p.url, mediaType: p.mediaType === "video" ? "video" : "photo" },
-                        (p as Record<string, unknown>)["textSource"],
-                      );
-                      return { mediaUrl: src.url, mediaType: src.mediaType };
-                    })()}
+                    mediaUrl={p.url}
+                    mediaType={p.mediaType === "video" ? "video" : "photo"}
+                    saved={(p as Record<string, unknown>)["textSource"]}
                     suggestions={[]}
                     renderTarget={{ kind: "email", postId: post.id, photoId: p.id }}
                     onRendered={() => {
@@ -4008,15 +4004,11 @@ function ReelPhotosPanel({
                   </button>
                 </div>
                 {editingPhotoId === p.id && (
-                  <TextOverlayEditor
+                  <TextEditorGate
                     agentId={agentId}
-                    {...(() => {
-                      const src = editorSource(
-                        { url: p.url, mediaType: p.mediaType === "video" ? "video" : "photo" },
-                        (p as Record<string, unknown>)["textSource"],
-                      );
-                      return { mediaUrl: src.url, mediaType: src.mediaType };
-                    })()}
+                    mediaUrl={p.url}
+                    mediaType={p.mediaType === "video" ? "video" : "photo"}
+                    saved={(p as Record<string, unknown>)["textSource"]}
                     suggestions={[]}
                     renderTarget={{ kind: "reel", postId: post.id, photoId: p.id }}
                     onRendered={() => {
@@ -5202,20 +5194,11 @@ function PostCard({
               )}
             </div>
             {editingPhotoOpen && photoUrl && (
-              <TextOverlayEditor
+              <TextEditorGate
                 agentId={agentId}
-                // Opens the clean original when this post already holds a
-                // finished video, so new text never lands on old text.
-                {...(() => {
-                  const src = editorSource(
-                    {
-                      url: displayPhotoUrl ?? photoUrl,
-                      mediaType: post.metadata?.media_type === "video" ? "video" : "photo",
-                    },
-                    (post.metadata as Record<string, unknown> | undefined)?.["text_source"],
-                  );
-                  return { mediaUrl: src.url, mediaType: src.mediaType };
-                })()}
+                mediaUrl={displayPhotoUrl ?? photoUrl}
+                mediaType={post.metadata?.media_type === "video" ? "video" : "photo"}
+                saved={(post.metadata as Record<string, unknown> | undefined)?.["text_source"]}
                 // FIXED 2026-12-07, round 3 — re-cleaned here, not just at
                 // generation time (see cleanOverlayLine's own comment in
                 // marketing.ts for why): this is the one spot that feeds a
@@ -6786,6 +6769,38 @@ function probeImageFromUrl(url: string): Promise<{ widthPx: number; heightPx: nu
 // (submitReelRender/checkVideoTextRenderStatus/finalizeVideoTextRender,
 // marketing.ts), since this app's hosting (Cloudflare's edge runtime, via
 // Lovable/Nitro) can't run a video encoder itself.
+/**
+ * Opens the text editor on the clean original. When what is showing already
+ * has text in the picture and its original is not on record, it explains what
+ * to do instead of opening, so text is never put on top of text.
+ */
+function TextEditorGate({
+  saved,
+  ...props
+}: Parameters<typeof TextOverlayEditor>[0] & { saved: unknown }) {
+  const current = { url: props.mediaUrl, mediaType: props.mediaType };
+  if (needsOriginal(current, saved)) {
+    return (
+      <Dialog open onOpenChange={(open) => !open && props.onClose()}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>This {props.mediaType} already has text on it</DialogTitle>
+          </DialogHeader>
+          <p className="text-sm text-muted-foreground">
+            Adding more text here would put new words on top of the old ones. Switch back to the original{" "}
+            {props.mediaType} without text (Change photo), then press Add Text again.
+          </p>
+          <div className="flex justify-end">
+            <Button onClick={props.onClose}>Got it</Button>
+          </div>
+        </DialogContent>
+      </Dialog>
+    );
+  }
+  const src = editorSource(current, saved);
+  return <TextOverlayEditor {...props} mediaUrl={src.url} mediaType={src.mediaType} />;
+}
+
 function TextOverlayEditor({
   agentId,
   mediaUrl,

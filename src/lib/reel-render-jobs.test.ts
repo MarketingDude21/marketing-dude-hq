@@ -1,5 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { applyRenderedMedia, editorSource, nextRenderJobStep, parseRenderTarget } from "./reel-render-jobs";
+import {
+  applyRenderedMedia,
+  editorSource,
+  hasTextAlready,
+  needsOriginal,
+  nextRenderJobStep,
+  nextTextSource,
+  parseRenderTarget,
+} from "./reel-render-jobs";
 
 const POST = "11111111-1111-4111-8111-111111111111";
 const media = { id: "m-new", url: "https://x/new.mp4" };
@@ -93,5 +101,45 @@ describe("checking on a video that is finishing", () => {
   it("stops after an hour and never touches a finished one", () => {
     expect(nextRenderJobStep("rendering", t0, t0, t0 + 61 * 60_000)).toBe("give-up");
     expect(nextRenderJobStep("done", t0, t0, t0 + 61 * 60_000)).toBe("finished");
+  });
+});
+
+describe("a picture that already has text and no known original", () => {
+  const finished = "https://x/media/a/123-text-overlay.mp4";
+  const clean = "https://x/media/a/IMG_1.jpg";
+
+  it("recognises files the text editor made", () => {
+    expect(hasTextAlready(finished)).toBe(true);
+    expect(hasTextAlready("https://x/media/a/9-text-overlay.jpg?v=2")).toBe(true);
+    expect(hasTextAlready(clean)).toBe(false);
+  });
+
+  it("does not open the editor on it", () => {
+    expect(needsOriginal({ url: finished }, null)).toBe(true);
+    // A record made for a different finished file does not count.
+    expect(
+      needsOriginal({ url: finished }, { url: clean, mediaType: "photo", mediaId: null, renderedUrl: "https://x/other" }),
+    ).toBe(true);
+  });
+
+  it("opens the editor when the original is on record, or when there is no text yet", () => {
+    expect(
+      needsOriginal({ url: finished }, { url: clean, mediaType: "photo", mediaId: null, renderedUrl: finished }),
+    ).toBe(false);
+    expect(needsOriginal({ url: clean }, null)).toBe(false);
+  });
+
+  it("never remembers a file with text as the original", () => {
+    expect(nextTextSource(null, { url: finished, mediaType: "video", mediaId: null }, "https://x/new")).toBeNull();
+  });
+
+  it("keeps the same original through a second and third edit", () => {
+    let meta: Record<string, unknown> = { media_url: clean, media_type: "photo", media_id: "m0" };
+    for (const n of [1, 2, 3]) {
+      const url = `https://x/media/a/${n}-text-overlay.mp4`;
+      meta = applyRenderedMedia(meta, { kind: "post", postId: "00000000-0000-4000-8000-000000000000" }, { id: `m${n}`, url }, "e")!;
+      expect(editorSource({ url, mediaType: "video" }, meta["text_source"])).toEqual({ url: clean, mediaType: "photo" });
+      expect(needsOriginal({ url }, meta["text_source"])).toBe(false);
+    }
   });
 });

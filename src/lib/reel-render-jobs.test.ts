@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { applyRenderedMedia, nextRenderJobStep, parseRenderTarget } from "./reel-render-jobs";
+import { applyRenderedMedia, editorSource, nextRenderJobStep, parseRenderTarget } from "./reel-render-jobs";
 
 const POST = "11111111-1111-4111-8111-111111111111";
 const media = { id: "m-new", url: "https://x/new.mp4" };
@@ -36,6 +36,7 @@ describe("where a finished video goes", () => {
         mediaType: "video",
         publishingInstructions: "Post Friday",
         mediaId: "m-new",
+        textSource: { url: "b.jpg", mediaType: "photo", mediaId: null, renderedUrl: media.url },
       },
     ]);
   });
@@ -49,6 +50,34 @@ describe("where a finished video goes", () => {
   it("rejects a target it does not know", () => {
     expect(parseRenderTarget({ kind: "post", postId: "nope" })).toBeNull();
     expect(parseRenderTarget({ kind: "post", postId: POST })).toEqual({ kind: "post", postId: POST });
+  });
+});
+
+describe("adding text again never doubles the text", () => {
+  const target = { kind: "post", postId: POST } as const;
+  const original = { media_id: "orig", media_url: "https://x/orig.jpg", media_type: "photo" };
+
+  it("reopens the clean original, not the finished video with text in it", () => {
+    const first = applyRenderedMedia(original, target, media, "e1")!;
+    const shown = { url: first["media_url"] as string, mediaType: "video" as const };
+    expect(editorSource(shown, first["text_source"])).toEqual({ url: "https://x/orig.jpg", mediaType: "photo" });
+  });
+
+  it("still remembers the original after a second and third edit", () => {
+    const first = applyRenderedMedia(original, target, media, "e1")!;
+    const second = applyRenderedMedia(first, target, { id: "m2", url: "https://x/second.mp4" }, "e2")!;
+    expect(editorSource({ url: "https://x/second.mp4", mediaType: "video" }, second["text_source"])).toEqual({
+      url: "https://x/orig.jpg",
+      mediaType: "photo",
+    });
+  });
+
+  it("opens a newly chosen photo as it is", () => {
+    const first = applyRenderedMedia(original, target, media, "e1")!;
+    const changed = { url: "https://x/other.jpg", mediaType: "photo" as const };
+    expect(editorSource(changed, first["text_source"])).toEqual(changed);
+    const again = applyRenderedMedia({ ...first, media_url: changed.url, media_type: "photo" }, target, media, "e3")!;
+    expect(again["text_source"]).toMatchObject({ url: "https://x/other.jpg" });
   });
 });
 

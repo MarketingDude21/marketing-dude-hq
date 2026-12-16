@@ -142,7 +142,7 @@ import {
   overlayTextShadow,
   type OverlayStyleId,
 } from "@/lib/overlay-styles";
-import type { RenderTarget } from "@/lib/reel-render-jobs";
+import { editorSource, type RenderTarget } from "@/lib/reel-render-jobs";
 import { monthlyMediaPlan, photoPostsToScan, scaledMonthlyTargets, type MonthlyTargets } from "@/lib/monthly-media-plan";
 // Connect status lives in voice-dna.ts (the "Connect Facebook & Instagram"
 // card on My Brand writes it) — read-only here, just to know whether the
@@ -3477,8 +3477,13 @@ function EmailPhotosPanel({
                 {editingPhotoId === p.id && (
                   <TextOverlayEditor
                     agentId={agentId}
-                    mediaUrl={p.url}
-                    mediaType={p.mediaType === "video" ? "video" : "photo"}
+                    {...(() => {
+                      const src = editorSource(
+                        { url: p.url, mediaType: p.mediaType === "video" ? "video" : "photo" },
+                        (p as Record<string, unknown>)["textSource"],
+                      );
+                      return { mediaUrl: src.url, mediaType: src.mediaType };
+                    })()}
                     suggestions={[]}
                     renderTarget={{ kind: "email", postId: post.id, photoId: p.id }}
                     onRendered={() => {
@@ -4011,8 +4016,13 @@ function ReelPhotosPanel({
                 {editingPhotoId === p.id && (
                   <TextOverlayEditor
                     agentId={agentId}
-                    mediaUrl={p.url}
-                    mediaType={p.mediaType === "video" ? "video" : "photo"}
+                    {...(() => {
+                      const src = editorSource(
+                        { url: p.url, mediaType: p.mediaType === "video" ? "video" : "photo" },
+                        (p as Record<string, unknown>)["textSource"],
+                      );
+                      return { mediaUrl: src.url, mediaType: src.mediaType };
+                    })()}
                     suggestions={[]}
                     renderTarget={{ kind: "reel", postId: post.id, photoId: p.id }}
                     onRendered={() => {
@@ -5200,8 +5210,18 @@ function PostCard({
             {editingPhotoOpen && photoUrl && (
               <TextOverlayEditor
                 agentId={agentId}
-                mediaUrl={displayPhotoUrl ?? photoUrl}
-                mediaType={post.metadata?.media_type === "video" ? "video" : "photo"}
+                // Opens the clean original when this post already holds a
+                // finished video, so new text never lands on old text.
+                {...(() => {
+                  const src = editorSource(
+                    {
+                      url: displayPhotoUrl ?? photoUrl,
+                      mediaType: post.metadata?.media_type === "video" ? "video" : "photo",
+                    },
+                    (post.metadata as Record<string, unknown> | undefined)?.["text_source"],
+                  );
+                  return { mediaUrl: src.url, mediaType: src.mediaType };
+                })()}
                 // FIXED 2026-12-07, round 3 — re-cleaned here, not just at
                 // generation time (see cleanOverlayLine's own comment in
                 // marketing.ts for why): this is the one spot that feeds a

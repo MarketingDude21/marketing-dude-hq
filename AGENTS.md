@@ -45,4 +45,4 @@
 - Missing-mailing-address count, download and Append Data matching use hasMailingAddress, buildMissingAddressCsv, phoneMatchKey and emailMatchKey (src/lib/soi-review.ts) over fetchFinalMarketableContacts. Why: the list sent out, the count shown and the merge back must agree.
 - Photo Reel defaults, minimums and render lengths use reel-photo-timing.ts; per-photo/apply-all controls share the same values. Why: reading time must match preview and delivered video.
 - Carousel replacement uses carouselConceptInput/carouselReplacementInput and replaceCarouselMetadata; selected source IDs are agent-owned photos and all slides change in one save. Why: whole-carousel rescans preserve calendar placement and cannot silently overwrite a changed slide count.
-- Reel output frames go through reelOutputSize (src/lib/reel-output-size.ts). Why: the video service refuses frames above its plan's 1080p limit.
+- Reel frames use reelOutputSize (reel-output-size.ts): video service caps at 1080p.

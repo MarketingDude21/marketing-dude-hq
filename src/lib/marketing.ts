@@ -10481,13 +10481,14 @@ function shotstackErrorMessage(
   action: "render" | "preview request",
 ): string {
   const responseMessage = json.response?.["message"];
-  return (
-    json.errors?.[0]?.detail ??
-    json.errors?.[0]?.title ??
-    (typeof responseMessage === "string" ? responseMessage : undefined) ??
-    json.message ??
-    `Shotstack ${action} failed (status ${status}).`
-  );
+  const detail = json.errors?.[0]?.detail ?? (typeof responseMessage === "string" ? responseMessage : undefined);
+  if (detail) return detail;
+  // A bare word such as "Forbidden" says nothing about who refused, and the
+  // app's own request check answers with the same word. Name the video
+  // service and the status so the two can never be confused.
+  const bare = json.errors?.[0]?.title ?? json.message;
+  console.error(`[shotstack] ${action} refused`, status, JSON.stringify(json).slice(0, 500));
+  return `The video service refused this ${action} (status ${status}${bare ? `: ${bare}` : ""}). Try again in a minute.`;
 }
 
 // Shotstack wants an explicit output frame size in whole, even pixels

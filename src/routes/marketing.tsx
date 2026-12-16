@@ -3327,14 +3327,11 @@ function EmailPhotosPanel({
     setBusy(true);
     setError(null);
     try {
-      await removeEmailPhoto({ data: { agentId, postId: post.id, photoId: old.id } });
-      const added = await addEmailPhotoFromLibrary({ data: { agentId, postId: post.id, mediaId: result.id } });
-      const newEntry = added.photos[added.photos.length - 1];
-      if (newEntry && old.publishingInstructions.trim()) {
-        await updateEmailPhotoInstructions({
-          data: { agentId, postId: post.id, photoId: newEntry.id, publishingInstructions: old.publishingInstructions },
-        });
-      }
+      // Swapped in place on the server, which keeps the slot's spot and
+      // instructions and remembers the clean original for the next edit.
+      await addEmailPhotoFromLibrary({
+        data: { agentId, postId: post.id, mediaId: result.id, textOfPhotoId: old.id },
+      });
       setEditingPhotoId(null);
       onChanged();
     } catch (e) {
@@ -3878,14 +3875,11 @@ function ReelPhotosPanel({
     setBusy(true);
     setError(null);
     try {
-      await removeReelPhoto({ data: { agentId, postId: post.id, photoId: old.id } });
-      const added = await addReelPhotoFromLibrary({ data: { agentId, postId: post.id, mediaId: result.id } });
-      const newEntry = added.photos[added.photos.length - 1];
-      if (newEntry && old.publishingInstructions.trim()) {
-        await updateReelPhotoInstructions({
-          data: { agentId, postId: post.id, photoId: newEntry.id, publishingInstructions: old.publishingInstructions },
-        });
-      }
+      // Swapped in place on the server, which keeps the slot's spot and
+      // instructions and remembers the clean original for the next edit.
+      await addReelPhotoFromLibrary({
+        data: { agentId, postId: post.id, mediaId: result.id, textOfPhotoId: old.id },
+      });
       setEditingPhotoId(null);
       onChanged();
     } catch (e) {
@@ -4418,7 +4412,7 @@ function PostCard({
     setBusy(true);
     setSaveError(null);
     try {
-      await setPostMedia({ data: { agentId, postId: post.id, mediaId: result.id } });
+      await setPostMedia({ data: { agentId, postId: post.id, mediaId: result.id, textAdded: true } });
       setEditingPhotoOpen(false);
       onChanged();
     } catch (e) {

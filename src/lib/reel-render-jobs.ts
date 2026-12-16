@@ -70,7 +70,7 @@ export function editorSource(
 }
 
 /** The original to remember: the one already on record if this is a re-edit, else what is showing now. */
-function nextTextSource(
+export function nextTextSource(
   saved: unknown,
   current: { url: unknown; mediaType: unknown; mediaId: unknown },
   renderedUrl: string,

@@ -33,7 +33,7 @@ import {
   parseOverlayStyle,
   type OverlayStyleId,
 } from "@/lib/overlay-styles";
-import { parseRenderTarget } from "@/lib/reel-render-jobs";
+import { nextTextSource, parseRenderTarget } from "@/lib/reel-render-jobs";
 import type { RenderJobView } from "@/lib/reel-render.server";
 import { restoreContractions, stripQuotesKeepApostrophes } from "@/lib/overlay-text";
 import { CLAUDE_NO_PRETHINKING, claudeTokenBudget, parseMonthInfo, resumableContent } from "@/lib/claude-options";
@@ -1163,7 +1163,15 @@ export const updateMarketingPost = createServerFn({ method: "POST" })
 // as the old app did when a VA picked something other than the suggestion.
 export const setPostMedia = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((data: { agentId: string; postId: string; mediaId: string | null }) => data)
+  .inputValidator(
+    (data: {
+      agentId: string;
+      postId: string;
+      mediaId: string | null;
+      // True when the new media is this post's own photo with text put on it.
+      textAdded?: boolean | undefined;
+    }) => data,
+  )
   .handler(async ({ data, context }): Promise<{ ok: true }> => {
     const email = (context.claims as { email?: string } | undefined)?.email;
     await requireAgentAccess(context.userId, email, data.agentId);
@@ -1179,6 +1187,7 @@ export const setPostMedia = createServerFn({ method: "POST" })
       throw new Error("Post not found for this agent.");
     }
     const prevMediaId = (existing.metadata as PostMetadata | null)?.media_id ?? null;
+    const prevMetadata = (existing.metadata as Record<string, unknown> | null) ?? {};
 
     let mediaUrl: string | null = null;
     let mediaType: string | null = null;
@@ -1208,6 +1217,18 @@ export const setPostMedia = createServerFn({ method: "POST" })
       drive_thumbnail_url: null,
       unsplash_photographer: null,
       unsplash_credit_url: null,
+      // Remembers the clean original so adding text again starts from it,
+      // not from the picture that already has text in it. Worked out here
+      // from what the post holds, never from the browser.
+      ...(data.textAdded && mediaUrl
+        ? {
+            text_source: nextTextSource(
+              prevMetadata["text_source"],
+              { url: prevMetadata["media_url"], mediaType: prevMetadata["media_type"], mediaId: prevMetadata["media_id"] },
+              mediaUrl,
+            ),
+          }
+        : {}),
     };
 
     const { error } = await supabaseAdmin
@@ -1504,12 +1525,22 @@ async function writeEmailPhotos(postId: string, photos: EmailPhoto[]): Promise<v
 // already applies to library photos) before trusting its URL.
 export const addEmailPhotoFromLibrary = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((data: { agentId: string; postId: string; mediaId: string }) => data)
+  .inputValidator(
+    (data: {
+      agentId: string;
+      postId: string;
+      mediaId: string;
+      // The slot this media replaces because it is that slot's own photo with text put on it.
+      textOfPhotoId?: string | undefined;
+    }) => data,
+  )
   .handler(async ({ data, context }): Promise<{ photos: EmailPhoto[] }> => {
     const email = (context.claims as { email?: string } | undefined)?.email;
     await requireAgentAccess(context.userId, email, data.agentId);
     const photos = await requireEmailPost(data.agentId, data.postId);
-    if (photos.length >= MAX_EMAIL_PHOTOS) {
+    const replacedIndex = data.textOfPhotoId ? photos.findIndex((p) => p.id === data.textOfPhotoId) : -1;
+    const replaced = photos[replacedIndex];
+    if (!replaced && photos.length >= MAX_EMAIL_PHOTOS) {
       throw new Error(`Emails can only carry up to ${MAX_EMAIL_PHOTOS} photos — remove one first.`);
     }
 
@@ -1524,17 +1555,25 @@ export const addEmailPhotoFromLibrary = createServerFn({ method: "POST" })
       throw new Error("That media item doesn't belong to this agent.");
     }
 
-    const next: EmailPhoto[] = [
-      ...photos,
-      {
-        id: crypto.randomUUID(),
-        source: "library",
-        url: media.url,
-        mediaType: media.media_type as "photo" | "video",
-        publishingInstructions: "",
-        mediaId: media.id,
-      },
-    ];
+    const entry: EmailPhoto = {
+      id: crypto.randomUUID(),
+      source: "library",
+      url: media.url,
+      mediaType: media.media_type as "photo" | "video",
+      publishingInstructions: replaced?.publishingInstructions ?? "",
+      mediaId: media.id,
+      // Remembers the clean original so adding text again starts from it.
+      ...(replaced
+        ? {
+            textSource: nextTextSource(
+              (replaced as Record<string, unknown>)["textSource"],
+              { url: replaced.url, mediaType: replaced.mediaType, mediaId: replaced.mediaId },
+              media.url,
+            ),
+          }
+        : {}),
+    };
+    const next: EmailPhoto[] = replaced ? photos.map((p, i) => (i === replacedIndex ? entry : p)) : [...photos, entry];
     await writeEmailPhotos(data.postId, next);
     await supabaseAdmin.from("feedback_history").insert({
       agent_id: data.agentId,
@@ -1720,12 +1759,22 @@ async function writeReelPhotos(postId: string, photos: ReelPhoto[]): Promise<voi
 
 export const addReelPhotoFromLibrary = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((data: { agentId: string; postId: string; mediaId: string }) => data)
+  .inputValidator(
+    (data: {
+      agentId: string;
+      postId: string;
+      mediaId: string;
+      // The slot this media replaces because it is that slot's own photo with text put on it.
+      textOfPhotoId?: string | undefined;
+    }) => data,
+  )
   .handler(async ({ data, context }): Promise<{ photos: ReelPhoto[] }> => {
     const email = (context.claims as { email?: string } | undefined)?.email;
     await requireAgentAccess(context.userId, email, data.agentId);
     const photos = await requireReelPost(data.agentId, data.postId);
-    if (photos.length >= MAX_REEL_PHOTOS) {
+    const replacedIndex = data.textOfPhotoId ? photos.findIndex((p) => p.id === data.textOfPhotoId) : -1;
+    const replaced = photos[replacedIndex];
+    if (!replaced && photos.length >= MAX_REEL_PHOTOS) {
       throw new Error(`Reels can only carry up to ${MAX_REEL_PHOTOS} photos — remove one first.`);
     }
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
@@ -1738,17 +1787,25 @@ export const addReelPhotoFromLibrary = createServerFn({ method: "POST" })
     if (!media || media.agent_id !== data.agentId || !media.url) {
       throw new Error("That media item doesn't belong to this agent.");
     }
-    const next: ReelPhoto[] = [
-      ...photos,
-      {
-        id: crypto.randomUUID(),
-        source: "library",
-        url: media.url,
-        mediaType: media.media_type as "photo" | "video",
-        publishingInstructions: "",
-        mediaId: media.id,
-      },
-    ];
+    const entry: ReelPhoto = {
+      id: crypto.randomUUID(),
+      source: "library",
+      url: media.url,
+      mediaType: media.media_type as "photo" | "video",
+      publishingInstructions: replaced?.publishingInstructions ?? "",
+      mediaId: media.id,
+      // Remembers the clean original so adding text again starts from it.
+      ...(replaced
+        ? {
+            textSource: nextTextSource(
+              (replaced as Record<string, unknown>)["textSource"],
+              { url: replaced.url, mediaType: replaced.mediaType, mediaId: replaced.mediaId },
+              media.url,
+            ),
+          }
+        : {}),
+    };
+    const next: ReelPhoto[] = replaced ? photos.map((p, i) => (i === replacedIndex ? entry : p)) : [...photos, entry];
     await writeReelPhotos(data.postId, next);
     await supabaseAdmin.from("feedback_history").insert({
       agent_id: data.agentId,

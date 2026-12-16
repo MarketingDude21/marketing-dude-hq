@@ -1,5 +1,6 @@
 import { DEFAULT_PHOTO_DURATION_SEC, MIN_PHOTO_DURATION_SEC, MAX_PHOTO_DURATION_SEC, photoDurationSeconds } from "@/lib/reel-photo-timing";
 import { EmailPhotoCredit } from "@/components/EmailPhotoCredit";
+import { SendToSweetAssistButton } from "@/components/SendToSweetAssistButton";
 import { LocalPhotoSearch } from "@/components/LocalPhotoSearch";
 import { EmailInlinePhoto } from "@/components/EmailInlinePhoto";
 import { photosByLine } from "@/lib/email-photo-plan";
@@ -5472,6 +5473,8 @@ function PostCard({
         >
           {copied ? "Copied!" : "Copy"}
         </button>
+
+        {post.content_type === "email" && <SendToSweetAssistButton key={post.content} postId={post.id} />}
 
         {post.metadata?.canva_link && (
           <>

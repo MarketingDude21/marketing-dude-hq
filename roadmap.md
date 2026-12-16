@@ -63,3 +63,4 @@
 - [x] Carousel: chosen main-photo replacement wired through whole-carousel generation/save; selection browser-tested and metadata rules tested. Full AI rebuild/save not exercised on client content.
 - [x] Photo Reels: five-second default/minimum shared with render service; browser verified extending to seven seconds, new clips and apply-all. Finished video not rendered during checks.
 - [x] Start Here: three content steps plus separate day-one Build Your Database; removed page/home onboarding locks. Desktop/phone navigation and day-one rule tests passed.
+- [x] Restore Sweet Assist draft action on saved monthly and Content Creator email cards; browser verified visibility and safe failure feedback. Signed payload/status tests pass; live Sweet Assist draft creation not exercised.

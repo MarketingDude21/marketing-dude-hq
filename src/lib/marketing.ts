@@ -33,7 +33,7 @@ import {
   parseOverlayStyle,
   type OverlayStyleId,
 } from "@/lib/overlay-styles";
-import { nextTextSource, parseRenderTarget } from "@/lib/reel-render-jobs";
+import { hasTextAlready, nextTextSource, parseRenderTarget } from "@/lib/reel-render-jobs";
 import type { RenderJobView } from "@/lib/reel-render.server";
 import { restoreContractions, stripQuotesKeepApostrophes } from "@/lib/overlay-text";
 import { CLAUDE_NO_PRETHINKING, claudeTokenBudget, parseMonthInfo, resumableContent } from "@/lib/claude-options";
@@ -722,8 +722,9 @@ async function assignSuggestedMedia(
   if (error) throw new Error(supabaseErrorMessage(error, "Something went wrong saving this."));
   type Candidate = { key: string; category: string; pick: SuggestedMediaPick };
 
+  // Files the text editor made are finished pieces, never fresh material.
   const candidates: Candidate[] = (data ?? [])
-    .filter((m) => Boolean(m.url))
+    .filter((m) => Boolean(m.url) && !hasTextAlready(m.url))
     .map((m) => ({
       key: `media:${m.id}`,
       category: classifyMediaCategory(m.tags ?? [], m.media_type),
@@ -8542,7 +8543,13 @@ export const scanAgentLibraryPhotos = createServerFn({ method: "POST" })
     const maxPhotos = data.maxPhotos ?? 5;
     const excludeIds = new Set([...(data.excludeFileIds ?? []), ...alreadyAttached]);
     const toProcess = chosenOnly(
-      (photos ?? []).filter((p) => p.url && p.media_type !== "video" && !excludeIds.has(p.id)),
+      (photos ?? []).filter(
+        (p) =>
+          p.url &&
+          p.media_type !== "video" &&
+          !excludeIds.has(p.id) &&
+          (Boolean(data.onlyFileIds) || !hasTextAlready(p.url)),
+      ),
       data.onlyFileIds,
       maxPhotos,
     );
@@ -8743,7 +8750,9 @@ export const scanMediaLibraryForMonth = createServerFn({ method: "POST" })
       // itself (before the poolSize slice, so it reflects every eligible
       // photo the dedup actually ruled out, not just the ones that would've
       // fit in this one scan) so the two causes are never conflated again.
-      const eligibleBeforeDedup = (photos ?? []).filter((p) => p.url && p.media_type !== "video");
+      const eligibleBeforeDedup = (photos ?? []).filter(
+        (p) => p.url && p.media_type !== "video" && !hasTextAlready(p.url),
+      );
       const excludedAlreadyAttached = eligibleBeforeDedup.filter((p) => excludeIds.has(p.id)).length;
       const pool = eligibleBeforeDedup.filter((p) => !excludeIds.has(p.id)).slice(0, poolSize);
 
@@ -8959,7 +8968,7 @@ export const getMonthlyMediaSupply = createServerFn({ method: "GET" })
     if (media.error) throw new Error(supabaseErrorMessage(media.error, "Couldn't read the media library."));
     if (posts.error) throw new Error(supabaseErrorMessage(posts.error, "Couldn't read this agent's content."));
     return unusedMediaCounts(
-      (media.data ?? []).filter((m) => m.url),
+      (media.data ?? []).filter((m) => m.url && !hasTextAlready(m.url)),
       (posts.data ?? []).map((row) => row.metadata as Parameters<typeof unusedMediaCounts>[1][number]),
     );
   });
@@ -8997,7 +9006,9 @@ export const listAgentScannableVideos = createServerFn({ method: "GET" })
       if (error) throw new Error(supabaseErrorMessage(error, "Something went wrong saving this."));
       const maxVideos = data.maxVideos ?? 3;
       const excludeIds = new Set(data.excludeFileIds ?? []);
-      const toReturn = (videos ?? []).filter((v) => v.url && !excludeIds.has(v.id)).slice(0, maxVideos);
+      const toReturn = (videos ?? [])
+        .filter((v) => v.url && !excludeIds.has(v.id) && !hasTextAlready(v.url))
+        .slice(0, maxVideos);
       // Notes aren't fetched here — captionVideoFrames below looks them up
       // itself by mediaId at caption time (see its comment) so a note added
       // between this list call and that one isn't missed.
@@ -9917,7 +9928,9 @@ export const pickMonthlyCarouselCandidates = createServerFn({ method: "POST" })
         .order("created_at", { ascending: true })
         .limit(60);
       if (error) throw new Error(supabaseErrorMessage(error, "Something went wrong saving this."));
-      const candidates = (photos ?? []).filter((p) => p.url && !excludeIds.has(p.id)).slice(0, CAROUSEL_AUTOPICK_POOL);
+      const candidates = (photos ?? [])
+        .filter((p) => p.url && !excludeIds.has(p.id) && !hasTextAlready(p.url))
+        .slice(0, CAROUSEL_AUTOPICK_POOL);
       // FIXED 2026-12-13 — photos the model can't read (HEIC and the like) used
       // to be dropped from what it was shown but kept in this list, so "photo 3"
       // in its answer could point at a different photo than the one it saw.

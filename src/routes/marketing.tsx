@@ -142,7 +142,7 @@ import {
   overlayTextShadow,
   type OverlayStyleId,
 } from "@/lib/overlay-styles";
-import { editorSource, needsOriginal, type RenderTarget } from "@/lib/reel-render-jobs";
+import { editorSource, hasTextAlready, needsOriginal, type RenderTarget } from "@/lib/reel-render-jobs";
 import { monthlyMediaPlan, photoPostsToScan, scaledMonthlyTargets, type MonthlyTargets } from "@/lib/monthly-media-plan";
 // Connect status lives in voice-dna.ts (the "Connect Facebook & Instagram"
 // card on My Brand writes it) — read-only here, just to know whether the
@@ -2282,7 +2282,7 @@ function CarouselCreatorPanel({ agentId, onSaved }: { agentId: string; onSaved: 
       });
     listMarketingMedia({ data: { agentId, status: "available" } })
       .then((rows) => {
-        if (!cancelled) setPhotos(rows.filter((r) => r.media_type === "photo" && r.url));
+        if (!cancelled) setPhotos(rows.filter((r) => r.media_type === "photo" && r.url && !hasTextAlready(r.url)));
       })
       .catch((e) => {
         if (!cancelled) setError(e instanceof Error ? e.message : String(e));
@@ -4898,6 +4898,7 @@ function PostCard({
                   (m) =>
                     m.media_type === "photo" &&
                     m.url &&
+                    !hasTextAlready(m.url) &&
                     !otherSlideMediaIds.includes(m.id) &&
                     (m.status !== "used" || m.id === slide.mediaId),
                 );
@@ -5103,13 +5104,13 @@ function PostCard({
               </div>}
               {carouselPhotoPickerOpen && <div className="mt-3">
                 <div className="grid max-h-72 grid-cols-3 gap-2 overflow-y-auto sm:grid-cols-5">
-                  {(carouselMedia ?? []).filter((m) => m.media_type === "photo" && m.url).map((m) => <button
+                  {(carouselMedia ?? []).filter((m) => m.media_type === "photo" && m.url && !hasTextAlready(m.url)).map((m) => <button
                     key={m.id} aria-label={`Choose carousel photo ${m.caption || m.id}`} aria-pressed={carouselSourcePhoto?.id === m.id}
                     disabled={carouselRescanBusy} onClick={() => { setCarouselSourcePhoto(m); setCarouselPhotoPickerOpen(false); }}
                     className="overflow-hidden rounded-lg border-2 border-border focus:border-primary"
                   ><img src={m.url ?? ""} alt="" loading="lazy" className="aspect-square w-full object-cover" /></button>)}
                 </div>
-                {(carouselMedia ?? []).filter((m) => m.media_type === "photo" && m.url).length === 0 && <p className="text-xs">Upload a photo to the Media Library first.</p>}
+                {(carouselMedia ?? []).filter((m) => m.media_type === "photo" && m.url && !hasTextAlready(m.url)).length === 0 && <p className="text-xs">Upload a photo to the Media Library first.</p>}
                 <button onClick={() => setCarouselPhotoPickerOpen(false)} className="mt-2 text-xs underline">Close carousel photo picker</button>
               </div>}
             </div>

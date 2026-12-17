@@ -1,4 +1,5 @@
 import { DEFAULT_PHOTO_DURATION_SEC, MIN_PHOTO_DURATION_SEC, MAX_PHOTO_DURATION_SEC, photoDurationSeconds } from "@/lib/reel-photo-timing";
+import { isReelPost } from "@/lib/reel-kind";
 import { EmailPhotoCredit } from "@/components/EmailPhotoCredit";
 import { SendToSweetAssistButton } from "@/components/SendToSweetAssistButton";
 import { LocalPhotoSearch } from "@/components/LocalPhotoSearch";
@@ -325,11 +326,10 @@ function categorizePost(post: Post): ContentCategory {
   // slot (autoBuildMonthlyPhotoReelFallback, metadata.source ===
   // "library_photo_reel_scan") is conceptually a Reel too, same as the two
   // cases above, even though its media_type is "image" like any other photo.
-  return post.metadata?.canva_link ||
-    post.metadata?.media_type === "video" ||
-    post.metadata?.source === "library_photo_reel_scan"
-    ? "canva"
-    : "post";
+  // CHANGED 2026-12-17 — decided by how the post was made (isReelPost), not
+  // by the media it holds now: a Reel whose video was swapped for a photo
+  // used to drop out of Reels and look like it had disappeared.
+  return isReelPost(post) ? "canva" : "post";
 }
 
 // Lightweight markdown handling for AI-written content (2026-11-17) — per
@@ -4615,10 +4615,7 @@ function PostCard({
   // header badge never got the same update when the real-footage Reel path
   // was added, so it kept falling through to the generic "Post" label.
   // Same test as categorizePost, reused here so the two can never disagree.
-  const isReelLike =
-    !!post.metadata?.canva_link ||
-    post.metadata?.media_type === "video" ||
-    post.metadata?.source === "library_photo_reel_scan";
+  const isReelLike = isReelPost(post);
   const typeLabel =
     post.content_type === "email"
       ? "Email"

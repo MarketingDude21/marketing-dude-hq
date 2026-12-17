@@ -11019,10 +11019,26 @@ export const submitReelRender = createServerFn({ method: "POST" })
     } catch {
       throw new Error(`Shotstack returned an unexpected response (status ${res.status}): ${bodyText.slice(0, 200)}`);
     }
-    if (!res.ok || !json.response?.id) {
-      throw new Error(shotstackErrorMessage(json, res.status, "render"));
-    }
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+    if (!res.ok || !json.response?.id) {
+      const message = shotstackErrorMessage(json, res.status, "render");
+      // A refused video used to leave no trace at all. Keep a record of what
+      // was asked for and why it was refused (already marked as shown, so it
+      // never pops up as a finished video).
+      const photos = data.clips.filter((c) => c.kind === "photo").length;
+      const asked = `status ${res.status}; ${outputSize.width}x${outputSize.height} from ${data.outputWidthPx}x${data.outputHeightPx}; ${photos} photo(s), ${data.clips.length - photos} video(s); ${Math.round(cursor)}s; ${totalTexts} text(s); style ${style}; music ${musicPrompt ? (libraryTrackPath ? "mood" : "typed") : "none"}`;
+      await supabaseAdmin.from("reel_render_jobs").insert({
+        agent_id: data.agentId,
+        render_id: `refused-${crypto.randomUUID()}`,
+        callback_token: callbackToken,
+        caption: (data.caption ?? "").slice(0, 2000) || null,
+        target: target as Json,
+        status: "failed",
+        error: `${message} [${asked}]`.slice(0, 1000),
+        seen: true,
+      });
+      throw new Error(message);
+    }
     const { error: jobErr } = await supabaseAdmin.from("reel_render_jobs").insert({
       agent_id: data.agentId,
       render_id: json.response.id,

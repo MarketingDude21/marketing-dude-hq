@@ -46,3 +46,4 @@
 - Photo Reel defaults, minimums and render lengths use reel-photo-timing.ts; per-photo/apply-all controls share the same values. Why: reading time must match preview and delivered video.
 - Carousel replacement uses carouselConceptInput/carouselReplacementInput and replaceCarouselMetadata; selected source IDs are agent-owned photos and all slides change in one save. Why: whole-carousel rescans preserve calendar placement and cannot silently overwrite a changed slide count.
 - Reel frames use reelOutputSize (reel-output-size.ts): video service caps at 1080p.
+- Reel vs post is decided only by isReelPost (src/lib/reel-kind.ts), from how the post was made, never from its current media. Why: swapping media moved Reels out of their group.

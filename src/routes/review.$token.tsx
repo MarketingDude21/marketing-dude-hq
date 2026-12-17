@@ -1,3 +1,4 @@
+import { isReelPost } from "@/lib/reel-kind";
 import { EmailInlinePhoto } from "@/components/EmailInlinePhoto";
 import { photosByLine } from "@/lib/email-photo-plan";
 import { EmailPhotoCredit } from "@/components/EmailPhotoCredit";
@@ -100,8 +101,8 @@ const CATEGORY_META: Record<ContentCategory, { label: string; icon: string; acce
     accent: "border-sky-500/30 bg-sky-500/10 text-sky-700 dark:text-sky-300",
   },
   canva: {
-    label: "Canva Templates",
-    icon: "🎨",
+    label: "Reels",
+    icon: "🎬",
     accent: "border-violet-500/30 bg-violet-500/10 text-violet-700 dark:text-violet-300",
   },
   email: {
@@ -125,7 +126,8 @@ function categorizePost(post: PostRow): ContentCategory {
   if (post.content_type === "email") return "email";
   if (post.content_type === "video") return "video";
   if (post.content_type === "carousel") return "carousel";
-  return post.metadata?.canva_link ? "canva" : "post";
+  // Same rule as the workspace, so a Reel sits under Reels on both.
+  return isReelPost(post) ? "canva" : "post";
 }
 
 // Added 2026-12-02 per Mike: "it would be cool to have a monthly content
@@ -1705,7 +1707,7 @@ function PublicPostCard({
         : "bg-muted text-muted-foreground";
   const statusLabel =
     post.status === "approved" ? "Approved" : post.status === "flagged" ? "Flagged" : "Pending review";
-  const typeLabel = CONTENT_TYPE_LABEL[post.content_type] ?? post.content_type;
+  const typeLabel = isReelPost(post) ? "Reel" : (CONTENT_TYPE_LABEL[post.content_type] ?? post.content_type);
   // A Reel is a content_type "post" row with a canva_link — mirrors admin's
   // PostCard (marketing.tsx). Added 2026-09-30 per Mike: "Canva posts should
   // have ability to add multiple posts to it since it's a reel."

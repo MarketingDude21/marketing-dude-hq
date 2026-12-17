@@ -64,3 +64,5 @@
 - [x] Photo Reels: five-second default/minimum shared with render service; browser verified extending to seven seconds, new clips and apply-all. Finished video not rendered during checks.
 - [x] Start Here: three content steps plus separate day-one Build Your Database; removed page/home onboarding locks. Desktop/phone navigation and day-one rule tests passed.
 - [x] Restore Sweet Assist draft action on saved monthly and Content Creator email cards; browser verified visibility and safe failure feedback. Signed payload/status tests pass; live Sweet Assist draft creation not exercised.
+- [x] Diagnose Pamala’s Sweet Assist draft failure; confirmed Sweet Assist reports account not found. Show the matched email and distinguish connection failures from missing accounts.
+- [ ] Complete Pamala’s Sweet Assist draft handoff after confirming the email she uses in Sweet Assist; waits on Mike’s answer/account match.

@@ -26,10 +26,49 @@ describe("Sweet Assist email drafts", () => {
     expect(request.headers["X-YMD-Signature"]).toBe(await hmacHex("test-draft-secret", request.body));
   });
 
-  it.each([[200, "failed"], [403, "not_enabled"], [404, "not_found"], [500, "failed"]] as const)("does not claim creation for HTTP %s", async (status, result) => {
+  it.each([[200, "failed"], [403, "failed"], [404, "failed"], [500, "failed"]] as const)("does not claim creation for HTTP %s", async (status, result) => {
     vi.stubEnv("SA_DRAFT_ENDPOINT", "https://sweetassist.test/drafts");
     vi.stubEnv("SA_DRAFT_SECRET", "test-draft-secret");
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(null, { status })));
-    expect(await sendDraft("mike@test.com", "Subject", "Body")).toEqual({ result });
+    expect(await sendDraft("mike@test.com", "Subject", "Body")).toMatchObject({ result });
+  });
+
+  it("explains the account email mismatch returned by Sweet Assist", async () => {
+    vi.stubEnv("SA_DRAFT_ENDPOINT", "https://sweetassist.test/drafts");
+    vi.stubEnv("SA_DRAFT_SECRET", "test-draft-secret");
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({ status: "error", message: "User not found" }, { status: 404 })));
+    expect(await sendDraft(" Client@Test.com ", "Subject", "Body")).toEqual({
+      result: "not_found", message: "Sweet Assist could not find an account for client@test.com. Check that this client uses the same email in both apps. No draft was created.",
+    });
+  });
+
+  it("does not call a missing draft route a missing client account", async () => {
+    vi.stubEnv("SA_DRAFT_ENDPOINT", "https://sweetassist.test/drafts");
+    vi.stubEnv("SA_DRAFT_SECRET", "test-draft-secret");
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({ message: "The route could not be found" }, { status: 404 })));
+    expect(await sendDraft("client@test.com", "Subject", "Body")).toMatchObject({ result: "failed", message: expect.stringContaining("draft address") });
+  });
+
+  it("does not call an invalid signature a disabled Video Email account", async () => {
+    vi.stubEnv("SA_DRAFT_ENDPOINT", "https://sweetassist.test/drafts");
+    vi.stubEnv("SA_DRAFT_SECRET", "test-draft-secret");
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({ message: "Invalid signature" }, { status: 403 })));
+    expect(await sendDraft("client@test.com", "Subject", "Body")).toMatchObject({ result: "failed", message: expect.stringContaining("security check") });
+  });
+
+  it("reports disabled Video Email only when Sweet Assist identifies it", async () => {
+    vi.stubEnv("SA_DRAFT_ENDPOINT", "https://sweetassist.test/drafts");
+    vi.stubEnv("SA_DRAFT_SECRET", "test-draft-secret");
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({ message: "Video Email is not enabled" }, { status: 403 })));
+    expect(await sendDraft("client@test.com", "Subject", "Body")).toEqual({ result: "not_enabled" });
+  });
+
+  it("never retries an uncertain send and warns that the draft may have arrived", async () => {
+    vi.stubEnv("SA_DRAFT_ENDPOINT", "https://sweetassist.test/drafts");
+    vi.stubEnv("SA_DRAFT_SECRET", "test-draft-secret");
+    const fetch = vi.fn().mockRejectedValue(new Error("timeout"));
+    vi.stubGlobal("fetch", fetch);
+    expect(await sendDraft("client@test.com", "Subject", "Body")).toMatchObject({ result: "failed", message: expect.stringContaining("draft may have arrived") });
+    expect(fetch).toHaveBeenCalledTimes(1);
   });
 });

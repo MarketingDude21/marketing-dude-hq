@@ -64,7 +64,10 @@ export async function sendDraft(
 ): Promise<{ result: DraftResult; message?: string }> {
   const endpoint = process.env["SA_DRAFT_ENDPOINT"];
   const secret = process.env["SA_DRAFT_SECRET"];
-  if (!endpoint || !secret) return { result: "failed" };
+  if (!endpoint || !secret) {
+    console.log(JSON.stringify({ evt: "sa_draft", status: "not_configured", endpointSet: !!endpoint, secretSet: !!secret }));
+    return { result: "failed", message: "The Sweet Assist draft connection is not configured. Your email is still saved here." };
+  }
   const body = JSON.stringify({
     email: email.trim().toLowerCase(),
     subject: Array.from(subject).slice(0, 191).join(""),
@@ -83,23 +86,37 @@ export async function sendDraft(
       signal: ctrl.signal,
       redirect: "manual",
     });
-    console.log(JSON.stringify({ evt: "sa_draft", status: res.status }));
+    const responseText = await res.text();
+    let responseData: Record<string, unknown> = {};
+    try {
+      const parsed: unknown = JSON.parse(responseText);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) responseData = parsed as Record<string, unknown>;
+    } catch { /* Sweet Assist may return an HTML error page. */ }
+    // Never log the email body, recipient, signing secret or response values.
+    const accountMissing = /(?:user|account|agent).{0,40}(?:not found|does not exist)|no.{0,20}(?:user|account)/i.test(responseText);
+    const routeMissing = /route.{0,100}(?:not found|could not be found)|cannot post/i.test(responseText);
+    const invalidSignature = /(?:invalid|missing|expired).{0,30}signature|signature.{0,30}(?:invalid|mismatch)/i.test(responseText);
+    console.log(JSON.stringify({ evt: "sa_draft", status: res.status, fields: Object.keys(responseData), accountMissing, routeMissing, invalidSignature }));
     if (res.status === 201) return { result: "ok" };
-    if (res.status === 403) {
-      let message: string | undefined;
-      try {
-        const json = (await res.json()) as { message?: unknown };
-        if (typeof json?.message === "string" && json.message.trim()) message = json.message.trim().slice(0, 300);
-      } catch {
-        /* non-JSON body */
-      }
-      return message ? { result: "not_enabled", message } : { result: "not_enabled" };
+    if (res.status === 401 || invalidSignature) {
+      return { result: "failed", message: "Sweet Assist rejected the draft connection’s security check. The connection needs to be checked; your email is still saved here." };
     }
-    if (res.status === 404) return { result: "not_found" };
-    return { result: "failed" };
+    if (res.status === 403) {
+      if (/video.?email.{0,60}(?:not enabled|disabled|not available)|(?:not enabled|disabled).{0,60}video.?email/i.test(responseText)) {
+        return { result: "not_enabled" };
+      }
+      return { result: "failed", message: "Sweet Assist refused the draft request. Its account access or connection needs to be checked; your email is still saved here." };
+    }
+    if (res.status === 404 && accountMissing && !routeMissing) {
+      return { result: "not_found", message: `Sweet Assist could not find an account for ${email.trim().toLowerCase()}. Check that this client uses the same email in both apps. No draft was created.` };
+    }
+    if (res.status === 404 || (res.status >= 300 && res.status < 400)) {
+      return { result: "failed", message: "The Sweet Assist draft address is unavailable or redirected. The connection needs to be checked; your email is still saved here." };
+    }
+    return { result: "failed", message: "Sweet Assist did not confirm draft creation. Check Video Email → Drafts before trying again, to avoid creating a duplicate. Your email is still saved here." };
   } catch {
     console.log(JSON.stringify({ evt: "sa_draft", status: "network_or_timeout" }));
-    return { result: "failed" };
+    return { result: "failed", message: "The Sweet Assist connection timed out or could not be reached. Check Video Email → Drafts before trying again; the draft may have arrived. Your email is still saved here." };
   } finally {
     clearTimeout(timer);
   }

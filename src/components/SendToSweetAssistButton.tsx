@@ -6,7 +6,7 @@ const messages = {
   ok: "Draft created in Sweet Assist. Open Video Email → Drafts. This has not been sent to your contacts.",
   not_enabled: "Video Email is not enabled on this Sweet Assist account.",
   not_found: "No Sweet Assist account was found for this agent’s email.",
-  failed: "Sweet Assist did not confirm a draft. Please try again.",
+  failed: "Sweet Assist did not confirm a draft. Check Video Email → Drafts before trying again. Your email is still saved here.",
 } as const;
 
 export function SendToSweetAssistButton({ postId }: { postId: string }) {
@@ -26,7 +26,7 @@ export function SendToSweetAssistButton({ postId }: { postId: string }) {
       <p className="mt-2 text-xs text-muted-foreground">Copies the saved subject and email text to Sweet Assist as a draft. Save any edits first; nothing is emailed to your contacts.</p>
       {!mutation.isPending && (result || mutation.isError) && (
         <p role="status" className={`mt-2 text-sm ${result === "ok" ? "text-primary" : "text-destructive"}`}>
-          {result ? messages[result] : messages.failed}
+          {result ? mutation.data?.message ?? messages[result] : messages.failed}
         </p>
       )}
     </div>

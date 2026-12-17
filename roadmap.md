@@ -65,4 +65,4 @@
 - [x] Start Here: three content steps plus separate day-one Build Your Database; removed page/home onboarding locks. Desktop/phone navigation and day-one rule tests passed.
 - [x] Restore Sweet Assist draft action on saved monthly and Content Creator email cards; browser verified visibility and safe failure feedback. Signed payload/status tests pass; live Sweet Assist draft creation not exercised.
 - [x] Diagnose Pamala’s Sweet Assist draft failure; confirmed Sweet Assist reports account not found. Show the matched email and distinguish connection failures from missing accounts.
-- [ ] Complete Pamala’s Sweet Assist draft handoff: Mike confirmed pamalaspivey@gmail.com and approved app.sweetassist.com. Update the saved destination to live Sweet Assist, then verify the signing key and one draft.
+- [x] Complete Pamala’s Sweet Assist draft handoff: updated saved destination to app.sweetassist.com with Mike’s approval; existing signing key worked. Browser sent one saved December email and Sweet Assist returned 201 confirming draft creation, not a campaign send. Publish YMD to deploy the updated connection.

@@ -1,6 +1,6 @@
-import { createFileRoute, Link } from "@tanstack/react-router";
-import { AppShell, useOnboardingProgress } from "@/components/AppShell";
-import { stepsStillNeeded } from "@/lib/onboarding-steps";
+import { createFileRoute, Link, Navigate } from "@tanstack/react-router";
+import { AppShell, useOnboardingProgress, useOnboardingProgressContext } from "@/components/AppShell";
+import { hasCompletedContentSteps, stepsStillNeeded } from "@/lib/onboarding-steps";
 import { useAuth } from "@/hooks/useAuth";
 
 export const Route = createFileRoute("/")({
@@ -82,7 +82,20 @@ const DOES = [
 
 function WorkspaceHome() {
   const { user } = useAuth();
+  const onboarding = useOnboardingProgressContext();
   const progress = useOnboardingProgress();
+
+  // Both sign-up and login arrive here first. A client whose three content
+  // steps are unfinished continues straight to Start Here; admins and clients
+  // who finished the steps keep the normal workspace. Database stays separate
+  // and available directly throughout onboarding.
+  if (!onboarding.ready) {
+    return <p className="pt-2 text-sm text-muted-foreground">Loading your workspace…</p>;
+  }
+  if (onboarding.agentId && !hasCompletedContentSteps(progress)) {
+    return <Navigate to="/start-here" replace />;
+  }
+
   const firstName = user?.email?.split("@")[0] ?? "there";
   const displayName = firstName.charAt(0).toUpperCase() + firstName.slice(1);
 

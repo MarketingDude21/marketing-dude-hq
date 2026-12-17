@@ -1,7 +1,19 @@
 import { describe, expect, it } from "vitest";
-import { stepsStillNeeded } from "./onboarding-steps";
+import { hasCompletedContentSteps, stepsStillNeeded } from "./onboarding-steps";
 
 const none = { step1Brand: false, step2Photos: false, contentCreated: false };
+
+describe("hasCompletedContentSteps", () => {
+  it("keeps a new user on Start Here until all three content steps are complete", () => {
+    expect(hasCompletedContentSteps(none)).toBe(false);
+    expect(hasCompletedContentSteps({ ...none, step1Brand: true })).toBe(false);
+    expect(hasCompletedContentSteps({ ...none, step1Brand: true, step2Photos: true })).toBe(false);
+  });
+
+  it("allows the normal workspace after all three content steps are complete", () => {
+    expect(hasCompletedContentSteps({ step1Brand: true, step2Photos: true, contentCreated: true })).toBe(true);
+  });
+});
 
 describe("stepsStillNeeded", () => {
   it("opens Upload Photos as soon as My Brand is done, before any photo exists", () => {

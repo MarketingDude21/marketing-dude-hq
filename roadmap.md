@@ -68,3 +68,6 @@
 - [x] Complete Pamala’s Sweet Assist draft handoff: updated saved destination to app.sweetassist.com with Mike’s approval; existing signing key worked. Browser sent one saved December email and Sweet Assist returned 201 confirming draft creation, not a campaign send. Publish YMD to deploy the updated connection.
 - [x] Add manual 30-day challenge access control: new challenge accounts expire after 30 days; all 36 existing clients remain complimentary active; active plans and Sweet Assist stay unlocked. Exact-boundary tests pass.
 - [x] Add Account controls for client plan/start-date management plus expired-client lock screen; browser verified new challenge, expiry, DIY reactivation, Sweet Assist and admin paths. Direct server actions refuse expired clients and clients cannot edit billing fields; all 195 tests pass.
+
+- [x] Connected existing Stripe; live customer/subscription reads verified. New clients checked on sign-in/protected actions; existing clients and Sweet Assist exempt.
+- [x] Verified live new-client challenge and expired-client lockout, protected-action refusal and self-exemption denial; 220 tests pass, including payment failure/reactivation and outage handling. Publish to deploy; no real customer subscription canceled during testing.

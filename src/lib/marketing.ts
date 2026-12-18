@@ -39,7 +39,7 @@ import { restoreContractions, stripQuotesKeepApostrophes } from "@/lib/overlay-t
 import { CLAUDE_NO_PRETHINKING, claudeTokenBudget, parseMonthInfo, resumableContent } from "@/lib/claude-options";
 import { chosenOnly } from "@/lib/creator-media";
 import { EDUCATIONAL_VIDEO_TEMPLATE, LOCAL_DEVELOPMENT_VIDEO_TEMPLATE, nationalNewsVideoDirection, videoResearchResult, withMonthlyVideoScripts } from "@/lib/monthly-video-scripts";
-import { accountAccess, accountLockMessage, type AccountAccess } from "@/lib/account-access";
+import { accountLockMessage, type AccountAccess } from "@/lib/account-access";
 
 // ============================================================================
 // Monthly Marketing — native integration
@@ -92,11 +92,14 @@ async function resolveAccess(userId: string, email: string | undefined): Promise
     .eq("id", userId)
     .maybeSingle();
   if (agent) {
+    const { loadVerifiedAccountAccess } = await import("./stripe-access.server");
+    const verified = await loadVerifiedAccountAccess(userId);
+    if (!verified) return { role: "none" };
     return {
       role: "agent",
       agentId: agent.id,
       agentName: agent.full_name ?? "Your account",
-      account: accountAccess(agent),
+      account: verified,
     };
   }
 
@@ -129,7 +132,7 @@ export const listMarketingAgents = createServerFn({ method: "GET" })
     // from the one that's actually in use.
     const { data, error } = await supabaseAdmin
       .from("agents")
-      .select("id, full_name, market_area, email, voice_summary, subscription_status, subscription_plan, challenge_started_at")
+      .select("id, full_name, market_area, email, voice_summary, subscription_status, subscription_plan, challenge_started_at, stripe_access_managed, stripe_subscription_status, stripe_checked_at")
       .order("full_name", { ascending: true });
     if (error) throw new Error(supabaseErrorMessage(error, "Something went wrong saving this."));
     return data;

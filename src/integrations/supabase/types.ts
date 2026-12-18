@@ -198,6 +198,10 @@ export type Database = {
           phone: string | null
           photo_source: string
           review_token: string | null
+          stripe_access_managed: boolean
+          stripe_checked_at: string | null
+          stripe_customer_id: string | null
+          stripe_subscription_status: string | null
           subscription_plan: string
           subscription_status: string
           updated_at: string
@@ -224,6 +228,10 @@ export type Database = {
           phone?: string | null
           photo_source?: string
           review_token?: string | null
+          stripe_access_managed?: boolean
+          stripe_checked_at?: string | null
+          stripe_customer_id?: string | null
+          stripe_subscription_status?: string | null
           subscription_plan?: string
           subscription_status?: string
           updated_at?: string
@@ -249,6 +257,10 @@ export type Database = {
           phone?: string | null
           photo_source?: string
           review_token?: string | null
+          stripe_access_managed?: boolean
+          stripe_checked_at?: string | null
+          stripe_customer_id?: string | null
+          stripe_subscription_status?: string | null
           subscription_plan?: string
           subscription_status?: string
           updated_at?: string

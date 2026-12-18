@@ -12,7 +12,7 @@ export const ACCESS_PLANS = [
 ] as const;
 
 export type AccessPlan = (typeof ACCESS_PLANS)[number]["id"];
-export type AccountLockReason = "expired" | "manual" | "not_started" | null;
+export type AccountLockReason = "expired" | "manual" | "not_started" | "billing" | null;
 
 export type AccountAccessRow = {
   subscription_status: string;
@@ -92,6 +92,9 @@ export function accountAccess(row: AccountAccessRow, now = new Date()): AccountA
 }
 
 export function accountLockMessage(access: AccountAccess): string {
+  if (access.lockReason === "billing") {
+    return "Your Stripe subscription is not active. Contact Your Marketing Dude to update your payment or reactivate your subscription.";
+  }
   if (access.lockReason === "manual") {
     return "Your account access is paused. Contact Your Marketing Dude to reactivate it.";
   }

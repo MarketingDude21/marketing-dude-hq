@@ -116,12 +116,13 @@ type OnboardingContextValue = {
   progress: OnboardingProgress;
   ready: boolean;
   account: AccountAccess | null;
+  verificationError?: string;
 };
 const UNLOCKED_CONTEXT: OnboardingContextValue = { agentId: null, progress: UNLOCKED_PROGRESS, ready: false, account: null };
 const UNLOCKED_READY: OnboardingContextValue = { ...UNLOCKED_CONTEXT, ready: true };
 const OnboardingProgressContext = createContext<OnboardingContextValue>(UNLOCKED_CONTEXT);
 
-function useOnboardingProgressFetch(): OnboardingContextValue {
+function useOnboardingProgressFetch(retry: number): OnboardingContextValue {
   const { user } = useAuth();
   const [state, setState] = useState<OnboardingContextValue>(UNLOCKED_CONTEXT);
 
@@ -147,12 +148,12 @@ function useOnboardingProgressFetch(): OnboardingContextValue {
         if (!cancelled) setState({ agentId: access.agentId, progress: p, ready: true, account: access.account });
       })
       .catch(() => {
-        if (!cancelled) setState(UNLOCKED_READY);
+        if (!cancelled) setState({ ...UNLOCKED_READY, verificationError: "Couldn't verify your account access. Please try again. Your content is still saved." });
       });
     return () => {
       cancelled = true;
     };
-  }, [user]);
+  }, [user, retry]);
 
   return state;
 }
@@ -210,7 +211,7 @@ function LockedAccountScreen({ access, onSignOut }: { access: AccountAccess; onS
             <Lock className="size-7" aria-hidden="true" />
           </div>
           <h1 className="mt-5 font-display text-3xl font-bold tracking-tight">
-            {access.lockReason === "manual" ? "Your account is paused" : "Your 30-day challenge has ended"}
+            {access.lockReason === "billing" ? "Your subscription needs attention" : access.lockReason === "manual" ? "Your account is paused" : "Your 30-day challenge has ended"}
           </h1>
           <p className="mx-auto mt-3 max-w-xl text-sm leading-6 text-muted-foreground">{accountLockMessage(access)}</p>
           <p className="mt-2 text-xs text-muted-foreground">Your content and contacts are still saved.</p>
@@ -256,8 +257,23 @@ function LockedAccountScreen({ access, onSignOut }: { access: AccountAccess; onS
 export function AppShell({ children, allowLocked = false }: { children?: ReactNode; allowLocked?: boolean }) {
   const navigate = useNavigate();
   const { user, signOut } = useAuth();
-  const onboardingCtx = useOnboardingProgressFetch();
+  const [retry, setRetry] = useState(0);
+  const onboardingCtx = useOnboardingProgressFetch(retry);
   const { progress } = onboardingCtx;
+
+  if (user && !allowLocked && (!onboardingCtx.ready || onboardingCtx.verificationError)) {
+    return (
+      <main className="flex min-h-screen flex-col items-center justify-center gap-5 bg-background px-6 text-center text-foreground">
+        <BrandMark size="h-16 w-auto" />
+        <h1 className="font-display text-2xl font-semibold">{onboardingCtx.verificationError ? "Account verification unavailable" : "Checking your account access…"}</h1>
+        {onboardingCtx.verificationError && <>
+          <p className="max-w-lg text-sm text-muted-foreground">{onboardingCtx.verificationError}</p>
+          <button className="rounded-full bg-primary px-6 py-3 font-semibold text-primary-foreground" onClick={() => setRetry((value) => value + 1)}>Try again</button>
+          <Link to="/account" className="text-sm underline">View my account</Link>
+        </>}
+      </main>
+    );
+  }
 
   if (onboardingCtx.account?.locked && !allowLocked) {
     return (

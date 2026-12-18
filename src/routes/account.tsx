@@ -8,9 +8,9 @@ import { useAuth } from "@/hooks/useAuth";
 import { getSuiteAssistLoginUrl } from "@/lib/suiteassist-login.functions";
 import { getMarketingAccess, listMarketingAgents, sortAgentsByLastName } from "@/lib/marketing";
 import { updateAgentAccess } from "@/lib/account-access.functions";
+import { stripeAccountAccess } from "@/lib/stripe-access";
 import {
   ACCESS_PLANS,
-  accountAccess,
   accountLockMessage,
   type AccountAccess,
   type AccessPlan,
@@ -179,7 +179,7 @@ function AccountPage() {
               id: agent.id,
               name: agent.full_name ?? agent.email ?? "Unnamed client",
               email: agent.email ?? null,
-              access: accountAccess(agent),
+              access: stripeAccountAccess(agent, agent.stripe_subscription_status ?? "none"),
             })),
           ),
         );
@@ -361,8 +361,9 @@ function AccountPage() {
         <section className="mt-6 rounded-3xl border border-border bg-glass p-6 backdrop-blur-2xl">
           <h2 className="font-display text-lg font-semibold">Client access</h2>
           <p className="mt-1 text-sm text-muted-foreground">
-            After you confirm billing in Stripe, activate the client's plan here. Challenge accounts lock automatically
-            at the end of day 30.
+            New clients are checked against Stripe automatically: any active subscription under their account email
+            keeps them unlocked. Canceled or unpaid subscriptions pause access. Existing clients and Sweet Assist
+            remain exempt. Use these controls for challenge dates, free access, or a manual pause.
           </p>
           {accessMutation.error instanceof Error && (
             <p className="mt-4 rounded-xl bg-destructive/10 px-4 py-3 text-sm text-destructive">
@@ -403,7 +404,7 @@ function AccessSummary({ account, isAdmin }: { account: AccountAccess | null; is
             <span className="text-sm font-medium text-foreground/80">{account.label}</span>
             {account.priceLabel && <span className="text-right font-display text-sm font-bold">{account.priceLabel}</span>}
           </div>
-          {account.plan === "challenge" && !account.locked && (
+          {account.plan === "challenge" && account.status !== "active" && !account.locked && (
             <div className="mt-3 rounded-xl border border-primary/30 bg-primary/5 px-4 py-3">
               <p className="text-sm font-semibold text-primary">
                 {account.daysRemaining ?? 0} {account.daysRemaining === 1 ? "day" : "days"} remaining

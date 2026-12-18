@@ -71,3 +71,5 @@
 
 - [x] Connected existing Stripe; live customer/subscription reads verified. New clients checked on sign-in/protected actions; existing clients and Sweet Assist exempt.
 - [x] Verified live new-client challenge and expired-client lockout, protected-action refusal and self-exemption denial; 220 tests pass, including payment failure/reactivation and outage handling. Publish to deploy; no real customer subscription canceled during testing.
+
+- [x] Writing moves from Claude to ChatGPT: captions, Reel text, carousels, feedback rewrites, emails and video scripts, per Mike 2026-12-18 (Voice DNA profile, bios and database clean-up still use Claude)

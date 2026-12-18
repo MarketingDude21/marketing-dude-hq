@@ -48,4 +48,4 @@
 - Carousel replacement uses carouselConceptInput/carouselReplacementInput and replaceCarouselMetadata; sources are agent-owned photos and all slides change in one save. Why: keeps calendar placement, no silent overwrite.
 - Reel frames use reelOutputSize (reel-output-size.ts): video service caps at 1080p.
 - Reel vs post: isReelPost (reel-kind.ts), by how it was made, never its current media.
-- Caption work reminders use real-estate-tie-ins.ts (rotating angles, loadTieInPlan). Why: open-ended nods repeat.
+- Caption work reminders use real-estate-tie-ins.ts (loadTieInPlan). Why: open-ended nods repeat.

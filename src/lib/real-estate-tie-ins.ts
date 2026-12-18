@@ -1,0 +1,171 @@
+// Every caption carries a small reminder of what the person does for a
+// living. Left open-ended, the writer lands on the same reminder every time
+// ("helping people find their home"), so each post is handed ONE angle from
+// a long list, rotated per client so a month spreads across all of them,
+// and the writer is shown what it recently wrote so it does not repeat it.
+
+export type TieInAngle = { id: string; label: string; guide: string };
+export type TieInAudience = "agent" | "lender";
+
+const AGENT_ANGLES: TieInAngle[] = [
+  { id: "local_life", label: "Local life", guide: "what living around here is actually like: the routines, the weekend habits, the reasons people stay once they move in. The person who knows the area, not the person selling it." },
+  { id: "market_pulse", label: "The market right now", guide: "a plain-talk observation about how the market feels lately (busy, slow, buyers hesitating, sellers waiting), said the way they'd say it to a neighbor. No numbers, rates or statistics." },
+  { id: "buying_steps", label: "How buying actually goes", guide: "one real step of buying a home: getting pre-approved, the first tour, writing an offer, the inspection, the appraisal, the final walk-through, getting the keys." },
+  { id: "selling_steps", label: "How selling actually goes", guide: "one real step of selling: deciding it's time, getting the house ready, pricing it, photo day, showings while you still live there, reviewing offers, packing up." },
+  { id: "expectations", label: "Expectation vs reality", guide: "something buyers or sellers expect that turns out differently: how long it takes, how many houses they see, what the inspection finds, how emotional it gets." },
+  { id: "client_feelings", label: "What clients go through", guide: "the feelings people have in a move: nerves before an offer, the wait for an answer, second-guessing, relief at closing. Speak in general patterns, never a specific client." },
+  { id: "house_details", label: "What people really want in a house", guide: "the details buyers fall for or regret skipping: the kitchen everyone ends up in, a porch, storage, light, the yard, the commute." },
+  { id: "life_changes", label: "Why people move", guide: "the life change behind a move: a new baby, a new job, kids leaving, wanting less to take care of, wanting to be closer to family." },
+  { id: "myths", label: "A myth worth clearing up", guide: "one thing people commonly get wrong about buying or selling (waiting for the perfect time, needing a perfect house, what an agent does all day), corrected lightly." },
+  { id: "money_talk", label: "The money side, in plain words", guide: "how people think about affording a home: renting vs owning, what a payment really covers, equity building quietly over the years. No figures." },
+  { id: "first_timers", label: "First-time buyers", guide: "what it's like doing this for the first time: not knowing the vocabulary, being afraid to ask, the moment it becomes real." },
+  { id: "owning_a_home", label: "Life after closing", guide: "owning a home day to day: the project list, the thing that breaks the first month, seasonal upkeep, making a place yours." },
+  { id: "behind_the_job", label: "Behind the scenes of the job", guide: "what the work is actually like: the late call, the lockbox that won't open, a Sunday open house, driving the same streets ten times, paperwork nobody sees." },
+  { id: "the_one_they_call", label: "The friend people call", guide: "being the one friends and neighbors ask housing questions at a cookout, a game, the school pickup line, and being glad to be asked." },
+  { id: "season_timing", label: "Time of year", guide: "how this time of year shows up in housing: who's moving now, what a house looks like this season, what people start thinking about." },
+  { id: "one_tip", label: "One useful tip", guide: "a single practical thing a buyer, seller or homeowner should know, said in one breath the way they'd tell a friend. Not a list." },
+  { id: "trained_eye", label: "What an agent notices", guide: "what their eye catches that other people miss when they walk into a place: the layout, the light, the thing that will matter at resale." },
+  { id: "open_door", label: "An open door", guide: "a one-line, no-pressure reminder that they're around for housing questions whenever someone is curious. A friend offering, never a pitch." },
+];
+
+const LENDER_ANGLES: TieInAngle[] = [
+  { id: "preapproval", label: "Getting pre-approved", guide: "why knowing what you can borrow comes first and how much calmer house hunting gets once you do." },
+  { id: "rates_plain_talk", label: "Rates, in plain words", guide: "how people feel about rates lately and what actually matters more than the headline. No numbers or predictions." },
+  { id: "payment_not_price", label: "Payment over price", guide: "shopping by a monthly payment you're comfortable with instead of the biggest number you qualify for." },
+  { id: "down_payment_myths", label: "Down payment myths", guide: "one thing people get wrong about how much they need saved before they can buy, corrected lightly. No figures." },
+  { id: "credit", label: "Credit, without the shame", guide: "how normal it is not to have perfect credit, and that the first conversation is about a plan, not a judgment." },
+  { id: "loan_steps", label: "How a loan actually goes", guide: "one real step of the loan: the document hunt, underwriting, the appraisal, clear to close, signing day." },
+  { id: "expectations", label: "Expectation vs reality", guide: "something borrowers expect that turns out differently: how long it takes, how many documents, how often plans change." },
+  { id: "first_timers", label: "First-time buyers", guide: "what it's like doing this for the first time: the vocabulary, being afraid to ask, the moment the numbers make sense." },
+  { id: "life_changes", label: "Why people borrow", guide: "the life change behind a loan: a growing family, a new job, a move closer to family, wanting more room or less." },
+  { id: "equity", label: "Equity and refinancing", guide: "what the equity in a home can quietly do for an owner, and when a second look at a loan is worth it. No figures." },
+  { id: "self_employed", label: "Not a standard paycheck", guide: "buying when income doesn't fit a neat box: self-employed, commission, a recent job change." },
+  { id: "budget_comfort", label: "Comfortable, not maxed out", guide: "leaving room in the budget for the rest of life: the kids' sports, the trip, the roof that will need replacing." },
+  { id: "behind_the_job", label: "Behind the scenes of the job", guide: "what the work is actually like: the late text, the missing bank statement, the call that the loan is approved." },
+  { id: "the_one_they_call", label: "The friend people call", guide: "being the one friends ask money and mortgage questions at a cookout or a game, and being glad to be asked." },
+  { id: "one_tip", label: "One useful tip", guide: "a single practical thing a future buyer or homeowner should know about financing, said in one breath to a friend." },
+  { id: "open_door", label: "An open door", guide: "a one-line, no-pressure reminder that they're around to run numbers whenever someone is curious. Never a pitch." },
+];
+
+export function tieInAngles(audience: TieInAudience): TieInAngle[] {
+  return audience === "lender" ? LENDER_ANGLES : AGENT_ANGLES;
+}
+
+// Realtors and lenders get the angle list; any other profession keeps its
+// own open-ended work nod.
+export function tieInAudience(profession: string | undefined): TieInAudience | null {
+  const p = (profession ?? "").trim().toLowerCase();
+  if (/lender|mortgage|loan officer|loan originator/.test(p)) return "lender";
+  if (p === "" || p === "realtor" || p === "real estate agent" || p === "real estate" || p === "agent") return "agent";
+  return null;
+}
+
+function hash(text: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < text.length; i++) {
+    h ^= text.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
+
+// The order one client walks through the list. Each pass through the list
+// is shuffled differently, and a pass never opens with the angle the last
+// one closed on.
+function cycleOrder(audience: TieInAudience, seed: string, cycle: number): TieInAngle[] {
+  const order = [...tieInAngles(audience)];
+  let state = hash(`${seed}:${cycle}`) || 1;
+  for (let i = order.length - 1; i > 0; i--) {
+    state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+    const j = state % (i + 1);
+    const a = order[i];
+    const b = order[j];
+    if (a && b) {
+      order[i] = b;
+      order[j] = a;
+    }
+  }
+  if (cycle > 0) {
+    const previous = cycleOrder(audience, seed, cycle - 1);
+    const last = previous[previous.length - 1];
+    if (last && order[0]?.id === last.id && order.length > 1) {
+      const first = order.shift();
+      if (first) order.push(first);
+    }
+  }
+  return order;
+}
+
+// The angle for a client's Nth post. Consecutive positions never repeat an
+// angle until the whole list has been used.
+export function tieInForPosition(audience: TieInAudience, seed: string, position: number): TieInAngle {
+  const angles = tieInAngles(audience);
+  const n = Math.max(0, Math.floor(position));
+  const order = cycleOrder(audience, seed, Math.floor(n / angles.length));
+  const angle = order[n % angles.length] ?? angles[0];
+  if (!angle) throw new Error("No tie-in angles are defined.");
+  return angle;
+}
+
+export type TieInPlan = {
+  audience: TieInAudience | null;
+  seed: string;
+  // How many posts this client already has: where the rotation picks up.
+  startAt: number;
+  recentCaptions: string[];
+};
+
+const RECENT_SHOWN = 8;
+const RECENT_MAX_CHARS = 240;
+
+export function recentCaptionLines(captions: (string | null | undefined)[]): string[] {
+  return captions
+    .map((c) => (c ?? "").replace(/\s+/g, " ").trim())
+    .filter((c) => c.length > 0)
+    .slice(0, RECENT_SHOWN)
+    .map((c) => (c.length > RECENT_MAX_CHARS ? `${c.slice(0, RECENT_MAX_CHARS)}…` : c));
+}
+
+export function expertWriterRole(audience: TieInAudience | null, profession: string | undefined): string {
+  const field =
+    audience === "lender"
+      ? "mortgage lending"
+      : audience === "agent"
+        ? "real estate"
+        : `the work of a ${profession?.trim() || "local professional"}`;
+  const knows =
+    audience === "lender"
+      ? "how people really finance a home, what the process feels like from application to closing, the local community, and what borrowers worry about and expect"
+      : audience === "agent"
+        ? "the local community, how the market behaves, how buying and selling really go step by step, and what buyers, sellers and homeowners worry about and expect"
+        : "the day to day of that work, the local community, and what their customers worry about and expect";
+  return (
+    `You write as an expert social media copywriter and storyteller who has spent years inside ${field}. You know ${knows}. ` +
+    "You take a real photo or clip from this person's life, tell the small true story in it, and leave the reader reminded of what this person does, without ever sounding like an ad. " +
+    "Never invent a statistic, price, rate, client, sale or event.\n\n"
+  );
+}
+
+// The block added to a caption prompt. `offset` is this post's place within
+// the batch being written, so posts written side by side get different
+// angles.
+export function tieInInstruction(plan: TieInPlan | undefined, offset = 0): string {
+  if (!plan) return "";
+  const parts: string[] = [];
+  if (plan.audience) {
+    const angle = tieInForPosition(plan.audience, plan.seed, plan.startAt + offset);
+    const subject = plan.audience === "lender" ? "lending" : "real estate";
+    parts.push(
+      `THE ${subject.toUpperCase()} REMINDER FOR THIS POST — angle: ${angle.label}. Build the reminder from ${angle.guide}\n` +
+        `Use this angle and no other for the reminder. Connect it to what is actually in the picture through a real detail, never by forcing it. If this exact angle truly cannot be linked honestly, use the nearest related topic, but never fall back to a general line about helping people find, buy or sell a home.\n` +
+        `Worn-out lines you must not write in any form: "same energy I bring to", "that's what I do for my clients", "just like finding the right home", "home is where", "whether you're buying or selling", "helping families find", "that's why I love what I do".`,
+    );
+  }
+  if (plan.recentCaptions.length) {
+    parts.push(
+      "ALREADY WRITTEN FOR THIS PERSON RECENTLY. Do not reuse the work reminder, opening move, closing line or sentence shape of any of these:\n" +
+        plan.recentCaptions.map((c, i) => `${i + 1}. ${c}`).join("\n"),
+    );
+  }
+  return parts.length ? `\n${parts.join("\n\n")}\n` : "";
+}

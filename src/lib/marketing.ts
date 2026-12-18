@@ -1,4 +1,5 @@
 import { isUnreadableVideoReply, UNREADABLE_VIDEO_MESSAGE } from "@/lib/video-frames";
+import { expertWriterRole, recentCaptionLines, tieInAudience, tieInForPosition, tieInInstruction, type TieInPlan } from "./real-estate-tie-ins";
 import { photoDurationSeconds } from "./reel-photo-timing";
 import { reelOutputSize } from "./reel-output-size";
 import type { LocalPhoto, PickedPhotoInput } from "./local-letter-photos";
@@ -7812,6 +7813,26 @@ const TEXT_ON_SCREEN_FRAMEWORKS =
   "5. Controversial or Contrarian — a defensible stand against a common belief. Only use this if it's genuinely defensible, not empty bait.\n\n" +
   "Before finalizing each one, run it through B.I.N.S. — does it feel Big, Easy, New, and Safe. Keep every line under 8 words, no hyphens.";
 
+// What a caption writer needs to keep this client's work reminders varied:
+// where their rotation through the angle list picks up, and the captions
+// they were most recently given (see src/lib/real-estate-tie-ins.ts).
+async function loadTieInPlan(agentId: string, profession: string | undefined): Promise<TieInPlan> {
+  const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+  const { data, count } = await supabaseAdmin
+    .from("generated_posts")
+    .select("content", { count: "exact" })
+    .eq("agent_id", agentId)
+    .in("content_type", ["post", "carousel"])
+    .order("created_at", { ascending: false })
+    .limit(8);
+  return {
+    audience: tieInAudience(profession),
+    seed: agentId,
+    startAt: count ?? 0,
+    recentCaptions: recentCaptionLines((data ?? []).map((r) => r.content)),
+  };
+}
+
 async function captionPhotoInVoice(
   imageBytes: ArrayBuffer,
   mediaType: string,
@@ -7876,6 +7897,11 @@ async function captionPhotoInVoice(
   // above. Optional/undefined (every existing caller until updated) keeps
   // today's hardcoded real-estate wording exactly as it is.
   profession?: string,
+  // Which work reminder this post takes and what was written recently, so
+  // a month of posts does not circle back to one tie-in. `tieInOffset` is
+  // this photo's place in the batch being written side by side.
+  tieIn?: TieInPlan,
+  tieInOffset = 0,
 ): Promise<{
   description: string;
   suggestedPost: string;
@@ -7943,6 +7969,7 @@ async function captionPhotoInVoice(
     ? `${agentName ?? "this person"} is in real estate — a quick aside, a joke, a callback, a one-liner — even when the photo has nothing to do with real estate (a coffee, a kid's game, a sunset). Keep the real estate nod small: a wink, never the whole point of the post, and never a pitch or a listing plug. If the photo IS an unmistakable real estate moment (a listing, a closing, a sign, a showing), let real estate be more central, same tone. ${reNodRule}`
     : `${agentName ?? "this person"} works as a ${prof} — a quick aside, a joke, a callback, a one-liner — even when the photo has nothing to do with their work (a coffee, a kid's game, a sunset). Figure out what a real, natural nod looks like for a ${prof} specifically (think about what their version of a real estate agent's "closing" or "listing" would even be, and use something true to that, never a real estate concept copied over word for word). Keep it small: a wink, never the whole point of the post, and never a pitch. If the photo IS an unmistakable moment from their work as a ${prof}, let that be more central, same tone. ${reNodRule}`;
   const prompt =
+    (tieIn ? expertWriterRole(tieIn.audience, profession) : "") +
     (isRE
       ? `You are creating a social media post for a real estate agent named ${agentName ?? "the agent"} in ${agentCity ?? "their city"}.\n\n`
       : `You are creating a social media post for ${agentName ?? "the agent"}, a ${prof}, in ${agentCity ?? "their city"}.\n\n`) +
@@ -7966,6 +7993,7 @@ async function captionPhotoInVoice(
     "Separately, this photo may end up as a Reel with short text overlaid on screen — write 3 short text-overlay options for it (not captions, just the on-screen text itself), each using a different one of these frameworks, whichever actually fit what you see in THIS photo:\n\n" +
     `${TEXT_ON_SCREEN_FRAMEWORKS}\n\n` +
     "These are suggestions only — the agent will pick, edit, or ignore them, so give real variety across the 3 rather than three versions of the same line.\n\n" +
+    tieInInstruction(tieIn, tieInOffset) +
     (learnedFeedback ?? "") +
     (agentNotes?.trim()
       ? `\n\nNOTE FROM THE AGENT ABOUT THIS PHOTO: "${agentNotes.trim()}" — use this to understand who/what is actually in the photo (e.g. a specific person's name, a relationship, context a photo alone can't show), but don't just repeat it verbatim as the caption.\n`
@@ -8165,6 +8193,8 @@ async function captionVideoFramesInVoice(
   // Set only by a rescan: the concept the agent rejected, so the new one
   // takes a different angle on the same clip (see src/lib/rescan-concept.ts).
   previous?: PreviousConcept | null,
+  tieIn?: TieInPlan,
+  tieInOffset = 0,
 ): Promise<{ description: string; suggestedPost: string; textOverlaySuggestions: string[] } | null> {
   if (!frames.length) return null;
   const isRE = isRealEstateProfession(profession);
@@ -8173,6 +8203,7 @@ async function captionVideoFramesInVoice(
     ? `${agentName ?? "this person"} is in real estate — a quick aside, a joke, a callback, a one-liner — even when the clip has nothing to do with real estate. Keep the real estate nod small: a wink, never the whole point of the post, and never a pitch or a listing plug. If the clip IS an unmistakable real estate moment (a listing, a closing, a sign, a showing, a walkthrough), let real estate be more central, same playful voice. Only skip the real estate nod entirely on the rare clip where working one in would be genuinely awkward or forced.`
     : `${agentName ?? "this person"} works as a ${prof} — a quick aside, a joke, a callback, a one-liner — even when the clip has nothing to do with their work. Figure out what a real, natural nod looks like for a ${prof} specifically (think about what their version of a real estate agent's "closing" or "listing" would even be, and use something true to that, never a real estate concept copied over word for word). Keep it small: a wink, never the whole point of the post, and never a pitch. If the clip IS an unmistakable moment from their work as a ${prof}, let that be more central, same playful voice. Only skip the nod entirely on the rare clip where working one in would be genuinely awkward or forced.`;
   const prompt =
+    (tieIn ? expertWriterRole(tieIn.audience, profession) : "") +
     (isRE
       ? `You are creating a social media Reel caption for a real estate agent named ${agentName ?? "the agent"} in ${agentCity ?? "their city"}.\n\n`
       : `You are creating a social media Reel caption for ${agentName ?? "the agent"}, a ${prof}, in ${agentCity ?? "their city"}.\n\n`) +
@@ -8185,6 +8216,7 @@ async function captionVideoFramesInVoice(
     "Separately, write 3 short text-overlay options for this Reel (not captions, just the on-screen text itself), each using a different one of these frameworks, whichever actually fit what's happening in THIS clip:\n\n" +
     `${TEXT_ON_SCREEN_FRAMEWORKS}\n\n` +
     "These are suggestions only — the agent will pick, edit, or ignore them, so give real variety across the 3 rather than three versions of the same line.\n\n" +
+    tieInInstruction(tieIn, tieInOffset) +
     (learnedFeedback ?? "") +
     (agentNotes?.trim()
       ? `\n\nNOTE FROM THE AGENT ABOUT THIS VIDEO: "${agentNotes.trim()}" — use this to understand who/what is actually in the clip (e.g. a specific person's name, a relationship, context the frames alone can't show), but don't just repeat it verbatim as the caption.\n`
@@ -8309,8 +8341,9 @@ export const scanAgentDrivePhotos = createServerFn({ method: "POST" })
       );
 
       let heicFallbackCount = 0;
+      const tieInPlan = await loadTieInPlan(data.agentId, getAgentProfession(agent?.voice_answers));
       const results = await Promise.all(
-        toProcess.map(async (f): Promise<PhotoScanSuggestion | null> => {
+        toProcess.map(async (f, tieInIndex): Promise<PhotoScanSuggestion | null> => {
           try {
             const isHeic = isHeicDriveFile(f);
             let arrayBuffer: ArrayBuffer;
@@ -8346,6 +8379,8 @@ export const scanAgentDrivePhotos = createServerFn({ method: "POST" })
               undefined,
               undefined,
               getAgentProfession(agent?.voice_answers),
+              tieInPlan,
+              tieInIndex,
             );
             if (!caption) return null;
             const { description, suggestedPost, textOverlaySuggestions } = caption;
@@ -8498,8 +8533,9 @@ export const scanAgentLibraryPhotos = createServerFn({ method: "POST" })
       maxPhotos,
     );
 
+    const tieInPlan = await loadTieInPlan(data.agentId, getAgentProfession(agent?.voice_answers));
     const results = await Promise.all(
-      toProcess.map(async (p): Promise<PhotoScanSuggestion | null> => {
+      toProcess.map(async (p, tieInIndex): Promise<PhotoScanSuggestion | null> => {
         try {
           const imgRes = await fetch(p.url!);
           if (!imgRes.ok) return null;
@@ -8519,6 +8555,8 @@ export const scanAgentLibraryPhotos = createServerFn({ method: "POST" })
             undefined,
             undefined,
             getAgentProfession(agent?.voice_answers),
+            tieInPlan,
+            tieInIndex,
           );
           if (!caption) return null;
           return {
@@ -8700,6 +8738,7 @@ export const scanMediaLibraryForMonth = createServerFn({ method: "POST" })
       const excludedAlreadyAttached = eligibleBeforeDedup.filter((p) => excludeIds.has(p.id)).length;
       const pool = eligibleBeforeDedup.filter((p) => !excludeIds.has(p.id)).slice(0, poolSize);
 
+      const tieInPlan = await loadTieInPlan(data.agentId, getAgentProfession(agent.voice_answers));
       type Scanned = {
         id: string;
         url: string;
@@ -8713,7 +8752,7 @@ export const scanMediaLibraryForMonth = createServerFn({ method: "POST" })
       let unsupportedFormatSkipped = 0;
       const scanned = (
         await Promise.all(
-          pool.map(async (p): Promise<Scanned | null> => {
+          pool.map(async (p, tieInIndex): Promise<Scanned | null> => {
             try {
               const imgRes = await fetch(p.url!);
               if (!imgRes.ok) return null;
@@ -8742,6 +8781,8 @@ export const scanMediaLibraryForMonth = createServerFn({ method: "POST" })
                 contentTone,
                 reNodBudgetRemaining,
                 getAgentProfession(agent.voice_answers),
+                tieInPlan,
+                tieInIndex,
               );
               if (!caption) return null;
               return {
@@ -9047,6 +9088,9 @@ export const captionVideoFrames = createServerFn({ method: "POST" })
         agentNotes,
         getAgentProfession(agent?.voice_answers),
         previous,
+        await loadTieInPlan(data.agentId, getAgentProfession(agent?.voice_answers)),
+        // A rescan must land on a different reminder than the one rejected.
+        previous ? 1 + (Date.now() % 5) : 0,
       );
       if (!caption) throw new Error("No usable caption came back for this video — try again.");
       return caption;
@@ -9884,7 +9928,26 @@ export const pickMonthlyCarouselCandidates = createServerFn({ method: "POST" })
         .filter(Boolean)
         .join("\n");
 
+      // Each carousel gets its own subject from the same rotating list the
+      // captions use, so two carousels never teach the same thing.
+      const carouselPlan = await loadTieInPlan(data.agentId, profession);
+      const carouselAudience = carouselPlan.audience;
+      const carouselVariety =
+        (carouselAudience
+          ? `Give each carousel a different subject, in this order of preference (take the first that honestly suits the photo you picked, and never use one subject twice):\n` +
+            Array.from({ length: wanted + 3 }, (_, i) => tieInForPosition(carouselAudience, `${data.agentId}:carousel`, carouselPlan.startAt + i))
+              .map((a, i) => `${i + 1}. ${a.label}: ${a.guide}`)
+              .join("\n") +
+            "\nNever invent a statistic, price, rate, client or sale.\n\n"
+          : "") +
+        (carouselPlan.recentCaptions.length
+          ? "ALREADY WRITTEN FOR THIS PERSON RECENTLY. Do not repeat the subject, opening move or closing line of any of these:\n" +
+            carouselPlan.recentCaptions.map((c, i) => `${i + 1}. ${c}`).join("\n") +
+            "\n\n"
+          : "");
+
       const prompt =
+        (expertWriterRole(carouselAudience, profession)) +
         `You're choosing which of ${personLabel}'s own photos will become this month's Instagram/Facebook CAROUSELS — a single photo repeated behind 4-6 slides, with only the on-image text changing each slide (a tip list, a short step-by-step, a myth-vs-fact, "signs you need an agent," that kind of thing).\n\n` +
         `This format works best when a photo's content supports breaking one idea into several distinct points. Favor those photos. When no photo is a perfect fit, still choose the strongest ones and build the carousel around an idea that honestly suits what the photo shows.\n\n` +
         `VOICE DNA:\n${voiceDna ?? "Warm, authentic, conversational. Sounds like a real person."}\n\n` +
@@ -9892,6 +9955,7 @@ export const pickMonthlyCarouselCandidates = createServerFn({ method: "POST" })
         `You're looking at ${pool.length} numbered photos, in order, for ${agentCity ?? "their market"}.\n${photoNotes}\n\n` +
         `Pick exactly ${wanted} of these photos, the ${wanted} best suited to the carousel treatment. Every month needs ${wanted}, so never return fewer. For each one you pick, write its full carousel: an overall post caption (1-3 sentences, same voice/rules as any other post: no hyphens, no corporate language, no AI-tell phrases) and 4-6 short slide lines.\n\n` +
         `${CAROUSEL_STRUCTURE_INSTRUCTION}\n\n` +
+        carouselVariety +
         (learnedFeedback ?? "") +
         EMOTIONAL_INTELLIGENCE_CHECK +
         `\n\nRespond with ONLY raw JSON, no markdown fences, no commentary, in exactly this shape:\n` +
@@ -10102,6 +10166,9 @@ export const regeneratePhotoScanCaption = createServerFn({ method: "POST" })
       contentTone,
       reNodBudgetRemaining,
       getAgentProfession(agent?.voice_answers),
+      await loadTieInPlan(post.agent_id, getAgentProfession(agent?.voice_answers)),
+      // A rescan must land on a different reminder than the one rejected.
+      1 + (Date.now() % 5),
     );
     if (!caption) throw new Error("Claude didn't return a usable caption for this photo — try again.");
 

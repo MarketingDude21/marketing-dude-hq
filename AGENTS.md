@@ -48,3 +48,4 @@
 - Carousel replacement uses carouselConceptInput/carouselReplacementInput and replaceCarouselMetadata; selected source IDs are agent-owned photos and all slides change in one save. Why: whole-carousel rescans preserve calendar placement and cannot silently overwrite a changed slide count.
 - Reel frames use reelOutputSize (reel-output-size.ts): video service caps at 1080p.
 - Reel vs post: isReelPost (reel-kind.ts), by how it was made, never its current media.
+- Caption work reminders come from src/lib/real-estate-tie-ins.ts (angle list, per-client rotation, recent captions via loadTieInPlan); never write an open-ended "work in a nod" prompt. Why: unguided, every post lands on the same tie-in.

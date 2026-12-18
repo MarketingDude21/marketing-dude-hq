@@ -31,7 +31,7 @@
 - Email photos use emailPhotos in marketing.ts, email-photo-plan.ts and photosByLine; web picks pass shopOrStockPhoto. Why: consistent placement, no shop/stock images.
 - Content Creator offers all four email types to every profession (contentCreatorEmailRole); only the monthly run uses monthlyEmailAudience.
 - Local Letter photos: local-letter-photos.server.ts (Commons first, Firecrawl fallback); keep credit, license and rights warnings everywhere they show.
-- The email "Local Photos" picker (src/components/LocalPhotoSearch.tsx) searches through searchLocalPhotos and saves through normalizePickedPhoto; the server decides whether reuse rights are verified. Why: a browser-supplied "free to use" flag must not be trusted.
+- The email "Local Photos" picker (LocalPhotoSearch.tsx) searches via searchLocalPhotos and saves via normalizePickedPhoto; the server decides whether reuse rights are verified. Why: never trust a browser "free to use" flag.
 - Rescan on a post or reel writes words only (rescanPostUpdate, rescanAvoidNote in rescan-concept.ts): never changes attached media, and passes the rejected caption and on-screen text to the writer. Why: same media, different concept.
 
 - Review emails use photosByLine + EmailInlinePhoto.

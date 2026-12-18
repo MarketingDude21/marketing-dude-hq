@@ -2,6 +2,7 @@ import { createServerFn } from "@tanstack/react-start";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import { callClaude } from "@/lib/marketing";
+import { assertActiveAccount } from "@/lib/account-access.server";
 import {
   PRIMARY_REVIEW_LISTS,
   buildMissingAddressCsv,
@@ -131,7 +132,9 @@ export const getSoiAccess = createServerFn({ method: "GET" })
     const email = (context.claims as { email?: string } | undefined)?.email;
     if (!email) return { role: "none" };
     const admin = getSoiAdminClient();
-    return resolveAccessForEmail(admin, email);
+    const access = await resolveAccessForEmail(admin, email);
+    if (access.role === "client") await assertActiveAccount(context.userId);
+    return access;
   });
 
 // Added 2026-11-25 for the challenge onboarding gate (Step 3 — Build Your
@@ -177,6 +180,7 @@ export const provisionSoiClient = createServerFn({ method: "POST" })
   .handler(async ({ context }): Promise<SoiAccess> => {
     const email = (context.claims as { email?: string } | undefined)?.email;
     if (!email) return { role: "none" };
+    await assertActiveAccount(context.userId);
     const admin = getSoiAdminClient();
 
     // Re-check fresh, right before creating anything - never provision over
@@ -362,7 +366,7 @@ export const resolveSoiClientEmail = createServerFn({ method: "GET" })
   .handler(async ({ context, data }): Promise<{ email: string | null }> => {
     const admin = getSoiAdminClient();
     const email = (context.claims as { email?: string } | undefined)?.email;
-    await requireClientAccess(admin, email, data.clientId);
+    await requireClientAccess(admin, email, context.userId, data.clientId);
     const { data: accessRow } = await admin
       .from("client_access")
       .select("user_id")
@@ -398,12 +402,16 @@ export const listSoiClients = createServerFn({ method: "GET" })
 async function requireClientAccess(
   admin: SupabaseClient,
   email: string | undefined,
+  userId: string,
   requestedClientId: string,
 ): Promise<void> {
   if (!email) throw new Error("Not authenticated");
   const access = await resolveAccessForEmail(admin, email);
   if (access.role === "team") return;
-  if (access.role === "client" && access.clientId === requestedClientId) return;
+  if (access.role === "client" && access.clientId === requestedClientId) {
+    await assertActiveAccount(userId);
+    return;
+  }
   throw new Error("Not authorized for this client");
 }
 
@@ -413,7 +421,7 @@ export const listSoiUploads = createServerFn({ method: "GET" })
   .handler(async ({ data, context }) => {
     const admin = getSoiAdminClient();
     const email = (context.claims as { email?: string } | undefined)?.email;
-    await requireClientAccess(admin, email, data.clientId);
+    await requireClientAccess(admin, email, context.userId, data.clientId);
     const { data: uploads, error } = await admin
       .from("uploads")
       .select("id, file_name, source_label, status, row_count, error_message, created_at")
@@ -432,7 +440,7 @@ export const uploadSoiFile = createServerFn({ method: "POST" })
   .handler(async ({ data, context }) => {
     const admin = getSoiAdminClient();
     const email = (context.claims as { email?: string } | undefined)?.email;
-    await requireClientAccess(admin, email, data.clientId);
+    await requireClientAccess(admin, email, context.userId, data.clientId);
 
     // Calls the SAME upload-file Edge Function that's been running this
     // app in production - not a reimplementation, the real thing.
@@ -464,7 +472,7 @@ export const deleteSoiUpload = createServerFn({ method: "POST" })
   .handler(async ({ data, context }) => {
     const admin = getSoiAdminClient();
     const email = (context.claims as { email?: string } | undefined)?.email;
-    await requireClientAccess(admin, email, data.clientId);
+    await requireClientAccess(admin, email, context.userId, data.clientId);
 
     // Same behavior as the original delete-upload function (remove Storage
     // file(s) + the uploads row) - reimplemented directly here rather than
@@ -541,7 +549,7 @@ export const saveAppendDataStaging = createServerFn({ method: "POST" })
   .handler(async ({ data, context }) => {
     const admin = getSoiAdminClient();
     const email = (context.claims as { email?: string } | undefined)?.email;
-    await requireClientAccess(admin, email, data.clientId);
+    await requireClientAccess(admin, email, context.userId, data.clientId);
 
     const payload = JSON.stringify({ fileName: data.fileName, rows: data.rows });
     const { error } = await admin.storage.from("uploads").upload(appendDataStagingPath(data.clientId), payload, {
@@ -569,7 +577,7 @@ export const getAppendDataStaging = createServerFn({ method: "GET" })
     }): Promise<{ fileName: string; rows: DatazappRawRow[]; checkedRowIndexes: number[] | null } | null> => {
       const admin = getSoiAdminClient();
       const email = (context.claims as { email?: string } | undefined)?.email;
-      await requireClientAccess(admin, email, data.clientId);
+      await requireClientAccess(admin, email, context.userId, data.clientId);
 
       const { data: file, error } = await admin.storage.from("uploads").download(appendDataStagingPath(data.clientId));
       if (error) {
@@ -620,7 +628,7 @@ export const saveAppendDataCheckedRows = createServerFn({ method: "POST" })
   .handler(async ({ data, context }) => {
     const admin = getSoiAdminClient();
     const email = (context.claims as { email?: string } | undefined)?.email;
-    await requireClientAccess(admin, email, data.clientId);
+    await requireClientAccess(admin, email, context.userId, data.clientId);
 
     const payload = JSON.stringify({ checkedRowIndexes: data.checkedRowIndexes });
     const { error } = await admin.storage.from("uploads").upload(appendDataCheckedPath(data.clientId), payload, {
@@ -643,7 +651,7 @@ export const clearAppendDataStaging = createServerFn({ method: "POST" })
   .handler(async ({ data, context }) => {
     const admin = getSoiAdminClient();
     const email = (context.claims as { email?: string } | undefined)?.email;
-    await requireClientAccess(admin, email, data.clientId);
+    await requireClientAccess(admin, email, context.userId, data.clientId);
 
     await admin.storage
       .from("uploads")
@@ -665,7 +673,7 @@ export const resetSoiDatabase = createServerFn({ method: "POST" })
   .handler(async ({ data, context }) => {
     const admin = getSoiAdminClient();
     const email = (context.claims as { email?: string } | undefined)?.email;
-    await requireClientAccess(admin, email, data.clientId);
+    await requireClientAccess(admin, email, context.userId, data.clientId);
 
     // 1. Remove every uploaded file's Storage object(s) + row - same cleanup
     // deleteSoiUpload above already does one file at a time.
@@ -759,7 +767,7 @@ export const processSoiUploads = createServerFn({ method: "POST" })
   .handler(async ({ data, context }): Promise<ProcessUploadReport> => {
     const admin = getSoiAdminClient();
     const email = (context.claims as { email?: string } | undefined)?.email;
-    await requireClientAccess(admin, email, data.clientId);
+    await requireClientAccess(admin, email, context.userId, data.clientId);
     return runProcessUpload(data.clientId);
   });
 
@@ -792,7 +800,7 @@ export const getSoiHubCounts = createServerFn({ method: "GET" })
   .handler(async ({ data, context }) => {
     const admin = getSoiAdminClient();
     const email = (context.claims as { email?: string } | undefined)?.email;
-    await requireClientAccess(admin, email, data.clientId);
+    await requireClientAccess(admin, email, context.userId, data.clientId);
 
     const counts: Record<string, number> = {};
     for (const list of HUB_LISTS) {
@@ -969,7 +977,7 @@ export const getSoiReviewCandidates = createServerFn({ method: "GET" })
   .handler(async ({ data, context }) => {
     const admin = getSoiAdminClient();
     const email = (context.claims as { email?: string } | undefined)?.email;
-    await requireClientAccess(admin, email, data.clientId);
+    await requireClientAccess(admin, email, context.userId, data.clientId);
 
     return fetchContactsWithFlags(admin, data.clientId, data.listAssignment, "primary");
   });
@@ -991,7 +999,7 @@ export const getSoiListView = createServerFn({ method: "GET" })
   .handler(async ({ data, context }): Promise<SoiContactRow[]> => {
     const admin = getSoiAdminClient();
     const email = (context.claims as { email?: string } | undefined)?.email;
-    await requireClientAccess(admin, email, data.clientId);
+    await requireClientAccess(admin, email, context.userId, data.clientId);
 
     if (data.view === "combine_marketable") return fetchFinalMarketableContacts(admin, data.clientId);
 
@@ -1026,7 +1034,7 @@ export const setSoiReviewFlag = createServerFn({ method: "POST" })
   .handler(async ({ data, context }) => {
     const admin = getSoiAdminClient();
     const email = (context.claims as { email?: string } | undefined)?.email;
-    await requireClientAccess(admin, email, data.clientId);
+    await requireClientAccess(admin, email, context.userId, data.clientId);
 
     // Confirm the contact actually belongs to this client before writing -
     // review_flags itself has no client_id column (it's keyed off
@@ -1086,7 +1094,7 @@ export const updateReviewContact = createServerFn({ method: "POST" })
   .handler(async ({ data, context }) => {
     const admin = getSoiAdminClient();
     const email = (context.claims as { email?: string } | undefined)?.email;
-    await requireClientAccess(admin, email, data.clientId);
+    await requireClientAccess(admin, email, context.userId, data.clientId);
 
     // Scoped to both the contact id AND this client - never trust contactId
     // alone, same boundary setSoiReviewFlag enforces just above.
@@ -1105,7 +1113,7 @@ export const exportSoiList = createServerFn({ method: "POST" })
   .handler(async ({ data, context }) => {
     const admin = getSoiAdminClient();
     const email = (context.claims as { email?: string } | undefined)?.email;
-    await requireClientAccess(admin, email, data.clientId);
+    await requireClientAccess(admin, email, context.userId, data.clientId);
 
     const url = process.env["SOI_SUPABASE_URL"];
     const serviceKey = process.env["SOI_SUPABASE_SERVICE_ROLE_KEY"];
@@ -1653,7 +1661,7 @@ export const previewDatazappAppend = createServerFn({ method: "POST" })
     const email = (context.claims as { email?: string } | undefined)?.email;
     // Still gated behind normal client access, same as every other
     // SOI-builder function - just no longer reads anything from `contacts`.
-    await requireClientAccess(admin, email, data.clientId);
+    await requireClientAccess(admin, email, context.userId, data.clientId);
 
     const results = data.rows.map((row) => matchDatazappRow(row));
 
@@ -1892,7 +1900,7 @@ export const finalizeDatazappAppend = createServerFn({ method: "POST" })
   .handler(async ({ data, context }) => {
     const admin = getSoiAdminClient();
     const email = (context.claims as { email?: string } | undefined)?.email;
-    await requireClientAccess(admin, email, data.clientId);
+    await requireClientAccess(admin, email, context.userId, data.clientId);
 
     const results = data.rows.map((row) => matchDatazappRow(row));
     const included = new Set(data.includedRowIndexes);
@@ -1969,7 +1977,7 @@ export const previewDatazappEmailList = createServerFn({ method: "POST" })
   .handler(async ({ data, context }) => {
     const admin = getSoiAdminClient();
     const email = (context.claims as { email?: string } | undefined)?.email;
-    await requireClientAccess(admin, email, data.clientId);
+    await requireClientAccess(admin, email, context.userId, data.clientId);
 
     const results = data.rows.map((row) => matchDatazappRow(row));
     const kept = new Set(data.keptRowIndexes);
@@ -2031,7 +2039,7 @@ export const finalizeDatazappEmailList = createServerFn({ method: "POST" })
   .handler(async ({ data, context }) => {
     const admin = getSoiAdminClient();
     const email = (context.claims as { email?: string } | undefined)?.email;
-    await requireClientAccess(admin, email, data.clientId);
+    await requireClientAccess(admin, email, context.userId, data.clientId);
 
     const results = data.rows.map((row) => matchDatazappRow(row));
     const included = new Set(data.includedRowIndexes);
@@ -2182,7 +2190,7 @@ export const getMailingAddressGap = createServerFn({ method: "GET" })
   .handler(async ({ data, context }) => {
     const admin = getSoiAdminClient();
     const email = (context.claims as { email?: string } | undefined)?.email;
-    await requireClientAccess(admin, email, data.clientId);
+    await requireClientAccess(admin, email, context.userId, data.clientId);
     const all = await fetchFinalMarketableContacts(admin, data.clientId);
     return { total: all.length, missing: all.filter((c) => !hasMailingAddress(c)).length };
   });
@@ -2198,7 +2206,7 @@ export const exportSoiListLocal = createServerFn({ method: "POST" })
   .handler(async ({ data, context }) => {
     const admin = getSoiAdminClient();
     const email = (context.claims as { email?: string } | undefined)?.email;
-    await requireClientAccess(admin, email, data.clientId);
+    await requireClientAccess(admin, email, context.userId, data.clientId);
 
     const stamp = new Date().toISOString().slice(0, 10);
 
@@ -2807,7 +2815,7 @@ export const recoverPhonesFromNotesForClient = createServerFn({ method: "POST" }
   .handler(async ({ data, context }): Promise<{ scanned: number; recovered: number }> => {
     const admin = getSoiAdminClient();
     const email = (context.claims as { email?: string } | undefined)?.email;
-    await requireClientAccess(admin, email, data.clientId);
+    await requireClientAccess(admin, email, context.userId, data.clientId);
 
     const existing = await fetchAllContactsForClient(admin, data.clientId);
     const items = existing.map((c) => ({

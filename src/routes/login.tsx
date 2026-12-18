@@ -249,7 +249,7 @@ function LoginPage() {
             </p>
           )}
 
-          <p className="mt-5 text-center text-sm text-muted-foreground">$149/month · cancel anytime</p>
+          <p className="mt-5 text-center text-sm text-muted-foreground">$197 30-day challenge · then choose your plan</p>
         </div>
       </div>
     </div>

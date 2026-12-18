@@ -95,6 +95,18 @@ export const Route = createFileRoute("/api/public/sso/exchange")({
           const user = matches[0];
           if (!user || !user.email_confirmed_at || !user.email) return done(404, "user_not_found");
 
+          // A valid Sweet Assist signature is the trusted signal for permanent
+          // partnership access. Public sign-up metadata is never trusted for billing.
+          const { error: accessErr } = await supabaseAdmin
+            .from("agents")
+            .update({
+              subscription_status: "sweet_assist",
+              subscription_plan: "sweet_assist",
+              challenge_started_at: null,
+            })
+            .eq("id", user.id);
+          if (accessErr) throw accessErr;
+
           // 7. One-time link; generateLink does not send email.
           const { data: link, error: linkErr } = await supabaseAdmin.auth.admin.generateLink({
             type: "magiclink",

@@ -39,6 +39,7 @@ import { restoreContractions, stripQuotesKeepApostrophes } from "@/lib/overlay-t
 import { CLAUDE_NO_PRETHINKING, claudeTokenBudget, parseMonthInfo, resumableContent } from "@/lib/claude-options";
 import { chosenOnly } from "@/lib/creator-media";
 import { EDUCATIONAL_VIDEO_TEMPLATE, LOCAL_DEVELOPMENT_VIDEO_TEMPLATE, nationalNewsVideoDirection, videoResearchResult, withMonthlyVideoScripts } from "@/lib/monthly-video-scripts";
+import { accountAccess, accountLockMessage, type AccountAccess } from "@/lib/account-access";
 
 // ============================================================================
 // Monthly Marketing — native integration
@@ -69,7 +70,9 @@ import { EDUCATIONAL_VIDEO_TEMPLATE, LOCAL_DEVELOPMENT_VIDEO_TEMPLATE, nationalN
 // ============================================================================
 
 export type MarketingAccess =
-  { role: "admin" } | { role: "agent"; agentId: string; agentName: string } | { role: "none" };
+  | { role: "admin" }
+  | { role: "agent"; agentId: string; agentName: string; account: AccountAccess }
+  | { role: "none" };
 
 async function resolveAccess(userId: string, email: string | undefined): Promise<MarketingAccess> {
   const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
@@ -83,9 +86,18 @@ async function resolveAccess(userId: string, email: string | undefined): Promise
     if (allow) return { role: "admin" };
   }
 
-  const { data: agent } = await supabaseAdmin.from("agents").select("id, full_name").eq("id", userId).maybeSingle();
+  const { data: agent } = await supabaseAdmin
+    .from("agents")
+    .select("id, full_name, subscription_status, subscription_plan, challenge_started_at")
+    .eq("id", userId)
+    .maybeSingle();
   if (agent) {
-    return { role: "agent", agentId: agent.id, agentName: agent.full_name ?? "Your account" };
+    return {
+      role: "agent",
+      agentId: agent.id,
+      agentName: agent.full_name ?? "Your account",
+      account: accountAccess(agent),
+    };
   }
 
   return { role: "none" };
@@ -117,7 +129,7 @@ export const listMarketingAgents = createServerFn({ method: "GET" })
     // from the one that's actually in use.
     const { data, error } = await supabaseAdmin
       .from("agents")
-      .select("id, full_name, market_area, email, voice_summary")
+      .select("id, full_name, market_area, email, voice_summary, subscription_status, subscription_plan, challenge_started_at")
       .order("full_name", { ascending: true });
     if (error) throw new Error(supabaseErrorMessage(error, "Something went wrong saving this."));
     return data;
@@ -327,7 +339,10 @@ export async function requireAgentAccess(
 ): Promise<void> {
   const access = await resolveAccess(userId, email);
   if (access.role === "admin") return;
-  if (access.role === "agent" && access.agentId === requestedAgentId) return;
+  if (access.role === "agent" && access.agentId === requestedAgentId) {
+    if (access.account.locked) throw new Error(accountLockMessage(access.account));
+    return;
+  }
   throw new Error("Not authorized for this agent's content");
 }
 
@@ -442,9 +457,10 @@ export const getOnboardingProgress = createServerFn({ method: "POST" })
 async function requireAnyMarketingAccess(userId: string, email: string | undefined): Promise<void> {
   const access = await resolveAccess(userId, email);
   if (access.role === "none") throw new Error("You don't have access to Monthly Marketing.");
+  if (access.role === "agent" && access.account.locked) throw new Error(accountLockMessage(access.account));
 }
 
-async function requireAdmin(userId: string, email: string | undefined): Promise<void> {
+export async function requireAdmin(userId: string, email: string | undefined): Promise<void> {
   const access = await resolveAccess(userId, email);
   if (access.role !== "admin") throw new Error("Only team members can manage the content calendar.");
 }

@@ -1,9 +1,20 @@
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
+import { useMutation } from "@tanstack/react-query";
+import { useServerFn } from "@tanstack/react-start";
 import { AppShell } from "@/components/AppShell";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/hooks/useAuth";
 import { getSuiteAssistLoginUrl } from "@/lib/suiteassist-login.functions";
+import { getMarketingAccess, listMarketingAgents, sortAgentsByLastName } from "@/lib/marketing";
+import { updateAgentAccess } from "@/lib/account-access.functions";
+import {
+  ACCESS_PLANS,
+  accountAccess,
+  accountLockMessage,
+  type AccountAccess,
+  type AccessPlan,
+} from "@/lib/account-access";
 
 export const Route = createFileRoute("/account")({
   head: () => ({
@@ -41,6 +52,21 @@ const EMPTY: Profile = {
   website: "",
 };
 
+type ClientAccessRecord = {
+  id: string;
+  name: string;
+  email: string | null;
+  access: AccountAccess;
+};
+
+type UpdateAgentAccessVariables = {
+  data: {
+    agentId: string;
+    plan: AccessPlan;
+    challengeStartedAt?: string;
+  };
+};
+
 const FIELDS: Array<[keyof Profile, string, string]> = [
   ["full_name", "Full name", "Your name"],
   ["brokerage", "Brokerage", "Your brokerage"],
@@ -55,7 +81,18 @@ function AccountPage() {
   const [profile, setProfile] = useState<Profile>(EMPTY);
   const [status, setStatus] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
-  const [plan, setPlan] = useState<string>("trial");
+  const [account, setAccount] = useState<AccountAccess | null>(null);
+  const [isAdmin, setIsAdmin] = useState(false);
+  const [clients, setClients] = useState<ClientAccessRecord[]>([]);
+  const updateAccessFn = useServerFn(updateAgentAccess);
+  const accessMutation = useMutation({
+    mutationFn: (variables: UpdateAgentAccessVariables) => updateAccessFn(variables),
+    onSuccess: (result, variables) => {
+      const agentId = variables?.data.agentId;
+      if (!agentId) return;
+      setClients((current) => current.map((client) => (client.id === agentId ? { ...client, access: result.access } : client)));
+    },
+  });
 
   // NEW (2026-09-24) — change-password state, per Mike: "User needs ability
   // to change password etc..." Separate from the profile form above so
@@ -103,7 +140,7 @@ function AccountPage() {
     let cancelled = false;
     supabase
       .from("agents")
-      .select("full_name, brokerage, market_area, phone, website, subscription_status")
+      .select("full_name, brokerage, market_area, phone, website")
       .eq("id", user.id)
       .maybeSingle()
       .then(({ data }) => {
@@ -115,7 +152,40 @@ function AccountPage() {
           phone: data.phone ?? "",
           website: data.website ?? "",
         });
-        setPlan(data.subscription_status ?? "trial");
+
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [user]);
+
+  useEffect(() => {
+    if (!user) return;
+    let cancelled = false;
+    getMarketingAccess()
+      .then(async (access) => {
+        if (cancelled) return;
+        setIsAdmin(access.role === "admin");
+        if (access.role === "agent") {
+          setAccount(access.account);
+          return;
+        }
+        if (access.role !== "admin") return;
+        const list = await listMarketingAgents();
+        if (cancelled) return;
+        setClients(
+          sortAgentsByLastName(
+            list.map((agent) => ({
+              id: agent.id,
+              name: agent.full_name ?? agent.email ?? "Unnamed client",
+              email: agent.email ?? null,
+              access: accountAccess(agent),
+            })),
+          ),
+        );
+      })
+      .catch((error) => {
+        if (!cancelled) setStatus(error instanceof Error ? error.message : "Couldn't load account access.");
       });
     return () => {
       cancelled = true;
@@ -167,7 +237,7 @@ function AccountPage() {
 
   if (!loading && !user) {
     return (
-      <AppShell>
+      <AppShell allowLocked>
         <div className="mt-16 rounded-3xl border border-border bg-glass p-8 text-center backdrop-blur-2xl">
           <h1 className="font-display text-2xl font-bold">Sign in to manage your account</h1>
           <p className="mt-2 text-sm text-muted-foreground">Your profile powers every tool in the platform.</p>
@@ -183,7 +253,7 @@ function AccountPage() {
   }
 
   return (
-    <AppShell>
+    <AppShell allowLocked>
       <h1 className="pt-2 font-display text-2xl font-bold tracking-tight">Account</h1>
       <p className="mt-1 text-sm text-muted-foreground">Your profile feeds every tool — keep it fresh.</p>
 
@@ -214,16 +284,7 @@ function AccountPage() {
         </div>
 
         <div className="flex flex-col gap-5">
-          <div className="rounded-3xl border border-border bg-glass p-6 backdrop-blur-2xl">
-            <h2 className="font-display text-lg font-semibold">Subscription</h2>
-            <div className="mt-4 flex items-center justify-between rounded-xl bg-secondary px-4 py-3">
-              <span className="text-sm capitalize text-foreground/70">
-                {plan === "active" ? "Pro plan" : `${plan} plan`}
-              </span>
-              <span className="font-display text-sm font-bold">$149/mo</span>
-            </div>
-            <p className="mt-3 text-xs text-muted-foreground">Billing management arrives with payments setup.</p>
-          </div>
+          <AccessSummary account={account} isAdmin={isAdmin} />
 
           <div className="rounded-3xl border border-border bg-glass p-6 backdrop-blur-2xl">
             <h2 className="font-display text-lg font-semibold">Your CRM</h2>
@@ -295,6 +356,158 @@ function AccountPage() {
           </div>
         </div>
       </div>
+
+      {isAdmin && (
+        <section className="mt-6 rounded-3xl border border-border bg-glass p-6 backdrop-blur-2xl">
+          <h2 className="font-display text-lg font-semibold">Client access</h2>
+          <p className="mt-1 text-sm text-muted-foreground">
+            After you confirm billing in Stripe, activate the client's plan here. Challenge accounts lock automatically
+            at the end of day 30.
+          </p>
+          {accessMutation.error instanceof Error && (
+            <p className="mt-4 rounded-xl bg-destructive/10 px-4 py-3 text-sm text-destructive">
+              {accessMutation.error.message}
+            </p>
+          )}
+          {accessMutation.isSuccess && <p className="mt-4 text-sm text-primary">Client access updated.</p>}
+          <div className="mt-5 space-y-3">
+            {clients.map((client) => (
+              <ClientAccessRow
+                key={`${client.id}-${client.access.status}-${client.access.plan}-${client.access.challengeStartedAt}`}
+                client={client}
+                saving={accessMutation.isPending && accessMutation.variables?.data.agentId === client.id}
+                onSave={(plan, challengeStartedAt) => {
+                  accessMutation.mutate({
+                    data:
+                      plan === "challenge"
+                        ? { agentId: client.id, plan, challengeStartedAt }
+                        : { agentId: client.id, plan },
+                  });
+                }}
+              />
+            ))}
+          </div>
+        </section>
+      )}
     </AppShell>
+  );
+}
+
+function AccessSummary({ account, isAdmin }: { account: AccountAccess | null; isAdmin: boolean }) {
+  return (
+    <div className="rounded-3xl border border-border bg-glass p-6 backdrop-blur-2xl">
+      <h2 className="font-display text-lg font-semibold">Access & plan</h2>
+      {account ? (
+        <>
+          <div className="mt-4 flex items-center justify-between gap-4 rounded-xl bg-secondary px-4 py-3">
+            <span className="text-sm font-medium text-foreground/80">{account.label}</span>
+            {account.priceLabel && <span className="text-right font-display text-sm font-bold">{account.priceLabel}</span>}
+          </div>
+          {account.plan === "challenge" && !account.locked && (
+            <div className="mt-3 rounded-xl border border-primary/30 bg-primary/5 px-4 py-3">
+              <p className="text-sm font-semibold text-primary">
+                {account.daysRemaining ?? 0} {account.daysRemaining === 1 ? "day" : "days"} remaining
+              </p>
+              {account.challengeEndsAt && (
+                <p className="mt-1 text-xs text-muted-foreground">
+                  Access ends {new Intl.DateTimeFormat("en", { dateStyle: "long" }).format(new Date(account.challengeEndsAt))}.
+                </p>
+              )}
+            </div>
+          )}
+          {account.locked ? (
+            <p className="mt-3 text-sm text-destructive">{accountLockMessage(account)}</p>
+          ) : (
+            <p className="mt-3 text-xs text-muted-foreground">
+              Your access is active. Plan changes are handled directly with Your Marketing Dude.
+            </p>
+          )}
+          {account.locked && (
+            <a
+              href="mailto:mike@yourmarketingdude.com?subject=Activate%20my%20Your%20Marketing%20Dude%20plan"
+              className="mt-4 inline-block rounded-full bg-primary px-5 py-2.5 text-sm font-semibold text-primary-foreground"
+            >
+              Contact Mike about a plan
+            </a>
+          )}
+        </>
+      ) : (
+        <p className="mt-3 text-sm text-muted-foreground">
+          {isAdmin ? "You have team access. Manage each client's plan below." : "Loading your plan…"}
+        </p>
+      )}
+    </div>
+  );
+}
+
+function ClientAccessRow({
+  client,
+  saving,
+  onSave,
+}: {
+  client: ClientAccessRecord;
+  saving: boolean;
+  onSave: (plan: AccessPlan, challengeStartedAt: string) => void;
+}) {
+  const [plan, setPlan] = useState<AccessPlan>(client.access.plan);
+  const [challengeStartedAt, setChallengeStartedAt] = useState(
+    client.access.challengeStartedAt?.slice(0, 10) ?? new Date().toISOString().slice(0, 10),
+  );
+
+  return (
+    <div
+      data-testid={`client-access-${client.id}`}
+      className="grid gap-4 rounded-2xl border border-border bg-secondary/40 p-4 lg:grid-cols-[minmax(0,1fr)_220px_180px_auto] lg:items-end"
+    >
+      <div className="min-w-0">
+        <h3 className="truncate text-sm font-semibold">{client.name}</h3>
+        {client.email && <p className="truncate text-xs text-muted-foreground">{client.email}</p>}
+        <p className="mt-1 text-xs text-muted-foreground">
+          {client.access.locked
+            ? "Locked"
+            : client.access.plan === "challenge"
+              ? `${client.access.daysRemaining ?? 0} days remaining`
+              : `${client.access.label} · active`}
+        </p>
+      </div>
+      <label className="block">
+        <span className="text-xs font-medium text-muted-foreground">Access plan</span>
+        <select
+          value={plan}
+          onChange={(event) => setPlan(event.target.value as AccessPlan)}
+          className="mt-1.5 w-full rounded-xl border border-border bg-muted px-3 py-2.5 text-sm outline-none ring-ring focus:ring-2"
+        >
+          {ACCESS_PLANS.map((option) => (
+            <option key={option.id} value={option.id}>
+              {option.label}{option.priceLabel ? ` · ${option.priceLabel}` : ""}
+            </option>
+          ))}
+        </select>
+      </label>
+      {plan === "challenge" ? (
+        <label className="block">
+          <span className="text-xs font-medium text-muted-foreground">Challenge start</span>
+          <input
+            type="date"
+            required
+            value={challengeStartedAt}
+            onChange={(event) => setChallengeStartedAt(event.target.value)}
+            className="mt-1.5 w-full rounded-xl border border-border bg-muted px-3 py-2.5 text-sm outline-none ring-ring focus:ring-2"
+          />
+        </label>
+      ) : (
+        <p className="pb-2 text-xs text-muted-foreground">
+          {plan === "locked" ? "Locked until you choose another plan." : "No expiration while this plan stays active."}
+        </p>
+      )}
+      <button
+        type="button"
+        disabled={saving || (plan === "challenge" && !challengeStartedAt)}
+        onClick={() => onSave(plan, challengeStartedAt)}
+        className="rounded-xl bg-primary px-4 py-2.5 text-sm font-semibold text-primary-foreground disabled:opacity-60"
+      >
+        {saving ? "Saving…" : "Save access"}
+      </button>
+    </div>
   );
 }

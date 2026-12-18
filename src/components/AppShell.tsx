@@ -3,6 +3,7 @@ import { createContext, useContext, useEffect, useState, type ReactNode } from "
 import { useAuth } from "@/hooks/useAuth";
 import { Sparkles, Calendar, MessagesSquare, Image, UserCircle, Lock, ListChecks } from "lucide-react";
 import { getMarketingAccess, getOnboardingProgress, type OnboardingProgress } from "@/lib/marketing";
+import { ACCESS_PLANS, accountLockMessage, type AccountAccess } from "@/lib/account-access";
 // Real logo asset (2026-09-23) — restores Mike's actual white "Your
 // Marketing Dude" clapperboard logo after an earlier pass accidentally
 // reverted the header to a placeholder "YM" box (see the note on BrandMark
@@ -110,8 +111,13 @@ const UNLOCKED_PROGRESS: OnboardingProgress = {
 // context instead of repeating it.
 // `ready` turns true once the check has finished (found, not an agent, or
 // failed), so a page can wait instead of briefly showing the unlocked default.
-type OnboardingContextValue = { agentId: string | null; progress: OnboardingProgress; ready: boolean };
-const UNLOCKED_CONTEXT: OnboardingContextValue = { agentId: null, progress: UNLOCKED_PROGRESS, ready: false };
+type OnboardingContextValue = {
+  agentId: string | null;
+  progress: OnboardingProgress;
+  ready: boolean;
+  account: AccountAccess | null;
+};
+const UNLOCKED_CONTEXT: OnboardingContextValue = { agentId: null, progress: UNLOCKED_PROGRESS, ready: false, account: null };
 const UNLOCKED_READY: OnboardingContextValue = { ...UNLOCKED_CONTEXT, ready: true };
 const OnboardingProgressContext = createContext<OnboardingContextValue>(UNLOCKED_CONTEXT);
 
@@ -131,8 +137,14 @@ function useOnboardingProgressFetch(): OnboardingContextValue {
           if (!cancelled) setState(UNLOCKED_READY);
           return;
         }
+        if (access.account.locked) {
+          if (!cancelled) {
+            setState({ agentId: access.agentId, progress: UNLOCKED_PROGRESS, ready: true, account: access.account });
+          }
+          return;
+        }
         const p = await getOnboardingProgress({ data: { agentId: access.agentId } });
-        if (!cancelled) setState({ agentId: access.agentId, progress: p, ready: true });
+        if (!cancelled) setState({ agentId: access.agentId, progress: p, ready: true, account: access.account });
       })
       .catch(() => {
         if (!cancelled) setState(UNLOCKED_READY);
@@ -186,11 +198,81 @@ export function AmbientBackground() {
   );
 }
 
-export function AppShell({ children }: { children?: ReactNode }) {
+function LockedAccountScreen({ access, onSignOut }: { access: AccountAccess; onSignOut: () => Promise<void> }) {
+  const paidPlans = ACCESS_PLANS.filter((plan) => ["diy", "done_for_you", "video_ads"].includes(plan.id));
+  return (
+    <div className="relative min-h-screen w-full overflow-hidden bg-background text-foreground">
+      <AmbientBackground />
+      <main className="relative z-10 mx-auto flex min-h-screen max-w-3xl flex-col items-center justify-center px-6 py-12">
+        <BrandMark size="h-16 w-auto" />
+        <div className="mt-8 w-full rounded-3xl border border-border bg-glass p-6 text-center backdrop-blur-2xl sm:p-9">
+          <div className="mx-auto flex size-14 items-center justify-center rounded-2xl bg-primary/15 text-primary">
+            <Lock className="size-7" aria-hidden="true" />
+          </div>
+          <h1 className="mt-5 font-display text-3xl font-bold tracking-tight">
+            {access.lockReason === "manual" ? "Your account is paused" : "Your 30-day challenge has ended"}
+          </h1>
+          <p className="mx-auto mt-3 max-w-xl text-sm leading-6 text-muted-foreground">{accountLockMessage(access)}</p>
+          <p className="mt-2 text-xs text-muted-foreground">Your content and contacts are still saved.</p>
+
+          {access.lockReason !== "manual" && (
+            <div className="mt-7 grid gap-3 text-left sm:grid-cols-3">
+              {paidPlans.map((plan) => (
+                <div key={plan.id} className="rounded-2xl border border-border bg-secondary/60 p-4">
+                  <h2 className="font-display text-sm font-semibold">{plan.label}</h2>
+                  <p className="mt-1 text-lg font-bold text-primary">{plan.priceLabel}</p>
+                </div>
+              ))}
+            </div>
+          )}
+
+          <div className="mt-7 flex flex-col justify-center gap-3 sm:flex-row">
+            <a
+              href="mailto:mike@yourmarketingdude.com?subject=Activate%20my%20Your%20Marketing%20Dude%20plan"
+              className="inline-flex items-center justify-center rounded-full bg-primary px-6 py-3 text-sm font-semibold text-primary-foreground shadow-lg shadow-primary/30"
+            >
+              Contact Mike to activate my plan
+            </a>
+            <Link
+              to="/account"
+              className="inline-flex items-center justify-center rounded-full border border-border px-6 py-3 text-sm font-semibold transition-colors hover:bg-secondary"
+            >
+              View my account
+            </Link>
+          </div>
+          <button
+            type="button"
+            onClick={onSignOut}
+            className="mt-6 text-sm font-medium text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
+          >
+            Sign out
+          </button>
+        </div>
+      </main>
+    </div>
+  );
+}
+
+export function AppShell({ children, allowLocked = false }: { children?: ReactNode; allowLocked?: boolean }) {
   const navigate = useNavigate();
   const { user, signOut } = useAuth();
   const onboardingCtx = useOnboardingProgressFetch();
   const { progress } = onboardingCtx;
+
+  if (onboardingCtx.account?.locked && !allowLocked) {
+    return (
+      <OnboardingProgressContext.Provider value={onboardingCtx}>
+        <LockedAccountScreen
+          access={onboardingCtx.account}
+          onSignOut={async () => {
+            await signOut();
+            navigate({ to: "/login" });
+          }}
+        />
+      </OnboardingProgressContext.Provider>
+    );
+  }
+
   return (
     <OnboardingProgressContext.Provider value={onboardingCtx}>
       <div className="relative min-h-screen w-full overflow-hidden bg-background text-foreground">

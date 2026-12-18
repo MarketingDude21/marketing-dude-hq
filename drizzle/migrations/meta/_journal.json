@@ -43,6 +43,13 @@
       "when": 1797188225370,
       "tag": "0005_create_reel_render_jobs",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1797553479323,
+      "tag": "0006_add_challenge_access_control",
+      "breakpoints": true
     }
   ]
 }

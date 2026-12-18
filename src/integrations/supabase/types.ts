@@ -182,6 +182,7 @@ export type Database = {
       agents: {
         Row: {
           brokerage: string | null
+          challenge_started_at: string | null
           content_folders: NonNullable<Json>
           created_at: string
           drive_folder_id: string | null
@@ -197,6 +198,7 @@ export type Database = {
           phone: string | null
           photo_source: string
           review_token: string | null
+          subscription_plan: string
           subscription_status: string
           updated_at: string
           voice_answers: NonNullable<Json>
@@ -206,6 +208,7 @@ export type Database = {
         ComputedFields: never
         Insert: {
           brokerage?: string | null
+          challenge_started_at?: string | null
           content_folders?: NonNullable<Json>
           created_at?: string
           drive_folder_id?: string | null
@@ -221,6 +224,7 @@ export type Database = {
           phone?: string | null
           photo_source?: string
           review_token?: string | null
+          subscription_plan?: string
           subscription_status?: string
           updated_at?: string
           voice_answers?: NonNullable<Json>
@@ -229,6 +233,7 @@ export type Database = {
         }
         Update: {
           brokerage?: string | null
+          challenge_started_at?: string | null
           content_folders?: NonNullable<Json>
           created_at?: string
           drive_folder_id?: string | null
@@ -244,6 +249,7 @@ export type Database = {
           phone?: string | null
           photo_source?: string
           review_token?: string | null
+          subscription_plan?: string
           subscription_status?: string
           updated_at?: string
           voice_answers?: NonNullable<Json>

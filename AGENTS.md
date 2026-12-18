@@ -32,7 +32,7 @@
 - Content Creator offers all four email types to every profession (contentCreatorEmailRole); only the monthly run uses monthlyEmailAudience.
 - Local Letter photos: local-letter-photos.server.ts (Commons first, Firecrawl fallback); keep credit, license and rights warnings everywhere they show.
 - The email "Local Photos" picker (src/components/LocalPhotoSearch.tsx) searches through searchLocalPhotos and saves through normalizePickedPhoto; the server decides whether reuse rights are verified. Why: a browser-supplied "free to use" flag must not be trusted.
-- Rescan on a post or reel writes words only, through rescanPostUpdate and rescanAvoidNote in src/lib/rescan-concept.ts; it never changes the attached photo or video, and it passes the rejected caption and on-screen text to the writer. Why: rescan means "same media, different concept".
+- Rescan on a post or reel writes words only (rescanPostUpdate, rescanAvoidNote in rescan-concept.ts): never changes attached media, and passes the rejected caption and on-screen text to the writer. Why: same media, different concept.
 
 - Review emails use photosByLine + EmailInlinePhoto.
 - Content Creator scans pass the picks from CreatorMediaPicker as onlyFileIds (server narrows with chosenOnly, src/lib/creator-media.ts). Why: scan exactly what the agent picked.
@@ -43,7 +43,7 @@
 - Monthly post/Reel/carousel counts: scaledMonthlyTargets (monthly-media-plan.ts).
 
 - SOI review membership uses PRIMARY_REVIEW_LISTS/isPrimaryReviewSurvivor; Full Contact preview/export share fetchReviewedContacts, and combined preview/export share fetchFinalMarketableContacts. Why: kept contacts and counts must agree across every path.
-- Missing-mailing-address count, download and Append Data matching use hasMailingAddress, buildMissingAddressCsv, phoneMatchKey and emailMatchKey (src/lib/soi-review.ts) over fetchFinalMarketableContacts. Why: the list sent out, the count shown and the merge back must agree.
+- Missing-mailing-address count, download and Append Data matching use hasMailingAddress, buildMissingAddressCsv, phoneMatchKey and emailMatchKey (soi-review.ts) over fetchFinalMarketableContacts. Why: list, count and merge must agree.
 - Photo Reel timing uses reel-photo-timing.ts everywhere. Why: preview and delivered video must match.
 - Carousel replacement uses carouselConceptInput/carouselReplacementInput and replaceCarouselMetadata; sources are agent-owned photos and all slides change in one save. Why: keeps calendar placement, no silent overwrite.
 - Reel frames use reelOutputSize (reel-output-size.ts): video service caps at 1080p.

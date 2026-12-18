@@ -21,7 +21,7 @@
 
 - Admin-only data tables (agent_chat_messages, content_calendar_months, content_calendar_items, agent_drive_used_files) have RLS enabled with no policies (deny-by-default); all access goes through the service-role client in src/lib/marketing.ts. Do not add anon/authenticated policies or browser-side queries without revisiting this.
 - /api/public/sso/exchange verifies raw-body HMAC, locked nonce/rate tables, and service-only sso_find_auth_user(); returns generateLink, never creates users. Why: public caller authentication.
-- Sweet Assist draft sender: src/lib/sweet-assist-draft.functions.ts takes only a post id; owner email, subject and body are derived server-side and signed with HMAC. Why: browser input must never pick the recipient or content. Saved email cards share SendToSweetAssistButton, with success only on confirmed creation and no automatic retries to avoid duplicate drafts.
+- Sweet Assist draft sender (sweet-assist-draft.functions.ts) takes only a post id; recipient, subject and body are derived server-side and HMAC-signed. Saved email cards share SendToSweetAssistButton: success only on confirmed creation, no automatic retries. Why: browser input must never pick recipient or content; no duplicate drafts.
 - Carousel rescan reuses the underlying generation helper, never another server function; replacements update the existing post and preserve its metadata so edits do not consume a new quota slot or lose calendar placement.
 - Banners are drawn in the browser by src/lib/brand-banner-render.ts (one format entry per size); the image model paints background art only. Why: pixel math guarantees margins, light/dark and logo placement.
 - Client-facing writing (captions, rewrites, emails, scripts) uses writeText in caption-writer.server.ts (ChatGPT); Claude only for Voice DNA, bios, database clean-up.
@@ -45,7 +45,7 @@
 - SOI review membership uses PRIMARY_REVIEW_LISTS/isPrimaryReviewSurvivor; Full Contact preview/export share fetchReviewedContacts, and combined preview/export share fetchFinalMarketableContacts. Why: kept contacts and counts must agree across every path.
 - Missing-mailing-address count, download and Append Data matching use hasMailingAddress, buildMissingAddressCsv, phoneMatchKey and emailMatchKey (src/lib/soi-review.ts) over fetchFinalMarketableContacts. Why: the list sent out, the count shown and the merge back must agree.
 - Photo Reel timing uses reel-photo-timing.ts everywhere. Why: preview and delivered video must match.
-- Carousel replacement uses carouselConceptInput/carouselReplacementInput and replaceCarouselMetadata; selected source IDs are agent-owned photos and all slides change in one save. Why: whole-carousel rescans preserve calendar placement and cannot silently overwrite a changed slide count.
+- Carousel replacement uses carouselConceptInput/carouselReplacementInput and replaceCarouselMetadata; sources are agent-owned photos and all slides change in one save. Why: keeps calendar placement, no silent overwrite.
 - Reel frames use reelOutputSize (reel-output-size.ts): video service caps at 1080p.
 - Reel vs post: isReelPost (reel-kind.ts), by how it was made, never its current media.
-- Caption work reminders come from src/lib/real-estate-tie-ins.ts (angle list, per-client rotation, recent captions via loadTieInPlan); never write an open-ended "work in a nod" prompt. Why: unguided, every post lands on the same tie-in.
+- Caption work reminders use real-estate-tie-ins.ts (rotating angles, loadTieInPlan). Why: open-ended nods repeat.

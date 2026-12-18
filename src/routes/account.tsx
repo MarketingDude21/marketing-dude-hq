@@ -201,7 +201,15 @@ function AccountPage() {
     // admin_allowlist lookups already use, so this can never re-introduce a
     // casing mismatch on an existing agent's row.
     const cleanEmail = user.email ? user.email.trim().toLowerCase() : null;
-    const { error } = await supabase.from("agents").upsert({ id: user.id, email: cleanEmail, ...profile });
+    // Update, not upsert: clients may only change these profile fields, and
+    // an upsert also rewrites `id`, which the database refuses.
+    const fields = { email: cleanEmail, ...profile };
+    const updated = await supabase.from("agents").update(fields).eq("id", user.id).select("id");
+    let error = updated.error;
+    if (!error && (updated.data?.length ?? 0) === 0) {
+      // No profile row yet: create it.
+      error = (await supabase.from("agents").insert({ id: user.id, ...fields })).error;
+    }
     setSaving(false);
     setStatus(error ? error.message : "Profile saved.");
   };

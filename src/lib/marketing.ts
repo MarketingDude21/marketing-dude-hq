@@ -1,3 +1,4 @@
+import { isUnreadableVideoReply, UNREADABLE_VIDEO_MESSAGE } from "@/lib/video-frames";
 import { photoDurationSeconds } from "./reel-photo-timing";
 import { reelOutputSize } from "./reel-output-size";
 import type { LocalPhoto, PickedPhotoInput } from "./local-letter-photos";
@@ -8189,6 +8190,7 @@ async function captionVideoFramesInVoice(
       ? `\n\nNOTE FROM THE AGENT ABOUT THIS VIDEO: "${agentNotes.trim()}" — use this to understand who/what is actually in the clip (e.g. a specific person's name, a relationship, context the frames alone can't show), but don't just repeat it verbatim as the caption.\n`
       : "") +
     rescanAvoidNote(previous, "video") +
+    "\n\nIf the frames are black, blank or otherwise show nothing you can describe, reply with the single word UNREADABLE and nothing else. Never write a caption about not being able to see the clip." +
     "\n\nOutput format:\nDESCRIPTION: [one sentence of what's happening in the clip]\nPOST: [the social media caption]\nTEXT OVERLAYS:\n1. [short overlay line]\n2. [short overlay line]\n3. [short overlay line]";
 
   // RETRY ADDED 2026-12-02 per Mike: "tried scanning a video but it didn't
@@ -8214,6 +8216,11 @@ async function captionVideoFramesInVoice(
             ], 450);
     if (!raw) continue; // genuinely empty response — worth the one retry above
     const parsed = parseVoiceCaptionResponse(raw);
+    // The writer saw nothing in the frames: an apology must never be saved
+    // as a caption, and asking again with the same frames won't help.
+    if (isUnreadableVideoReply(raw, parsed.description, parsed.suggestedPost)) {
+      throw new Error(UNREADABLE_VIDEO_MESSAGE);
+    }
     // Same empty-caption guard as captionPhotoInVoice just above, and for the
     // identical reason — every caller here already checks `if (!caption)`,
     // but parseVoiceCaptionResponse's safe fallbacks mean that check alone
@@ -9041,7 +9048,7 @@ export const captionVideoFrames = createServerFn({ method: "POST" })
         getAgentProfession(agent?.voice_answers),
         previous,
       );
-      if (!caption) throw new Error("Claude didn't return a usable caption for this video — try again.");
+      if (!caption) throw new Error("No usable caption came back for this video — try again.");
       return caption;
     },
   );

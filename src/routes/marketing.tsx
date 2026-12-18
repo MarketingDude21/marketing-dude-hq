@@ -1,3 +1,4 @@
+import { isBlankFrame, UNREADABLE_VIDEO_MESSAGE } from "@/lib/video-frames";
 import { DEFAULT_PHOTO_DURATION_SEC, MIN_PHOTO_DURATION_SEC, MAX_PHOTO_DURATION_SEC, photoDurationSeconds } from "@/lib/reel-photo-timing";
 import { isReelPost } from "@/lib/reel-kind";
 import { EmailPhotoCredit } from "@/components/EmailPhotoCredit";
@@ -2173,6 +2174,8 @@ async function extractVideoFrames(url: string, frameCount = 5): Promise<string[]
   if (!duration || !Number.isFinite(duration)) {
     throw new Error("Couldn't read this video's length — it may still be processing or the file is corrupt.");
   }
+  // Sound decodes but the picture doesn't (iPhone HDR .MOV in Chrome).
+  if (!video.videoWidth || !video.videoHeight) throw new Error(UNREADABLE_VIDEO_MESSAGE);
 
   const maxEdge = 960; // plenty for a vision caption, keeps the payload small across several frames
   const scale = Math.min(1, maxEdge / Math.max(video.videoWidth || maxEdge, video.videoHeight || maxEdge));
@@ -2183,6 +2186,12 @@ async function extractVideoFrames(url: string, frameCount = 5): Promise<string[]
   canvas.height = height;
   const ctx = canvas.getContext("2d");
   if (!ctx) throw new Error("Couldn't prepare this video's frames to look at.");
+
+  // A tiny copy of each frame, only to tell a real picture from a blank one.
+  const probe = document.createElement("canvas");
+  probe.width = 32;
+  probe.height = 32;
+  const probeCtx = probe.getContext("2d", { willReadFrequently: true });
 
   const frames: string[] = [];
   for (let i = 0; i < frameCount; i++) {
@@ -2196,7 +2205,19 @@ async function extractVideoFrames(url: string, frameCount = 5): Promise<string[]
       video.addEventListener("seeked", onSeeked);
       video.currentTime = t;
     });
+    ctx.clearRect(0, 0, width, height);
     ctx.drawImage(video, 0, 0, width, height);
+    if (probeCtx) {
+      let blank = false;
+      try {
+        probeCtx.clearRect(0, 0, 32, 32);
+        probeCtx.drawImage(canvas, 0, 0, 32, 32);
+        blank = isBlankFrame(probeCtx.getImageData(0, 0, 32, 32).data);
+      } catch {
+        // tainted canvas: the toDataURL below reports it
+      }
+      if (blank) continue;
+    }
     // toDataURL throws SecurityError on a tainted canvas (crossOrigin
     // mismatch/missing CORS headers on the source) — surface that plainly
     // rather than a generic failure, since the fix is on the storage side,
@@ -2209,6 +2230,8 @@ async function extractVideoFrames(url: string, frameCount = 5): Promise<string[]
     }
     frames.push(dataUrl.replace(/^data:image\/jpeg;base64,/, ""));
   }
+  // Every sampled frame was blank: nothing a caption could honestly be written from.
+  if (!frames.length) throw new Error(UNREADABLE_VIDEO_MESSAGE);
   return frames;
 }
 

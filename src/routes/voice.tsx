@@ -1,5 +1,6 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
+import { DEFAULT_CONTENT_TONE, getAgentContentTone } from "@/lib/content-tone";
 // Loaded lazily inside handleContentStrategyFile (.docx/.pdf extraction is
 // rare enough, and pdfjs-dist in particular is large enough, that neither
 // belongs in the main bundle) — this top-level import is just a resolved
@@ -507,10 +508,9 @@ function VoiceWorkspace({
   // scanned-photo captions use instead of a hardcoded default (see
   // getAgentContentTone in marketing.ts). Saves immediately on click rather
   // than needing a separate Save button, since picking a pill IS the save
-  // here — nothing else on this card to batch it with. Defaults to "funny"
-  // for anyone who hasn't opened this yet, matching the old hardcoded
-  // caption behavior exactly until they actively choose otherwise.
-  const [contentTone, setContentTone] = useState<BrandBioTone>("funny");
+  // here — nothing else on this card to batch it with. Defaults to
+  // Relatable until the client explicitly chooses another tone.
+  const [contentTone, setContentTone] = useState<BrandBioTone>(DEFAULT_CONTENT_TONE);
   const [contentToneSaving, setContentToneSaving] = useState(false);
 
   // Brand Bio Writer (2026-11-13) — per Mike: "we need to create a
@@ -690,7 +690,7 @@ function VoiceWorkspace({
           setContentStrategy(stored?.contentBrandingStrategy ?? "");
           setWritingSamples(stored?.writingSamples ?? "");
           setProfession(stored?.profession ?? "");
-          setContentTone(stored?.contentTone ?? "funny");
+          setContentTone(getAgentContentTone(stored));
           setSocialHandles(stored?.socialHandles ?? EMPTY_SOCIAL_HANDLES);
           setWebsiteScan(stored?.websiteScan ?? null);
           setGraphicTagline(data.market_area ? `Real Estate Agent — ${data.market_area}` : "Real Estate Agent");

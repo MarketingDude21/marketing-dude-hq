@@ -1,4 +1,5 @@
 import { isUnreadableVideoReply, UNREADABLE_VIDEO_MESSAGE } from "@/lib/video-frames";
+import { DEFAULT_CONTENT_TONE, getAgentContentTone } from "./content-tone";
 import { expertWriterRole, recentCaptionLines, tieInAudience, tieInForPosition, tieInInstruction, type TieInPlan } from "./real-estate-tie-ins";
 import { photoDurationSeconds } from "./reel-photo-timing";
 import { reelOutputSize } from "./reel-output-size";
@@ -4368,21 +4369,8 @@ const CONTENT_TONE_DESCRIPTIONS: Record<BrandBioTone, string> = {
   relatable: "Down-to-earth, like a text to a friend — plainspoken and real, nothing performed or polished.",
 };
 
-// Reads the agent's saved Content Tone choice out of voice_answers (a
-// flexible JSONB bag — see the comment on VoiceDnaAnswers in voice-dna.ts
-// for why nothing here needed a schema migration). Falls back to "funny"
-// for any agent who hasn't opened My Brand and picked one yet — that
-// matches exactly what every scanned-photo caption already did before this
-// picker existed (captionPhotoInVoice's old hardcoded "leans playful, funny,
-// or personality-driven by default" rule), so nothing changes for an agent
-// until they actively choose a different tone.
-function getAgentContentTone(voiceAnswers: unknown): BrandBioTone {
-  if (voiceAnswers && typeof voiceAnswers === "object") {
-    const tone = (voiceAnswers as { contentTone?: unknown }).contentTone;
-    if (tone === "professional" || tone === "personable" || tone === "funny" || tone === "relatable") return tone;
-  }
-  return "funny";
-}
+// The shared content-tone helper defaults to Relatable and preserves
+// explicit client choices, matching the My Brand picker.
 
 // ============================================================================
 // Native "Create content" — Phase 2, step 2. The old app sourced post/email/
@@ -7872,10 +7860,8 @@ async function captionPhotoInVoice(
   // Added 2026-11-24 per Mike: "refer to the MY Brand page where we have
   // Brand Writer give 4 options of the tone of posts... follow the same
   // pattern here." Replaces the old hardcoded "leans playful, funny, or
-  // personality-driven by default" instruction below — undefined (every
-  // caller except scanMediaLibraryForMonth) falls back to "funny" inside
-  // CONTENT_TONE_DESCRIPTIONS, worded to match the old hardcoded behavior,
-  // so nothing changes for a caller that doesn't pass this.
+  // personality-driven by default" instruction below. Calls without a
+  // tone now use the shared Relatable default.
   contentTone?: BrandBioTone,
   // Added same day per Mike's "I like #2 but we can allow 2 non real estate
   // reminders a month, let's see how it does" answer. undefined (every
@@ -7956,7 +7942,7 @@ async function captionPhotoInVoice(
   // point of the post" — still explicitly never a pitch, still never
   // "As a real estate professional" territory (banned elsewhere in the
   // app's other prompts too).
-  const toneLine = CONTENT_TONE_DESCRIPTIONS[contentTone ?? "funny"];
+  const toneLine = CONTENT_TONE_DESCRIPTIONS[contentTone ?? DEFAULT_CONTENT_TONE];
   const isRE = isRealEstateProfession(profession);
   const prof = profession?.trim() || "real estate agent";
   const reNodTracked = reNodBudgetRemaining !== undefined;
@@ -8376,7 +8362,7 @@ export const scanAgentDrivePhotos = createServerFn({ method: "POST" })
               learnedFeedback,
               undefined,
               undefined,
-              undefined,
+              getAgentContentTone(agent?.voice_answers),
               undefined,
               getAgentProfession(agent?.voice_answers),
               tieInPlan,
@@ -8552,7 +8538,7 @@ export const scanAgentLibraryPhotos = createServerFn({ method: "POST" })
             learnedFeedback,
             p.notes,
             undefined,
-            undefined,
+            getAgentContentTone(agent?.voice_answers),
             undefined,
             getAgentProfession(agent?.voice_answers),
             tieInPlan,

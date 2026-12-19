@@ -240,8 +240,8 @@ export type VoiceDnaAnswers = {
   // getAgentContentTone/CONTENT_TONE_DESCRIPTIONS in marketing.ts), the
   // existing bioTone client state still only drives Brand Bio Writer.
   // Optional/undefined for every agent until they open My Brand and pick
-  // one - marketing.ts defaults an unset agent to "funny" there, which
-  // matches what every photo caption already did before this existed.
+  // one - the shared content-tone helper defaults an unset agent to
+  // Relatable; later explicit client choices remain available.
   contentTone?: BrandBioTone;
   // Writing Samples (2026-12-02) — per Mike, reviewing Dino Schultz's live
   // content: scanned-photo captions sounded close but not quite right ("he

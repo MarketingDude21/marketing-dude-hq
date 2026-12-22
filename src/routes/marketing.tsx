@@ -3,6 +3,8 @@ import { DEFAULT_PHOTO_DURATION_SEC, MIN_PHOTO_DURATION_SEC, MAX_PHOTO_DURATION_
 import { isReelPost } from "@/lib/reel-kind";
 import { EmailPhotoCredit } from "@/components/EmailPhotoCredit";
 import { SendToSweetAssistButton } from "@/components/SendToSweetAssistButton";
+import { SocialPostPerformancePanel } from "@/components/SocialPostPerformance";
+import { socialPerformanceNeedsRefresh } from "@/lib/social-post-performance";
 import { LocalPhotoSearch } from "@/components/LocalPhotoSearch";
 import { EmailInlinePhoto } from "@/components/EmailInlinePhoto";
 import { photosByLine } from "@/lib/email-photo-plan";
@@ -5723,6 +5725,15 @@ function ScheduleToSocialBox({ agentId, post, onChanged }: { agentId: string; po
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, agentId]);
 
+  const autoRefreshAttempted = useRef(false);
+  useEffect(() => {
+    if (autoRefreshAttempted.current || !socialPerformanceNeedsRefresh(meta)) return;
+    autoRefreshAttempted.current = true;
+    void refreshStatus();
+    // One automatic attempt per card visit; manual refresh remains available.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [post.id, existingStatus, meta?.upload_post_performance_attempted_at]);
+
   function togglePlatform(p: UploadPostPlatform) {
     setPlatforms((prev) => (prev.includes(p) ? prev.filter((x) => x !== p) : [...prev, p]));
   }
@@ -5780,7 +5791,8 @@ function ScheduleToSocialBox({ agentId, post, onChanged }: { agentId: string; po
     setRefreshing(true);
     setError(null);
     try {
-      await refreshAgentPostScheduleStatus({ data: { agentId, postId: post.id } });
+      const result = await refreshAgentPostScheduleStatus({ data: { agentId, postId: post.id } });
+      if (result.message) setError(result.message);
       onChanged();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -5817,9 +5829,11 @@ function ScheduleToSocialBox({ agentId, post, onChanged }: { agentId: string; po
             )}
           </div>
           <div className="flex shrink-0 gap-2">
-            <Button variant="secondary" onClick={refreshStatus} disabled={refreshing || busy}>
-              {refreshing ? "Checking…" : "Refresh status"}
-            </Button>
+            {existingStatus !== "posted" && (
+              <Button variant="secondary" onClick={refreshStatus} disabled={refreshing || busy}>
+                {refreshing ? "Checking…" : "Refresh status"}
+              </Button>
+            )}
             {existingStatus === "scheduled" && (
               <Button variant="danger" onClick={cancelSchedule} disabled={busy}>
                 {busy ? "Cancelling…" : "Cancel"}
@@ -5832,6 +5846,16 @@ function ScheduleToSocialBox({ agentId, post, onChanged }: { agentId: string; po
             )}
           </div>
         </div>
+        {existingStatus === "posted" && (
+          <div className="mt-3">
+            <SocialPostPerformancePanel
+              performance={meta?.upload_post_performance}
+              refreshing={refreshing}
+              error={null}
+              onRefresh={() => void refreshStatus()}
+            />
+          </div>
+        )}
         {error && <p className="mt-2 text-xs rounded bg-destructive px-1.5 py-0.5 text-white">{error}</p>}
       </div>
     );

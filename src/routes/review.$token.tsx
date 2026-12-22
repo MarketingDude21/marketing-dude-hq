@@ -6,10 +6,15 @@ import { LocalPhotoSearch } from "@/components/LocalPhotoSearch";
 import type { LocalPhoto } from "@/lib/local-letter-photos";
 import { useEffect, useRef, useState } from "react";
 import { createFileRoute } from "@tanstack/react-router";
+import { useServerFn } from "@tanstack/react-start";
+import { useMutation } from "@tanstack/react-query";
+import { SocialPostPerformancePanel } from "@/components/SocialPostPerformance";
+import { socialPerformanceNeedsRefresh } from "@/lib/social-post-performance";
 import {
   getPublicReviewAgent,
   listPublicReviewMonths,
   listPublicReviewPosts,
+  refreshPublicReviewPostPerformance,
   approvePublicReviewPost,
   approveAllPublicReviewPending,
   updatePublicReviewPostContent,
@@ -181,7 +186,7 @@ function MonthlyCalendarView({
   const byDay = new Map<number, PostRow[]>();
   const undated: PostRow[] = [];
   for (const p of posts) {
-    const scheduledFor = p.metadata?.upload_post_scheduled_for;
+    const scheduledFor = p.metadata?.upload_post_scheduled_for ?? p.metadata?.upload_post_performance?.publishedAt;
     if (parsed && scheduledFor && typeof scheduledFor === "string") {
       const d = new Date(scheduledFor);
       if (!Number.isNaN(d.getTime()) && d.getUTCFullYear() === parsed.year && d.getUTCMonth() === parsed.monthIndex) {
@@ -1515,6 +1520,44 @@ function PublicReelPhotosPanel({
   );
 }
 
+function PublicPostResults({
+  token,
+  post,
+  onChanged,
+}: {
+  token: string;
+  post: PostRow;
+  onChanged: (postId: string) => void;
+}) {
+  const refreshFn = useServerFn(refreshPublicReviewPostPerformance);
+  const [message, setMessage] = useState<string | null>(null);
+  const autoAttempted = useRef(false);
+  const { mutate, isPending } = useMutation({
+    mutationFn: refreshFn,
+    onSuccess: (result) => {
+      setMessage(result.message);
+      // Partial platform results and the attempt timestamp are saved too.
+      onChanged(post.id);
+    },
+    onError: (error) => setMessage(error instanceof Error ? error.message : String(error)),
+  });
+  const shouldAutoRefresh = socialPerformanceNeedsRefresh(post.metadata);
+  useEffect(() => {
+    if (autoAttempted.current || !shouldAutoRefresh) return;
+    autoAttempted.current = true;
+    mutate({ data: { token, postId: post.id } });
+  }, [post.id, shouldAutoRefresh, token, mutate]);
+
+  return (
+    <SocialPostPerformancePanel
+      performance={post.metadata?.upload_post_performance}
+      refreshing={isPending}
+      error={message}
+      onRefresh={() => mutate({ data: { token, postId: post.id } })}
+    />
+  );
+}
+
 function PublicPostCard({
   post,
   token,
@@ -2158,6 +2201,11 @@ function PublicPostCard({
                 </Button>
               </div>
             </div>
+          </div>
+        )}
+        {(post.metadata?.upload_post_status === "posted" || socialPerformanceNeedsRefresh(post.metadata)) && (
+          <div className="mt-4">
+            <PublicPostResults token={token} post={post} onChanged={onChanged} />
           </div>
         )}
       </div>

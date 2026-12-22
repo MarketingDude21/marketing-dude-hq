@@ -83,7 +83,8 @@
 - [x] Removed the old "1-3 sentences max" line from 13 saved voice profiles; originals kept as backup
 - [x] Monthly photo posts get their purpose before writing: 1 thank-you, 2 local when photos support it, rest work/personal; confirmed place names allowed
 - [x] Before-and-after test on 8 of Mike's own photos saved to Files. A full monthly run through the app was not exercised.
-- [ ] Later: story bank, best openings and post performance tracking (from Mike's memory-systems document)
+- [ ] Later: story bank and best openings (from Mike's memory-systems document)
+- [x] Verified Upload-Post's per-post Instagram/Facebook metrics; saved them on published posts and added them to admin and client calendar cards. Live client and signed-in admin checks passed with real Instagram and Facebook results; automatic refresh is daily plus manual on demand.
 
 - [x] Monthly strategy (Mike's prompt, 2026-12-22): 8 photo posts planned together (2 expertise, 2 gratitude, 1 personal, 1 community, 1 referral, 1 creative), 4 Reels and 2 carousels with their own jobs, shared month plan and three months of history shown to every writer. Extra scans, rescans and Content Creator let the AI decide. Saved content untouched. Sampled on Mike's photos; a full month through the app not run.
-- [ ] Strategy prompt, not built yet: recommended publishing order across the 14 pieces; learning from post performance numbers (no social stats connected); suggested Voice DNA updates from repeated edits; category label on each card.
+- [ ] Strategy prompt, not built yet: recommended publishing order across the 14 pieces; turning post performance into writing guidance; suggested Voice DNA updates from repeated edits; category label on each card.

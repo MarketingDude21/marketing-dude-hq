@@ -47,6 +47,7 @@ import { emptyPurposeCounts, parseChosenCategory, parsePhotoLook, PHOTO_LOOK_PRO
 import { CAROUSEL_SHAPE, CATEGORY_LABELS, carouselInstruction, reelKindForSlot, socialCraftRules, type ReelKind } from "@/lib/social-strategy";
 import { EDUCATIONAL_VIDEO_TEMPLATE, LOCAL_DEVELOPMENT_VIDEO_TEMPLATE, nationalNewsVideoDirection, videoResearchResult, withMonthlyVideoScripts } from "@/lib/monthly-video-scripts";
 import { accountLockMessage, type AccountAccess } from "@/lib/account-access";
+import type { SocialPostPerformance } from "@/lib/social-post-performance";
 
 // ============================================================================
 // Monthly Marketing — native integration
@@ -561,7 +562,12 @@ export type PostMetadata = {
   upload_post_timezone?: string | null | undefined;
   upload_post_status?: string | null | undefined;
   upload_post_facebook_page_id?: string | null | undefined;
-  [key: string]: string | number | boolean | null | undefined | EmailPhoto[] | ReelPhoto[] | CarouselSlide[] | string[];
+  // Publishing request and latest per-platform results. Older posts recover
+  // the request ID from Upload-Post history using this row's external_id.
+  upload_post_request_id?: string | null | undefined;
+  upload_post_performance?: SocialPostPerformance | null | undefined;
+  upload_post_performance_attempted_at?: string | null | undefined;
+  [key: string]: string | number | boolean | null | undefined | EmailPhoto[] | ReelPhoto[] | CarouselSlide[] | SocialPostPerformance | string[];
 };
 
 // Fixed tag vocabulary for the native Media library, ported from the old
@@ -7288,6 +7294,7 @@ export const scheduleAgentPostToSocial = createServerFn({ method: "POST" })
     const json = (await res.json().catch(() => ({}))) as {
       success?: boolean;
       job_id?: string;
+      request_id?: string;
       error?: string;
       results?: Record<string, { success?: boolean; error?: string }>;
     };
@@ -7310,6 +7317,10 @@ export const scheduleAgentPostToSocial = createServerFn({ method: "POST" })
           upload_post_timezone: data.timezone ?? null,
           upload_post_facebook_page_id: data.facebookPageId ?? null,
           upload_post_status: jobId ? "scheduled" : "posted",
+          upload_post_request_id: json.request_id ?? null,
+          // A new publication must never keep numbers from an earlier attempt.
+          upload_post_performance: null,
+          upload_post_performance_attempted_at: null,
         },
       })
       .eq("id", data.postId);
@@ -7407,7 +7418,7 @@ function mapUploadPostLiveStatus(liveStatus: string): "scheduled" | "posted" | "
 export const refreshAgentPostScheduleStatus = createServerFn({ method: "GET" })
   .middleware([requireSupabaseAuth])
   .inputValidator((data: { agentId: string; postId: string }) => data)
-  .handler(async ({ data, context }): Promise<{ status: string | null }> => {
+  .handler(async ({ data, context }): Promise<{ status: string | null; message: string | null }> => {
     const email = (context.claims as { email?: string } | undefined)?.email;
     await requireAgentAccess(context.userId, email, data.agentId);
     const apiKey = requireUploadPostApiKey();
@@ -7422,23 +7433,47 @@ export const refreshAgentPostScheduleStatus = createServerFn({ method: "GET" })
     if (!post || post.agent_id !== data.agentId) throw new Error("Post not found for this agent.");
 
     const meta = (post.metadata ?? {}) as PostMetadata;
-    if (!meta.upload_post_job_id) return { status: meta.upload_post_status ?? null };
+    let status = meta.upload_post_status ?? null;
+    if (meta.upload_post_job_id) {
+      const res = await fetch(
+        `${UPLOAD_POST_API_BASE}/uploadposts/status?job_id=${encodeURIComponent(meta.upload_post_job_id)}`,
+        { headers: { Authorization: `Apikey ${apiKey}` } },
+      );
+      if (res.ok) {
+        const json = (await res.json().catch(() => null)) as { status?: string; job_status?: string } | null;
+        const rawLiveStatus = json?.status ?? json?.job_status ?? null;
+        const liveStatus = rawLiveStatus ? mapUploadPostLiveStatus(rawLiveStatus) : null;
+        if (liveStatus && liveStatus !== status) {
+          status = liveStatus;
+          const { error } = await supabaseAdmin
+            .from("generated_posts")
+            .update({ metadata: { ...meta, upload_post_status: liveStatus } })
+            .eq("id", data.postId);
+          if (error) throw new Error(supabaseErrorMessage(error, "Couldn't save the publishing status."));
+        }
+      }
+    }
 
-    const res = await fetch(
-      `${UPLOAD_POST_API_BASE}/uploadposts/status?job_id=${encodeURIComponent(meta.upload_post_job_id)}`,
-      { headers: { Authorization: `Apikey ${apiKey}` } },
-    );
-    if (!res.ok) return { status: meta.upload_post_status ?? null };
-    const json = (await res.json().catch(() => null)) as { status?: string; job_status?: string } | null;
-    const rawLiveStatus = json?.status ?? json?.job_status ?? null;
-    const liveStatus = rawLiveStatus ? mapUploadPostLiveStatus(rawLiveStatus) : null;
-    if (!liveStatus || liveStatus === meta.upload_post_status) return { status: meta.upload_post_status ?? null };
+    // Also recover the publishing request ID and save Instagram/Facebook
+    // results. This covers immediate posts, which have no scheduled job ID.
+    const { syncSocialPostPerformance } = await import("./social-post-performance.server");
+    const synced = await syncSocialPostPerformance(data.agentId, data.postId);
+    return { status: synced.status, message: synced.message };
+  });
 
-    await supabaseAdmin
-      .from("generated_posts")
-      .update({ metadata: { ...meta, upload_post_status: liveStatus } })
-      .eq("id", data.postId);
-    return { status: liveStatus };
+export const refreshPublicReviewPostPerformance = createServerFn({ method: "POST" })
+  .inputValidator((data: { token: string; postId: string }) =>
+    z.object({ token: z.string().min(1), postId: z.string().uuid() }).parse(data))
+  .handler(async ({ data }) => {
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+    const { data: agent } = await supabaseAdmin
+      .from("agents")
+      .select("id")
+      .eq("review_token", data.token)
+      .maybeSingle();
+    if (!agent) throw new Error("This review link is invalid.");
+    const { syncSocialPostPerformance } = await import("./social-post-performance.server");
+    return syncSocialPostPerformance(agent.id, data.postId);
   });
 
 // Added 2026-12-02 for the client-facing "Monthly Calendar" view on the

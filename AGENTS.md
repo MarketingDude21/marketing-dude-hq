@@ -1,5 +1,5 @@
 
-- Music moods use music-samples.ts and a full-length music-library/ track. Render resolves mood names server-side, not browser URLs. Why: preview and delivered music must match.
+- Music moods use music-samples.ts and a full-length music-library/ track; render resolves mood names server-side, not browser URLs.
 - Text centers use percent and overlay-render-position.ts (up positive); preview/photo/render use Montserrat ExtraBold at 6.5% frame width. Why: consistent output.
 - New or auto-placed text blocks go through src/lib/overlay-layout.ts (stackBlocks, placeNewBlock); never give a block a fixed default spot. Why: blocks must never start on top of each other.
 - On-screen text lines are cleaned by cleanOverlayLine, which keeps apostrophes via src/lib/overlay-text.ts. Why: stripping every quote mark produced "theyve" and "Im" on finished videos.
@@ -44,9 +44,9 @@
 
 - SOI review membership uses PRIMARY_REVIEW_LISTS/isPrimaryReviewSurvivor; Full Contact preview/export share fetchReviewedContacts, and combined preview/export share fetchFinalMarketableContacts. Why: kept contacts and counts must agree across every path.
 - Missing-mailing-address count, download and Append Data matching use hasMailingAddress, buildMissingAddressCsv, phoneMatchKey and emailMatchKey (soi-review.ts) over fetchFinalMarketableContacts. Why: list, count and merge must agree.
-- Photo Reel timing uses reel-photo-timing.ts everywhere. Why: preview and delivered video must match.
+- Photo Reel timing uses reel-photo-timing.ts everywhere.
 - Carousel replacement uses carouselConceptInput/carouselReplacementInput and replaceCarouselMetadata; sources are agent-owned photos and all slides change in one save. Why: keeps calendar placement, no silent overwrite.
 - Reel frames use reelOutputSize (reel-output-size.ts): video service caps at 1080p.
 - Reel vs post: isReelPost (reel-kind.ts), by how it was made, never its current media.
 - Caption work reminders use real-estate-tie-ins.ts (loadTieInPlan). Why: open-ended nods repeat.
-- Writing prompts carry the verbatim interview via interviewVoiceBlock (interview-voice.ts) in brandContextAddendum; hand edits log via editLessonNote. Why: voice comes from their words, not a summary.
+- Writing prompts carry the verbatim interview (interviewVoiceBlock); hand edits log via editLessonNote. Why: voice from their words.

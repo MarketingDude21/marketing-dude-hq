@@ -5,6 +5,15 @@
 // and the writer is shown what it recently wrote so it does not repeat it.
 
 import type { PostPurpose } from "./post-purposes";
+import {
+  categoryInstruction,
+  generalExpertiseAngle,
+  openCategoryInstruction,
+  referralAngleFor,
+  reelInstruction,
+  socialCraftRules,
+  type ReelKind,
+} from "./social-strategy";
 
 export type TieInAngle = { id: string; label: string; guide: string };
 export type TieInAudience = "agent" | "lender";
@@ -118,10 +127,15 @@ export type TieInPlan = {
   // Named for a profession outside real estate and lending, which has no
   // angle list of its own.
   profession?: string | undefined;
+  // The month being written ("2027-01"); picks the month's referral angle.
+  month?: string | undefined;
+  // The other pieces planned for this month, so pieces written side by side
+  // know about each other.
+  monthPlan?: string[] | undefined;
 };
 
-const RECENT_SHOWN = 8;
-const RECENT_MAX_CHARS = 240;
+const RECENT_SHOWN = 20;
+const RECENT_MAX_CHARS = 200;
 
 export function recentCaptionLines(captions: (string | null | undefined)[]): string[] {
   return captions
@@ -145,67 +159,76 @@ export function expertWriterRole(audience: TieInAudience | null, profession: str
         ? "the local community, how the market behaves, how buying and selling really go step by step, and what buyers, sellers and homeowners worry about and expect"
         : "the day to day of that work, the local community, and what their customers worry about and expect";
   return (
-    `You write as an expert social media copywriter and storyteller who has spent years inside ${field}. You know ${knows}. ` +
-    "You take a real photo or clip from this person's life, tell the small true story in it, and leave the reader reminded of what this person does, without ever sounding like an ad. " +
+    `You write as a senior social media strategist, copywriter and storyteller for individual professionals whose business runs on relationships, trust and referrals, with years inside ${field}. You know ${knows}. ` +
+    "You are marketing this one person, as someone who knows them well would, so the people who know them keep them in mind and recommend them. " +
+    "You take a real photo or clip from their life and find the strongest thing it lets them say. Not every post mentions their work; across the month people are reminded who they are and what they do, without anything sounding like an ad. " +
     "Never invent a statistic, price, rate, client, sale or event.\n\n"
   );
 }
 
-function purposeLine(purpose: PostPurpose | undefined, subject: string): string {
-  if (purpose === "gratitude") {
-    return (
-      "WHAT THIS POST IS FOR: the month's thank-you. Thank the clients, friends and neighbors whose trust, referrals and repeat business keep this person doing work they love, and tie the thanks honestly to what is in the picture. " +
-      "It thanks, it never sells: no offer, no asking for referrals, no market talk, no named client and no invented sale. The gratitude is the reminder of what they do, so add no other.\n"
-    );
-  }
-  if (purpose === "local") {
-    return (
-      "WHAT THIS POST IS FOR: a local favorite. The post is about the place or community moment in the picture and why this person likes it. " +
-      "Name the place when the note from the agent or readable signage in the photo confirms it; otherwise describe it without a name. " +
-      "Knowing and loving this area is the reminder of what they do, so add no other and no pitch.\n"
-    );
-  }
-  if (purpose === "real_estate") {
-    return `WHAT THIS POST IS FOR: a moment from the work itself. Let ${subject} be the subject, told as a small true story, never a pitch or a listing plug.\n`;
-  }
-  if (purpose === "personal_brand") {
-    return `WHAT THIS POST IS FOR: a moment from their own life. The story in the picture is the post. The ${subject} reminder below is a single light line inside it, never the point.\n`;
-  }
-  return "";
+function workWord(plan: TieInPlan): string {
+  return plan.audience === "lender"
+    ? "mortgage lending"
+    : plan.audience === "agent"
+      ? "real estate"
+      : plan.profession?.trim() || "their profession";
 }
 
-// The block added to a caption prompt: what the post is for, then the one
-// reminder of their work it carries. `offset` is this post's place within
-// the batch being written, so posts written side by side get different
-// angles. This is the only place a caption is told how to mention the work.
-export function tieInInstruction(plan: TieInPlan | undefined, offset = 0, purpose?: PostPurpose): string {
+// The expertise subject for this post: rotated per client so a month never
+// circles back to one tie-in.
+function expertiseAngle(plan: TieInPlan, offset: number): string {
+  if (!plan.audience) return `${generalExpertiseAngle(plan.startAt + offset)}.`;
+  const angle = tieInForPosition(plan.audience, plan.seed, plan.startAt + offset);
+  return `${angle.label}: ${angle.guide}`;
+}
+
+export type PieceJob = {
+  // The category assigned by the monthly plan. Left out for an extra scan, a
+  // rescan or Content Creator, where the writer decides.
+  purpose?: PostPurpose | null | undefined;
+  format?: "post" | "reel" | undefined;
+  // The assigned job of a monthly Reel; null or left out means the writer decides.
+  reelKind?: ReelKind | null | undefined;
+};
+
+// The block added to a caption prompt: what the piece is for, the craft
+// rules, the rest of the month and what was written recently. `offset` is
+// this piece's place within the batch being written, so pieces written side
+// by side get different subjects. This is the only place a caption is told
+// what it is for and how to mention the work.
+export function tieInInstruction(plan: TieInPlan | undefined, offset = 0, job: PieceJob = {}): string {
   if (!plan) return "";
+  const work = workWord(plan);
   const parts: string[] = [];
-  const subject = plan.audience === "lender" ? "lending" : plan.audience === "agent" ? "real estate" : "work";
-  const job = purposeLine(purpose, subject);
-  const carriesAngle = purpose !== "gratitude" && purpose !== "local";
-  if (!carriesAngle) {
-    parts.push(job.trimEnd());
-  } else if (plan.audience) {
-    const angle = tieInForPosition(plan.audience, plan.seed, plan.startAt + offset);
+  if (job.format === "reel") {
+    parts.push(reelInstruction(job.reelKind ?? null, work));
+  } else if (job.purpose) {
     parts.push(
-      job +
-        `THE ${subject.toUpperCase()} REMINDER FOR THIS POST, angle: ${angle.label}. Build the reminder from ${angle.guide}\n` +
-        `Use this angle and no other, once. Connect it to what is actually in the picture through a real detail, never by forcing it. If this exact angle truly cannot be linked honestly, use the nearest related topic, but never fall back to a general line about helping people find, buy or sell a home.\n` +
-        `Worn-out lines you must not write in any form: "same energy I bring to", "that's what I do for my clients", "just like finding the right home", "home is where", "whether you're buying or selling", "helping families find", "that's why I love what I do".`,
+      categoryInstruction(job.purpose, work, {
+        expertiseAngle: job.purpose === "expertise" ? expertiseAngle(plan, offset) : undefined,
+        referralAngle: job.purpose === "referral" ? referralAngleFor(plan.seed, plan.month, offset) : undefined,
+      }),
     );
   } else {
-    const prof = plan.profession?.trim() || "local professional";
+    parts.push(openCategoryInstruction(work, expertiseAngle(plan, offset)));
+  }
+  if (job.format !== "reel" && (!job.purpose || job.purpose === "expertise" || job.purpose === "referral")) {
     parts.push(
-      job +
-        `THE WORK REMINDER FOR THIS POST: one small, natural reminder that this person works as a ${prof}, built from something true to that work, said once and never as a pitch. Make it a different kind of reminder than their recent posts used.`,
+      'Worn-out lines you must not write in any form: "same energy I bring to", "that\'s what I do for my clients", "just like finding the right home", "home is where", "helping families find", "that\'s why I love what I do".',
+    );
+  }
+  parts.push(socialCraftRules(plan.profession));
+  if (plan.monthPlan?.length) {
+    parts.push(
+      "THE REST OF THIS MONTH, being written alongside this piece. Each has its own job; do not cover the same subject, story or question as any of them:\n" +
+        plan.monthPlan.map((line, i) => `${i + 1}. ${line}`).join("\n"),
     );
   }
   if (plan.recentCaptions.length) {
     parts.push(
-      "ALREADY WRITTEN FOR THIS PERSON RECENTLY. Do not reuse the work reminder, opening move, closing line or sentence shape of any of these:\n" +
+      "ALREADY WRITTEN FOR THIS PERSON RECENTLY. Do not reuse the subject, story, recommendation question, thank-you, opening move, closing line or sentence shape of any of these:\n" +
         plan.recentCaptions.map((c, i) => `${i + 1}. ${c}`).join("\n"),
     );
   }
-  return parts.length ? `\n${parts.join("\n\n")}\n` : "";
+  return `\n${parts.join("\n\n")}\n`;
 }

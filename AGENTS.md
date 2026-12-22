@@ -49,5 +49,5 @@
 - Reel frames use reelOutputSize (reel-output-size.ts).
 - Reel vs post: isReelPost (reel-kind.ts), by how it was made, never its current media.
 - Owner rules: writing-rules.ts via writeText; never restated in prompts.
-- Caption work note: tieInInstruction; purposes: post-purposes.ts.
+- Piece jobs: tieInInstruction, post-purposes.ts, social-strategy.ts.
 - Prompts carry the verbatim interview (interviewVoiceBlock); edits: editLessonNote.

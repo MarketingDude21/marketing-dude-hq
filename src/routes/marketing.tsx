@@ -11076,7 +11076,7 @@ function ContentCalendarTab({
       const reelsTotalAfter = reelsSettled.status === "fulfilled" ? reelsSettled.value.totalAfter : current.reels;
       const photoReelFallbackNeeded = targets.reels - reelsTotalAfter;
       const postsToScan = photoPostsToScan(current, targets);
-      const fallbackNote = await autoBuildMonthlyPhotoReelFallback(agentId, m.month, photoReelFallbackNeeded, current.photoReelIds);
+      const fallbackNote = await autoBuildMonthlyPhotoReelFallback(agentId, m.month, photoReelFallbackNeeded, current.photoReelIds, reelsTotalAfter);
       const [scanSettled, calendarSettled] = await Promise.allSettled([
         // targetCount: 8 — see runLibraryScan's matching comment; this
         // quick action (per its own doc comment above) only ever runs on a
@@ -11719,7 +11719,8 @@ async function autoBuildMonthlyVideoReels(
     for (const v of res.videos) {
       try {
         const frames = await extractVideoFrames(v.url, 5);
-        const caption = await captionVideoFrames({ data: { agentId, frames, mediaId: v.id } });
+        // Each of the month's Reels gets a different job, by its slot.
+        const caption = await captionVideoFrames({ data: { agentId, frames, mediaId: v.id, reelSlot: already + items.length } });
         items.push({
           title: caption.description.slice(0, 60),
           content: caption.suggestedPost,
@@ -11781,11 +11782,13 @@ async function autoBuildMonthlyPhotoReelFallback(
   month: string,
   neededCount: number,
   excludeMediaIds: string[],
+  // How many Reels the month already has: where these photos' Reel jobs start.
+  reelsAlready: number,
 ): Promise<string> {
   if (neededCount <= 0) return "";
   try {
     const res = await scanAgentLibraryPhotos({
-      data: { agentId, maxPhotos: neededCount, excludeFileIds: excludeMediaIds },
+      data: { agentId, maxPhotos: neededCount, excludeFileIds: excludeMediaIds, reelStartSlot: Math.max(0, reelsAlready) },
     });
     if (!res.suggestions.length) {
       return " No unused photos were available to fill the rest of this month's Reel slots with — upload more short videos or photos and scan again.";
@@ -12198,6 +12201,7 @@ function MonthWorkspace({
         folder.month,
         photoReelFallbackNeeded,
         alreadyScannedPhotoReelIds,
+        reelsTotalAfter,
       );
 
       const [scanSettled, calendarSettled] = await Promise.allSettled([

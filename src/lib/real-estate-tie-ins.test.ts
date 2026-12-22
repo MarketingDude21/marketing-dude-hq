@@ -42,12 +42,16 @@ describe("real estate tie-ins", () => {
     expect(tieInAudience("Marketer")).toBeNull();
   });
 
-  it("shows the writer what it already wrote and names the angle", () => {
+  it("shows the writer what it already wrote and offers a fresh subject", () => {
     const plan = { audience: "agent" as const, seed: "x", startAt: 0, recentCaptions: recentCaptionLines(["Old caption one.", "", null]) };
     const text = tieInInstruction(plan, 0);
     expect(text).toContain(tieInForPosition("agent", "x", 0).label);
     expect(text).toContain("1. Old caption one.");
     expect(tieInInstruction(plan, 1)).toContain(tieInForPosition("agent", "x", 1).label);
     expect(tieInInstruction(undefined)).toBe("");
+  });
+
+  it("looks back over about three months of content, not just the last few posts", () => {
+    expect(recentCaptionLines(Array.from({ length: 40 }, (_, i) => `Caption ${i}`))).toHaveLength(20);
   });
 });

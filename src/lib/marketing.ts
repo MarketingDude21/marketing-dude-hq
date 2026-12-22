@@ -43,7 +43,8 @@ import { CLAUDE_NO_PRETHINKING, claudeTokenBudget, parseMonthInfo, resumableCont
 import { chosenOnly } from "@/lib/creator-media";
 import { CAPTION_LENGTH_RULE, editLessonNote, interviewVoiceBlock } from "@/lib/interview-voice";
 import { HOLIDAY_GREETING_BY_MONTH, OUTPUT_ONLY_NOTE, stripWritingProfanity } from "@/lib/writing-rules";
-import { emptyPurposeCounts, parsePhotoLook, PHOTO_LOOK_PROMPT, planPostPurposes, purposeForReplacement, type PostPurpose } from "@/lib/post-purposes";
+import { emptyPurposeCounts, parseChosenCategory, parsePhotoLook, PHOTO_LOOK_PROMPT, planPostPurposes, purposeForReplacement, savedPostPurpose, type PostPurpose } from "@/lib/post-purposes";
+import { CAROUSEL_SHAPE, CATEGORY_LABELS, carouselInstruction, reelKindForSlot, socialCraftRules, type ReelKind } from "@/lib/social-strategy";
 import { EDUCATIONAL_VIDEO_TEMPLATE, LOCAL_DEVELOPMENT_VIDEO_TEMPLATE, nationalNewsVideoDirection, videoResearchResult, withMonthlyVideoScripts } from "@/lib/monthly-video-scripts";
 import { accountLockMessage, type AccountAccess } from "@/lib/account-access";
 
@@ -7747,7 +7748,7 @@ async function lookAtPhotoForPlanning(
   return look;
 }
 
-async function loadTieInPlan(agentId: string, profession: string | undefined): Promise<TieInPlan> {
+async function loadTieInPlan(agentId: string, profession: string | undefined, month?: string): Promise<TieInPlan> {
   const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
   const { data, count } = await supabaseAdmin
     .from("generated_posts")
@@ -7755,13 +7756,15 @@ async function loadTieInPlan(agentId: string, profession: string | undefined): P
     .eq("agent_id", agentId)
     .in("content_type", ["post", "carousel"])
     .order("created_at", { ascending: false })
-    .limit(8);
+    // Roughly the last three months of posts, Reels and carousels.
+    .limit(20);
   return {
     audience: tieInAudience(profession),
     seed: agentId,
     startAt: count ?? 0,
     recentCaptions: recentCaptionLines((data ?? []).map((r) => r.content)),
     profession,
+    month,
   };
 }
 
@@ -7808,8 +7811,9 @@ async function captionPhotoInVoice(
   // tone now use the shared Relatable default.
   contentTone?: BrandBioTone,
   // What this post is for, assigned before it is written (post-purposes.ts).
-  // Undefined for a one-off scan, which takes the next reminder in rotation.
-  purpose?: PostPurpose,
+  // Left out for an extra scan, a rescan or Content Creator: the writer
+  // then picks the strongest category itself and reports it.
+  purpose?: PostPurpose | null,
   // Added 2026-12-02 — see isRealEstateProfession
   // above. Optional/undefined (every existing caller until updated) keeps
   // today's hardcoded real-estate wording exactly as it is.
@@ -7819,10 +7823,14 @@ async function captionPhotoInVoice(
   // this photo's place in the batch being written side by side.
   tieIn?: TieInPlan,
   tieInOffset = 0,
+  // Set when the photo is becoming a Reel: the Reel's job for the month, or
+  // null when the writer decides.
+  asReel?: { kind: ReelKind | null },
 ): Promise<{
   description: string;
   suggestedPost: string;
   textOverlaySuggestions: string[];
+  category: PostPurpose | null;
 } | null> {
   const base64 = Buffer.from(imageBytes).toString("base64");
   // FIXED (2026-09-30) — per Mike: "when I rescan image it gives error,"
@@ -7860,6 +7868,7 @@ async function captionPhotoInVoice(
     recentCaptions: [],
     profession,
   };
+  const chooseCategory = !asReel && !purpose;
   const prompt =
     expertWriterRole(reminderPlan.audience, profession) +
     (isRE
@@ -7873,7 +7882,7 @@ async function captionPhotoInVoice(
     "Separately, this photo may end up as a Reel with short text overlaid on screen — write 3 short text-overlay options for it (not captions, just the on-screen text itself), each using a different one of these frameworks, whichever actually fit what you see in THIS photo:\n\n" +
     `${TEXT_ON_SCREEN_FRAMEWORKS}\n\n` +
     "These are suggestions only — the agent will pick, edit, or ignore them, so give real variety across the 3 rather than three versions of the same line.\n\n" +
-    tieInInstruction(reminderPlan, tieInOffset, purpose) +
+    tieInInstruction(reminderPlan, tieInOffset, asReel ? { format: "reel", reelKind: asReel.kind } : { purpose }) +
     (learnedFeedback ?? "") +
     (agentNotes?.trim()
       ? `\n\nNOTE FROM THE AGENT ABOUT THIS PHOTO: "${agentNotes.trim()}" — use this to understand who/what is actually in the photo (e.g. a specific person's name, a relationship, context a photo alone can't show), but don't just repeat it verbatim as the caption.\n`
@@ -7883,7 +7892,9 @@ async function captionPhotoInVoice(
         "Do NOT reuse that angle, story, joke, or structure, even with different words — find a DIFFERENT true thing in the same photo to build this caption around: a different detail you notice, a different mood, a different person/object in frame, a different memory or association. If the previous caption focused on the setting, focus on a detail or a feeling instead (or vice versa).\n"
       : "") +
     EMOTIONAL_INTELLIGENCE_CHECK +
-    "\n\nOutput format:\nDESCRIPTION: [one sentence of what you see]\nPOST: [the social media caption]\nTEXT OVERLAYS:\n1. [short overlay line]\n2. [short overlay line]\n3. [short overlay line]";
+    "\n\nOutput format:\n" +
+    (chooseCategory ? "CATEGORY: [the one job you chose: expertise, gratitude, personal, community, referral or other]\n" : "") +
+    "DESCRIPTION: [one sentence of what you see]\nPOST: [the social media caption]\nTEXT OVERLAYS:\n1. [short overlay line]\n2. [short overlay line]\n3. [short overlay line]";
 
   const raw = await (await import("@/lib/caption-writer.server")).writeCaptionText([
             { type: "image", source: { type: "base64", media_type: safeMediaType, data: base64 } },
@@ -7906,7 +7917,7 @@ async function captionPhotoInVoice(
   // can't regress a working caption: a response that actually names a POST:
   // section with real content, by definition, is not empty here.
   if (!parsed.suggestedPost.trim()) return null;
-  return parsed;
+  return { ...parsed, category: asReel ? null : (purpose ?? parseChosenCategory(raw)) };
 }
 
 // Shared DESCRIPTION/POST/TEXT OVERLAYS parser — pulled out of
@@ -8066,6 +8077,8 @@ async function captionVideoFramesInVoice(
   previous?: PreviousConcept | null,
   tieIn?: TieInPlan,
   tieInOffset = 0,
+  // This Reel's job in the month; null when the writer decides.
+  reelKind: ReelKind | null = null,
 ): Promise<{ description: string; suggestedPost: string; textOverlaySuggestions: string[] } | null> {
   if (!frames.length) return null;
   const isRE = isRealEstateProfession(profession);
@@ -8090,7 +8103,7 @@ async function captionVideoFramesInVoice(
     "Separately, write 3 short text-overlay options for this Reel (not captions, just the on-screen text itself), each using a different one of these frameworks, whichever actually fit what's happening in THIS clip:\n\n" +
     `${TEXT_ON_SCREEN_FRAMEWORKS}\n\n` +
     "These are suggestions only — the agent will pick, edit, or ignore them, so give real variety across the 3 rather than three versions of the same line.\n\n" +
-    tieInInstruction(reminderPlan, tieInOffset) +
+    tieInInstruction(reminderPlan, tieInOffset, { format: "reel", reelKind }) +
     (learnedFeedback ?? "") +
     (agentNotes?.trim()
       ? `\n\nNOTE FROM THE AGENT ABOUT THIS VIDEO: "${agentNotes.trim()}" — use this to understand who/what is actually in the clip (e.g. a specific person's name, a relationship, context the frames alone can't show), but don't just repeat it verbatim as the caption.\n`
@@ -8340,6 +8353,9 @@ export const scanAgentLibraryPhotos = createServerFn({ method: "POST" })
       excludeFileIds?: string[];
       // Content Creator: scan exactly these photos, picked by the agent.
       onlyFileIds?: string[];
+      // Monthly run only: these photos fill the month's open Reel slots,
+      // starting at this slot (0-based), so each gets that Reel's job.
+      reelStartSlot?: number;
     }) => data,
   )
   .handler(async ({ data, context }): Promise<{ suggestions: PhotoScanSuggestion[]; totalPhotos: number }> => {
@@ -8432,6 +8448,7 @@ export const scanAgentLibraryPhotos = createServerFn({ method: "POST" })
             getAgentProfession(agent?.voice_answers),
             tieInPlan,
             tieInIndex,
+            data.reelStartSlot === undefined ? undefined : { kind: reelKindForSlot(data.reelStartSlot + tieInIndex) },
           );
           if (!caption) return null;
           return {
@@ -8498,7 +8515,9 @@ export const scanMediaLibraryForMonth = createServerFn({ method: "POST" })
       // why this is tracked as its own distinct number from
       // unsupportedFormatSkipped rather than folded into it.
       excludedAlreadyAttached: number;
-      lanes: Record<"gratitude" | "local" | "real_estate" | "personal_brand", number>;
+      // How many posts of each category this run made; "open" counts the
+      // extras past the monthly format, where the writer chose.
+      lanes: Record<PostPurpose | "open", number>;
     }> => {
       const email = (context.claims as { email?: string } | undefined)?.email;
       await requireAgentAccess(context.userId, email, data.agentId);
@@ -8568,10 +8587,18 @@ export const scanMediaLibraryForMonth = createServerFn({ method: "POST" })
       // month's format instead of starting it again.
       const purposesThisMonth = emptyPurposeCounts();
       for (const row of pendingMediaRows ?? []) {
-        const meta = row.metadata as { media_id?: string | null; month?: string; scan_lane?: PostPurpose } | null;
+        const meta = row.metadata as {
+          media_id?: string | null;
+          month?: string;
+          source?: string;
+          post_category?: string;
+          scan_lane?: string;
+        } | null;
         if (meta?.media_id) excludeIds.add(meta.media_id);
-        if (!row.archived && meta?.month === data.month && meta.scan_lane && meta.scan_lane in purposesThisMonth) {
-          purposesThisMonth[meta.scan_lane]++;
+        // Only this month's photo posts count toward the format of 8.
+        if (!row.archived && meta?.month === data.month && meta.source === "library_photo_scan") {
+          const held = savedPostPurpose(meta);
+          if (held) purposesThisMonth[held]++;
         }
       }
 
@@ -8603,7 +8630,7 @@ export const scanMediaLibraryForMonth = createServerFn({ method: "POST" })
       const pool = eligibleBeforeDedup.filter((p) => !excludeIds.has(p.id)).slice(0, poolSize);
 
       const profession = getAgentProfession(agent.voice_answers);
-      const tieInPlan = await loadTieInPlan(data.agentId, profession);
+      const basePlan = await loadTieInPlan(data.agentId, profession, data.month);
 
       // Step 1: look at every candidate photo. Nothing is written yet.
       type Looked = {
@@ -8636,11 +8663,15 @@ export const scanMediaLibraryForMonth = createServerFn({ method: "POST" })
             }
           }),
         )
-      ).filter((l): l is Looked => Boolean(l));
+      )
+        .filter((l): l is Looked => Boolean(l))
+        // Two uploads of the same picture would make two near-identical posts.
+        .filter((l, i, all) => all.findIndex((o) => o.description.slice(0, 50).toLowerCase() === l.description.slice(0, 50).toLowerCase()) === i);
 
-      // Step 2: decide what each post is for: one thank-you, two local
-      // posts when photos show a local place, the rest split between the
-      // work and their own life.
+      // Step 2: plan the month's photo posts together: one referral
+      // appreciation, two expertise, two gratitude, one personal, one
+      // community and one creative post, as far as the photos honestly
+      // support them. Posts past the eight are left for the writer to decide.
       const plan = planPostPurposes(
         looked.map((l) => ({ id: l.id, fits: l.fits })),
         targetCount,
@@ -8648,6 +8679,16 @@ export const scanMediaLibraryForMonth = createServerFn({ method: "POST" })
       );
       const lookedById = new Map(looked.map((l) => [l.id, l]));
       const reserves = looked.filter((l) => !plan.some((a) => a.id === l.id));
+      // Every writer sees the whole plan, so posts written side by side
+      // never land on the same subject.
+      const planLines = plan.map((a) => {
+        const label = a.purpose ? CATEGORY_LABELS[a.purpose] : "Writer's choice";
+        return { id: a.id, line: `${label} post, from a photo of: ${lookedById.get(a.id)?.description ?? "a photo"}` };
+      });
+      const tieInPlanFor = (photoId: string): TieInPlan => ({
+        ...basePlan,
+        monthPlan: planLines.filter((l) => l.id !== photoId).map((l) => l.line),
+      });
 
       // Step 3: write each chosen photo for its purpose.
       type Scanned = {
@@ -8656,9 +8697,9 @@ export const scanMediaLibraryForMonth = createServerFn({ method: "POST" })
         description: string;
         suggestedPost: string;
         textOverlaySuggestions: string[];
-        lane: PostPurpose;
+        lane: PostPurpose | null;
       };
-      const writeFor = async (photo: Looked | undefined, purpose: PostPurpose, offset: number): Promise<Scanned | null> => {
+      const writeFor = async (photo: Looked | undefined, purpose: PostPurpose | null, offset: number): Promise<Scanned | null> => {
         if (!photo) return null;
         try {
           const caption = await captionPhotoInVoice(
@@ -8674,7 +8715,7 @@ export const scanMediaLibraryForMonth = createServerFn({ method: "POST" })
             contentTone,
             purpose,
             profession,
-            tieInPlan,
+            tieInPlanFor(photo.id),
             offset,
           );
           if (!caption) return null;
@@ -8684,7 +8725,7 @@ export const scanMediaLibraryForMonth = createServerFn({ method: "POST" })
             description: caption.description,
             suggestedPost: caption.suggestedPost,
             textOverlaySuggestions: caption.textOverlaySuggestions,
-            lane: purpose,
+            lane: caption.category,
           };
         } catch {
           return null;
@@ -8716,7 +8757,7 @@ export const scanMediaLibraryForMonth = createServerFn({ method: "POST" })
           available: pool.length,
           unsupportedFormatSkipped,
           excludedAlreadyAttached,
-          lanes: { gratitude: 0, local: 0, real_estate: 0, personal_brand: 0 },
+          lanes: { ...emptyPurposeCounts(), open: 0 },
         };
       }
 
@@ -8736,13 +8777,13 @@ export const scanMediaLibraryForMonth = createServerFn({ method: "POST" })
           media_url: s.url,
           media_type: "image",
           text_overlay_suggestions: s.textOverlaySuggestions,
-          scan_lane: s.lane,
+          ...(s.lane ? { post_category: s.lane } : {}),
         },
       }));
       const { error: insertErr } = await supabaseAdmin.from("generated_posts").insert(rows);
       if (insertErr) throw new Error(supabaseErrorMessage(insertErr, "Couldn't save this."));
-      const lanes = { gratitude: 0, local: 0, real_estate: 0, personal_brand: 0 };
-      chosen.forEach((s) => lanes[s.lane]++);
+      const lanes: Record<PostPurpose | "open", number> = { ...emptyPurposeCounts(), open: 0 };
+      chosen.forEach((s) => lanes[s.lane ?? "open"]++);
 
       return {
         ok: true,
@@ -8866,6 +8907,9 @@ export const captionVideoFrames = createServerFn({ method: "POST" })
       // Set by "Rescan this video": the post whose current concept the agent
       // rejected. Its caption and on-screen text are read here, on the server.
       postId?: string;
+      // Monthly run only: which of the month's Reels this is (0-based), so
+      // the four Reels each get a different job. Left out, the writer decides.
+      reelSlot?: number;
     }) => data,
   )
   .handler(
@@ -8932,6 +8976,7 @@ export const captionVideoFrames = createServerFn({ method: "POST" })
         await loadTieInPlan(data.agentId, getAgentProfession(agent?.voice_answers)),
         // A rescan must land on a different reminder than the one rejected.
         previous ? 1 + (Date.now() % 5) : 0,
+        previous || data.reelSlot === undefined ? null : reelKindForSlot(data.reelSlot),
       );
       if (!caption) throw new Error("No usable caption came back for this video — try again.");
       return caption;
@@ -9215,7 +9260,7 @@ export const getCarouselQuota = createServerFn({ method: "GET" })
   });
 
 const CAROUSEL_STRUCTURE_INSTRUCTION =
-  'Structure it the proven way carousels actually convert: slide 1 is a bold, scroll-stopping HOOK (a question, a bold claim, a number — never a greeting or "Hi everyone"), the middle slides each make ONE clear point building toward the topic, and the LAST slide is a clear call to action ("DM me," "Save this for later," "Which one are you?", or similar). Every single slide\'s text is read on a phone in under a second — keep each one under 10 words, no exceptions, no sentence that needs a second read.';
+  `${CAROUSEL_SHAPE} Every slide is read on a phone in under a second: keep each one under 10 words, with no sentence that needs a second read.`;
 
 // Shared CAPTION:/SLIDE n: parser for both formats below.
 function parseCarouselResponse(raw: string, expectedSlides: number): { caption: string; slideTexts: string[] } {
@@ -9272,7 +9317,7 @@ async function buildCarouselConcept(
       `VOICE DNA:\n${voiceDna ?? "Warm, authentic, conversational. Sounds like a real person."}\n\n` +
       `${toneLine}\n\n` +
       `The ${slideCount} images above are this agent's own real photos, given to you IN ORDER — this image order IS the slide order (image 1 = slide 1, image 2 = slide 2, and so on). Look at all ${slideCount} together and write ONE short line of on-image text for each slide so the whole set tells one story or makes one point about this topic: "${topic}" — grounded in what's actually in these photos, not generic.\n\n` +
-      `${CAROUSEL_STRUCTURE_INSTRUCTION}\n\n` +
+      `${CAROUSEL_STRUCTURE_INSTRUCTION}\n\n${socialCraftRules(profession)}\n\n` +
       "Also write one overall caption for the post itself (the thing that shows under the carousel, not on any slide). Length: " + CAPTION_LENGTH_RULE + " — same voice, same rules as any other post: no hyphens, no corporate language, no AI-tell phrases.\n\n" +
       (learnedFeedback ?? "") +
       EMOTIONAL_INTELLIGENCE_CHECK +
@@ -9321,7 +9366,7 @@ async function buildCarouselConcept(
     `VOICE DNA:\n${voiceDna ?? "Warm, authentic, conversational. Sounds like a real person."}\n\n` +
     `${toneLine}\n\n` +
     `Write exactly ${slideCount} short lines breaking down this topic: "${topic}"\n\n` +
-    `${CAROUSEL_STRUCTURE_INSTRUCTION}\n\n` +
+    `${CAROUSEL_STRUCTURE_INSTRUCTION}\n\n${socialCraftRules(profession)}\n\n` +
     "Also write one overall caption for the post itself (the thing that shows under the carousel, not on any slide). Length: " + CAPTION_LENGTH_RULE + " — same voice, same rules as any other post: no hyphens, no corporate language, no AI-tell phrases.\n\n" +
     (learnedFeedback ?? "") +
     EMOTIONAL_INTELLIGENCE_CHECK +
@@ -9771,16 +9816,26 @@ export const pickMonthlyCarouselCandidates = createServerFn({ method: "POST" })
 
       // Each carousel gets its own subject from the same rotating list the
       // captions use, so two carousels never teach the same thing.
-      const carouselPlan = await loadTieInPlan(data.agentId, profession);
+      const carouselPlan = await loadTieInPlan(data.agentId, profession, data.month);
       const carouselAudience = carouselPlan.audience;
+      const carouselWork = carouselAudience === "lender" ? "mortgage lending" : carouselAudience === "agent" ? "real estate" : prof;
+      // The month's first carousel teaches; the second is free. `made` is
+      // how many this month already has, so a top-up run takes the next job.
+      const made = Math.max(0, limit - remaining);
       const carouselVariety =
+        "What each carousel is for, in the order you return them:\n" +
+        Array.from({ length: wanted }, (_, i) => `Carousel ${i + 1}: ${carouselInstruction(made + i, carouselWork)}.`).join("\n") +
+        "\n" +
         (carouselAudience
-          ? `Give each carousel a different subject, in this order of preference (take the first that honestly suits the photo you picked, and never use one subject twice):\n` +
-            Array.from({ length: wanted + 3 }, (_, i) => tieInForPosition(carouselAudience, `${data.agentId}:carousel`, carouselPlan.startAt + i))
+          ? "Subjects for an expertise carousel, in order of preference (take the first that honestly suits the photo you picked):\n" +
+            Array.from({ length: 4 }, (_, i) => tieInForPosition(carouselAudience, `${data.agentId}:carousel`, carouselPlan.startAt + i))
               .map((a, i) => `${i + 1}. ${a.label}: ${a.guide}`)
               .join("\n") +
-            "\nNever invent a statistic, price, rate, client or sale.\n\n"
+            "\n"
           : "") +
+        "No two carousels share a purpose, structure or tone.\n\n" +
+        socialCraftRules(profession) +
+        "\n\n" +
         (carouselPlan.recentCaptions.length
           ? "ALREADY WRITTEN FOR THIS PERSON RECENTLY. Do not repeat the subject, opening move or closing line of any of these:\n" +
             carouselPlan.recentCaptions.map((c, i) => `${i + 1}. ${c}`).join("\n") +
@@ -9789,8 +9844,8 @@ export const pickMonthlyCarouselCandidates = createServerFn({ method: "POST" })
 
       const prompt =
         (expertWriterRole(carouselAudience, profession)) +
-        `You're choosing which of ${personLabel}'s own photos will become this month's Instagram/Facebook CAROUSELS — a single photo repeated behind 4-6 slides, with only the on-image text changing each slide (a tip list, a short step-by-step, a myth-vs-fact, "signs you need an agent," that kind of thing).\n\n` +
-        `This format works best when a photo's content supports breaking one idea into several distinct points. Favor those photos. When no photo is a perfect fit, still choose the strongest ones and build the carousel around an idea that honestly suits what the photo shows.\n\n` +
+        `You're choosing which of ${personLabel}'s own photos will become this month's Instagram/Facebook CAROUSELS — a single photo repeated behind 4-6 slides, with only the on-image text changing each slide.\n\n` +
+        `This format works best when a photo supports one idea told across several slides. Favor those photos. When no photo is a perfect fit, still choose the strongest ones and build the carousel around an idea that honestly suits what the photo shows.\n\n` +
         `VOICE DNA:\n${voiceDna ?? "Warm, authentic, conversational. Sounds like a real person."}\n\n` +
         `${toneLine}\n\n` +
         `You're looking at ${pool.length} numbered photos, in order, for ${agentCity ?? "their market"}.\n${photoNotes}\n\n` +
@@ -9895,13 +9950,6 @@ export const regeneratePhotoScanCaption = createServerFn({ method: "POST" })
     const voiceDna = withContentBrandingStrategyOptional(agent?.voice_summary ?? undefined, agent?.voice_answers);
     const learnedFeedback = await fetchLearnedFeedback(data.agentId);
     const contentTone = getAgentContentTone(agent?.voice_answers);
-    // Same monthly real estate nod quota scanMediaLibraryForMonth tracks —
-    // a rescan should count against (and respect) the same "2 a month"
-    // budget, not be a free way around it. Scoped to this post's own month
-    // and excludes this post's own existing metadata (it's about to be
-    // overwritten below with this rescan's fresh self-report anyway).
-    const plannedPurpose = (metadata as { scan_lane?: PostPurpose }).scan_lane;
-
     let arrayBuffer: ArrayBuffer;
     let mediaType = "image/jpeg";
     if (hasDrivePhoto) {
@@ -9992,7 +10040,9 @@ export const regeneratePhotoScanCaption = createServerFn({ method: "POST" })
       // identical — there's nothing telling it to avoid the previous angle.
       [post.content, ...(metadata.text_overlay_suggestions?.length ? ["On-screen text that was offered with it:", ...metadata.text_overlay_suggestions] : [])].join("\n"),
       contentTone,
-      plannedPurpose,
+      // Owner rule (2026-12-22): a rescan lets the writer decide what this
+      // photo is best used for; the old job is not carried over.
+      undefined,
       getAgentProfession(agent?.voice_answers),
       await loadTieInPlan(post.agent_id, getAgentProfession(agent?.voice_answers)),
       // A rescan must land on a different reminder than the one rejected.
@@ -10001,7 +10051,7 @@ export const regeneratePhotoScanCaption = createServerFn({ method: "POST" })
     if (!caption) throw new Error("Claude didn't return a usable caption for this photo — try again.");
 
     // Words only: the attached photo is carried over untouched.
-    const rescanned = rescanPostUpdate(metadata as Record<string, unknown>, {
+    const rescanned = rescanPostUpdate({ ...(metadata as Record<string, unknown>), ...(caption.category ? { post_category: caption.category } : {}) }, {
       title: caption.description,
       content: caption.suggestedPost,
       overlays: caption.textOverlaySuggestions,

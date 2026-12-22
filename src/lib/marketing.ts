@@ -41,6 +41,7 @@ import type { RenderJobView } from "@/lib/reel-render.server";
 import { restoreContractions, stripQuotesKeepApostrophes } from "@/lib/overlay-text";
 import { CLAUDE_NO_PRETHINKING, claudeTokenBudget, parseMonthInfo, resumableContent } from "@/lib/claude-options";
 import { chosenOnly } from "@/lib/creator-media";
+import { CAPTION_LENGTH_RULE, editLessonNote, interviewVoiceBlock } from "@/lib/interview-voice";
 import { EDUCATIONAL_VIDEO_TEMPLATE, LOCAL_DEVELOPMENT_VIDEO_TEMPLATE, nationalNewsVideoDirection, videoResearchResult, withMonthlyVideoScripts } from "@/lib/monthly-video-scripts";
 import { accountLockMessage, type AccountAccess } from "@/lib/account-access";
 
@@ -1160,7 +1161,7 @@ export const updateMarketingPost = createServerFn({ method: "POST" })
         agent_id: data.agentId,
         post_id: data.postId,
         rating: "edited",
-        notes: `Manually rewritten by the team to: "${data.content}"`,
+        notes: editLessonNote(existing.content, data.content, "team"),
       });
     }
 
@@ -3019,7 +3020,7 @@ export const updatePublicReviewPostContent = createServerFn({ method: "POST" })
         agent_id: agentId,
         post_id: data.postId,
         rating: "edited",
-        notes: `Manually rewritten via the public review link to: "${data.content}"`,
+        notes: editLessonNote(existing.content, data.content, "review link"),
       });
     }
     return { ok: true };
@@ -4301,6 +4302,11 @@ function brandContextAddendum(voiceAnswers: unknown): string | null {
         writingSamples,
     );
   }
+
+  // Their interview, word for word (see interview-voice.ts): the record of
+  // how they actually talk, which the summary profile only describes.
+  const interview = interviewVoiceBlock(voiceAnswers);
+  if (interview) parts.push(interview);
 
   const serviceAreas = typeof va.serviceAreas === "string" ? va.serviceAreas.trim() : "";
   if (serviceAreas) {
@@ -7960,7 +7966,7 @@ async function captionPhotoInVoice(
       ? `You are creating a social media post for a real estate agent named ${agentName ?? "the agent"} in ${agentCity ?? "their city"}.\n\n`
       : `You are creating a social media post for ${agentName ?? "the agent"}, a ${prof}, in ${agentCity ?? "their city"}.\n\n`) +
     `VOICE DNA:\n${voiceDna ?? (isRE ? "Warm, authentic, conversational. Sounds like a real person, not a real estate agent." : `Warm, authentic, conversational. Sounds like a real person, not a stiff ${prof}.`)}\n\n` +
-    "Look at this photo and write a social media post that:\n1. Starts from what you actually see — the setting, the mood, the moment\n2. Sounds EXACTLY like this person based on their Voice DNA above\n3. Is 1-3 sentences max — short, human, texted-a-friend energy\n4. " +
+    "Look at this photo and write a social media post that:\n1. Starts from what you actually see — the setting, the mood, the moment\n2. Sounds EXACTLY like this person based on their Voice DNA above\n3. Length: " + CAPTION_LENGTH_RULE + "\n4. " +
     `${toneLine} Always work in a light, natural reminder that ` +
     `${nodInstruction}\n` +
     // Added 2026-11-25 per Mike, reviewing a real month's output: nearly
@@ -8195,7 +8201,7 @@ async function captionVideoFramesInVoice(
       : `You are creating a social media Reel caption for ${agentName ?? "the agent"}, a ${prof}, in ${agentCity ?? "their city"}.\n\n`) +
     `VOICE DNA:\n${voiceDna ?? (isRE ? "Warm, authentic, conversational. Sounds like a real person, not a real estate agent." : `Warm, authentic, conversational. Sounds like a real person, not a stiff ${prof}.`)}\n\n` +
     `The images above are ${frames.length} frames captured in order across one short video clip — NOT separate photos. Treat them as a single clip: look at how the frames change from one to the next to understand what's actually happening/being said/being shown throughout it, start to finish.\n\n` +
-    "Write a social media post that:\n1. Starts from what's actually happening across the clip — the setting, the mood, the moment, any obvious action or story arc between frames\n2. Sounds EXACTLY like this person based on their Voice DNA above\n3. Is 1-3 sentences max — short, human, texted-a-friend energy\n4. Leans playful, funny, or personality-driven by default — treat this as a chance to make them look like a real person with a life, not a corporate agent. But always work in a light, natural reminder that " +
+    "Write a social media post that:\n1. Starts from what's actually happening across the clip — the setting, the mood, the moment, any obvious action or story arc between frames\n2. Sounds EXACTLY like this person based on their Voice DNA above\n3. Length: " + CAPTION_LENGTH_RULE + "\n4. Leans playful, funny, or personality-driven by default — treat this as a chance to make them look like a real person with a life, not a corporate agent. But always work in a light, natural reminder that " +
     `${nodLine}\n` +
     `5. Does NOT mention any specific location, city, neighborhood, or place name\n6. NO hyphens, NO corporate language, NO AI-tell phrases, no "As a ${isRE ? "real estate professional" : prof}" or any version of that\n7. Standard capitalization — never write in all lowercase\n\n` +
     "Also describe what's happening in the clip in one short sentence.\n\n" +

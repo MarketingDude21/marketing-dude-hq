@@ -73,3 +73,5 @@
 - [x] Verified live new-client challenge and expired-client lockout, protected-action refusal and self-exemption denial; 220 tests pass, including payment failure/reactivation and outage handling. Publish to deploy; no real customer subscription canceled during testing.
 
 - [x] Writing moves from Claude to ChatGPT: captions, Reel text, carousels, feedback rewrites, emails and video scripts, per Mike 2026-12-18 (Voice DNA profile, bios and database clean-up still use Claude)
+- [x] Whole saved interview, word for word, goes into every writing request; edits remembered with the draft they replaced; caption length follows the person (Mike 2026-12-22). Tested on one client's real interview; no full month run.
+- [ ] 19 of 37 profiles have no saved interview answers (12 of them have a profile only): Mike to decide whether they redo the interview.

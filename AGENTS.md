@@ -49,3 +49,4 @@
 - Reel frames use reelOutputSize (reel-output-size.ts): video service caps at 1080p.
 - Reel vs post: isReelPost (reel-kind.ts), by how it was made, never its current media.
 - Caption work reminders use real-estate-tie-ins.ts (loadTieInPlan). Why: open-ended nods repeat.
+- Writing prompts carry the verbatim interview via interviewVoiceBlock (interview-voice.ts) in brandContextAddendum; hand edits log via editLessonNote. Why: voice comes from their words, not a summary.

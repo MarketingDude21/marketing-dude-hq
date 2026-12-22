@@ -5,6 +5,7 @@ import { EmailPhotoCredit } from "@/components/EmailPhotoCredit";
 import { SendToSweetAssistButton } from "@/components/SendToSweetAssistButton";
 import { SocialPostPerformancePanel } from "@/components/SocialPostPerformance";
 import { socialPerformanceNeedsRefresh } from "@/lib/social-post-performance";
+import { driveFolderUrl, normalizeDriveFolderInput } from "@/lib/drive-folder-link";
 import { LocalPhotoSearch } from "@/components/LocalPhotoSearch";
 import { EmailInlinePhoto } from "@/components/EmailInlinePhoto";
 import { photosByLine } from "@/lib/email-photo-plan";
@@ -1675,7 +1676,7 @@ function Workspace({ agentId, agentEmail, isAdmin }: { agentId: string; agentEma
                 tab === t ? "bg-secondary text-foreground" : "text-muted-foreground hover:text-foreground"
               }`}
             >
-              {t === "calendar" ? "Content Calendar" : "Edited Videos–Google Drive"}
+              {t === "calendar" ? "Content Calendar" : "Long-form Production — Video Editing"}
             </button>
           ))}
         </div>
@@ -1691,7 +1692,7 @@ function Workspace({ agentId, agentEmail, isAdmin }: { agentId: string; agentEma
         )}
         {isAdmin && connectedDrive?.agentId === agentId && !hasDrive && (
           <button onClick={() => setShowDriveSetup((open) => !open)} className="mt-4 text-sm font-medium text-muted-foreground underline">
-            {showDriveSetup ? "Close edited-video setup" : "Connect edited-video folder"}
+            {showDriveSetup ? "Close production folder setup" : "Set Google Drive production folder"}
           </button>
         )}
         {((tab === "drive" && hasDrive) || (isAdmin && showDriveSetup)) && (
@@ -9903,16 +9904,16 @@ export function MediaTab({ agentId, isAdmin }: { agentId: string; isAdmin: boole
   return (
     <div className="space-y-4">
       <Card>
-        <h3 className="font-display text-sm font-semibold">Upload photos or short-form video</h3>
+        <h3 className="font-display text-base font-semibold">Social Media — Photos & Short Videos</h3>
         <p className="mt-1 text-xs text-muted-foreground">
-          Uploaded here, these are used for this agent's content the same way Drive photos are — once something's used
-          in a piece of content, mark it used below and it drops out of the active pool so it doesn't get suggested
-          again. This is separate from this agent's Google Drive folder — Drive photos still work exactly as they do
-          today, they just won't show up in this grid unless they're also uploaded here.
+          Upload photos and short videos here for social posts, Reels and carousels made in the app.
+          For longer footage our team will edit, choose Long-form Production — Video Editing above.
+          Mark media used below when you no longer want it suggested for new content.
         </p>
         <div className="mt-3 flex flex-wrap items-center gap-3">
           <input
             ref={fileInputRef}
+            aria-label="Upload social media photos and short videos"
             type="file"
             accept="image/*,video/*"
             multiple
@@ -9975,7 +9976,7 @@ export function MediaTab({ agentId, isAdmin }: { agentId: string; isAdmin: boole
         <Card>
           <p className="text-sm text-muted-foreground">
             {status === "available"
-              ? "Nothing uploaded natively for this agent yet — use the upload box above, or keep managing their Google Drive folder the way you do today."
+              ? "No social media photos or short videos uploaded yet — choose files above to add them."
               : "Nothing marked used yet."}
           </p>
         </Card>
@@ -10144,8 +10145,9 @@ export function MediaTab({ agentId, isAdmin }: { agentId: string; isAdmin: boole
 // agents on YMD's video services who still send long-form footage through
 // Drive. Nothing here ever writes back to Drive; their existing Drive
 // workflow (upload, the "used" subfolder move) is completely untouched.
-function DriveTab({ agentId, agentEmail, isAdmin, onFolderChanged }: { agentId: string; agentEmail: string | null; isAdmin: boolean; onFolderChanged: (folderId: string | null) => void }) {
+export function DriveTab({ agentId, agentEmail, isAdmin, onFolderChanged }: { agentId: string; agentEmail: string | null; isAdmin: boolean; onFolderChanged: (folderId: string | null) => void }) {
   const [data, setData] = useState<{ folderId: string | null; files: DriveFile[] } | null>(null);
+  const [savedFolderId, setSavedFolderId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [folderInput, setFolderInput] = useState("");
   const [saving, setSaving] = useState(false);
@@ -10180,6 +10182,15 @@ function DriveTab({ agentId, agentEmail, isAdmin, onFolderChanged }: { agentId: 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [agentId, status]);
 
+  useEffect(() => {
+    let cancelled = false;
+    setSavedFolderId(null);
+    listAgentDriveMedia({ data: { agentId, folderOnly: true } })
+      .then((folder) => { if (!cancelled) setSavedFolderId(folder.folderId); })
+      .catch(() => { /* The full listing already displays any access error. */ });
+    return () => { cancelled = true; };
+  }, [agentId]);
+
   async function markUsed(fileId: string) {
     setBusyId(fileId);
     try {
@@ -10209,9 +10220,11 @@ function DriveTab({ agentId, agentEmail, isAdmin, onFolderChanged }: { agentId: 
     setError(null);
     setSaveNote(null);
     try {
-      await setAgentDriveFolder({ data: { agentId, driveFolderId: folderInput } });
-      setSaveNote(`Saved — this agent's Drive folder is now ${folderInput.trim()}.`);
-      onFolderChanged(folderInput.trim());
+      const folderId = normalizeDriveFolderInput(folderInput);
+      await setAgentDriveFolder({ data: { agentId, driveFolderId: folderId } });
+      setSavedFolderId(folderId);
+      setSaveNote("Saved — this client's production folder is ready to open below.");
+      onFolderChanged(folderId);
       setFolderInput("");
       reload();
     } catch (e) {
@@ -10231,6 +10244,7 @@ function DriveTab({ agentId, agentEmail, isAdmin, onFolderChanged }: { agentId: 
     setSaveNote(null);
     try {
       await setAgentDriveFolder({ data: { agentId, driveFolderId: "" } });
+      setSavedFolderId(null);
       setSaveNote("Removed — this agent's Drive connection is cleared.");
       onFolderChanged(null);
       reload();
@@ -10244,11 +10258,17 @@ function DriveTab({ agentId, agentEmail, isAdmin, onFolderChanged }: { agentId: 
   return (
     <div className="space-y-4">
       <Card>
-        <h3 className="font-display text-sm font-semibold">Edited Videos–Google Drive</h3>
+        <h3 className="font-display text-lg font-semibold">Long-form Production — Video Editing</h3>
         <p className="mt-1 text-xs text-muted-foreground">
-          For clients whose videos we edit: a live, read-only view of their connected Drive folder. This never writes anything back to Drive;
-          uploading and marking things used still happens exactly as it does today, over there, untouched.
+          Video editing goes here. Open your Google Drive production folder to upload longer videos
+          for our team to edit. These files stay in Drive, separate from the app's social media upload library.
         </p>
+        {savedFolderId && driveFolderUrl(savedFolderId) && (
+          <a href={driveFolderUrl(savedFolderId)!} target="_blank" rel="noreferrer"
+            className="mt-4 inline-flex rounded-full bg-primary px-5 py-3 text-sm font-semibold text-primary-foreground">
+            Open Google Drive — Upload Production Videos ↗
+          </a>
+        )}
         {/* Cross-check for admin (2026-09-18) — per Mike's report that a
             Drive folder connection "still" isn't reaching the client-facing
             view even after being set here. The save/read code both target
@@ -10266,22 +10286,27 @@ function DriveTab({ agentId, agentEmail, isAdmin, onFolderChanged }: { agentId: 
         )}
         {isAdmin && (
           <>
+            <label htmlFor={`production-folder-${agentId}`} className="mt-4 block text-sm font-semibold">
+              {savedFolderId ? "Change this client's Google Drive folder link" : "Set this client's Google Drive folder link"}
+            </label>
             <div className="mt-3 flex flex-wrap items-center gap-2">
               <input
+                id={`production-folder-${agentId}`}
                 value={folderInput}
                 onChange={(e) => setFolderInput(e.target.value)}
-                placeholder={data?.folderId ? `Currently: ${data.folderId}` : "Paste this agent's Drive folder ID"}
-                className="min-w-[220px] flex-1 rounded-xl border border-border bg-glass px-3 py-1.5 text-sm outline-none"
+                placeholder="Paste Google Drive folder link or ID"
+                className="min-w-0 w-full sm:w-auto sm:flex-1 rounded-xl border border-border bg-glass px-3 py-2 text-sm outline-none"
               />
               <Button onClick={saveFolder} disabled={saving || !folderInput.trim()}>
-                {saving ? "Saving…" : "Save folder ID"}
+                {saving ? "Saving…" : "Save production folder"}
               </Button>
-              {data?.folderId && (
+              {savedFolderId && (
                 <Button variant="danger" onClick={removeFolder} disabled={removing}>
                   {removing ? "Removing…" : "Remove connection"}
                 </Button>
               )}
             </div>
+            <p className="mt-2 text-xs text-muted-foreground">Use the client's existing production folder. Saving its link does not change Google Drive sharing permissions.</p>
             {saveNote && <p className="mt-2 text-xs text-muted-foreground">{saveNote}</p>}
           </>
         )}
@@ -10318,8 +10343,8 @@ function DriveTab({ agentId, agentEmail, isAdmin, onFolderChanged }: { agentId: 
       {!error && data !== null && !data.folderId && (
         <Card>
           <p className="text-sm text-muted-foreground">
-            No Drive folder connected for this agent yet
-            {isAdmin ? " — paste their folder ID above." : " — ask your team to connect one."}
+            No production folder connected for this client yet
+            {isAdmin ? " — paste their Google Drive folder link above." : " — your team needs to add the Google Drive folder link before you can upload production videos."}
           </p>
         </Card>
       )}

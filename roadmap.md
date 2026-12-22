@@ -90,3 +90,5 @@
 - [ ] Strategy prompt, not built yet: recommended publishing order across the 14 pieces; turning post performance into writing guidance; suggested Voice DNA updates from repeated edits; category label on each card.
 
 - [x] Make post stats prominent directly beneath published post titles on both calendars; real metrics checked on admin/client views and phone layout, with seven performance tests passing.
+
+- [x] Upload screen: separate social media uploads and Long-form Production — Video Editing; prominent admin Drive-folder link setup, same folder on calendar. Desktop/phone checked on Steve Ray’s existing folder; invalid-link protection and four tests pass. No client folders or content changed; saving a new real folder was not exercised.

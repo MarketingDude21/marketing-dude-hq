@@ -48,5 +48,6 @@
 - Carousel replacement uses carouselConceptInput/carouselReplacementInput and replaceCarouselMetadata; sources are agent-owned photos and all slides change in one save. Why: keeps calendar placement, no silent overwrite.
 - Reel frames use reelOutputSize (reel-output-size.ts).
 - Reel vs post: isReelPost (reel-kind.ts), by how it was made, never its current media.
-- Caption work reminders use real-estate-tie-ins.ts (loadTieInPlan).
+- Owner writing rules live once in writing-rules.ts (writeText adds them); prompts never restate them.
+- Captions: one work instruction (tieInInstruction); monthly post purposes come from post-purposes.ts.
 - Writing prompts carry the verbatim interview (interviewVoiceBlock); hand edits log via editLessonNote. Why: voice from their words.

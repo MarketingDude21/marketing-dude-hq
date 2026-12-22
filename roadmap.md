@@ -78,3 +78,9 @@
 
 - [x] Remove fixed caption sentence limits across writing and rewrites; preserve real storytelling and saved content.
 - [x] Apply clean, humble, client-respectful writing and inclusive holiday defaults; all 249 tests and three synthetic ChatGPT samples passed, no client records changed.
+
+- [x] One rulebook in a clear order (owner rules, their own words, purpose, light style); duplicate and conflicting instructions removed (Mike 2026-12-22)
+- [x] Removed the old "1-3 sentences max" line from 13 saved voice profiles; originals kept as backup
+- [x] Monthly photo posts get their purpose before writing: 1 thank-you, 2 local when photos support it, rest work/personal; confirmed place names allowed
+- [x] Before-and-after test on 8 of Mike's own photos saved to Files. A full monthly run through the app was not exercised.
+- [ ] Later: story bank, best openings and post performance tracking (from Mike's memory-systems document)

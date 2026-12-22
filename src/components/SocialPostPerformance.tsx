@@ -21,11 +21,11 @@ export function SocialPostPerformancePanel({
 }) {
   const platforms = SOCIAL_RESULT_PLATFORMS.filter((name) => performance?.platforms[name] !== undefined);
   return (
-    <div className="w-full rounded-xl border border-border bg-background/60 p-3" aria-live="polite" data-testid="social-post-performance">
+    <section className="w-full rounded-xl border border-primary/40 bg-primary/5 p-4" aria-label="Post stats" aria-live="polite" data-testid="social-post-performance">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <p className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-          <BarChart3 className="size-3.5" /> Post results
-        </p>
+        <h4 className="flex items-center gap-2 text-base font-semibold text-foreground">
+          <BarChart3 className="size-5 text-primary" /> Post stats
+        </h4>
         <Button type="button" variant="ghost" size="sm" className="h-7 px-2 text-xs" onClick={onRefresh} disabled={refreshing}>
           <RefreshCw className={refreshing ? "animate-spin" : undefined} />
           {refreshing ? "Refreshing…" : "Refresh results"}
@@ -43,7 +43,7 @@ export function SocialPostPerformancePanel({
           return (
             <div key={name}>
               <div className="mb-1.5 flex items-center justify-between gap-2">
-                <p className="text-xs font-semibold">{socialPlatformLabel(name)}</p>
+                <p className="text-sm font-semibold">{socialPlatformLabel(name)}</p>
                 {result.postUrl && (
                   <a href={result.postUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-xs text-primary hover:underline">
                     View post <ExternalLink className="size-3" />
@@ -51,11 +51,11 @@ export function SocialPostPerformancePanel({
                 )}
               </div>
               {metrics.length > 0 ? (
-                <dl className="flex flex-wrap gap-1.5">
+                <dl className="grid grid-cols-2 gap-2 sm:grid-cols-3">
                   {metrics.map((metric) => (
-                    <div key={metric.key} className="rounded-lg bg-muted px-2 py-1.5">
-                      <dt className="text-[10px] leading-tight text-muted-foreground">{metric.label}</dt>
-                      <dd className="text-sm font-semibold leading-tight">{formatSocialMetric(metric)}</dd>
+                    <div key={metric.key} className="min-w-0 rounded-lg border border-border bg-background/80 px-3 py-2">
+                      <dt className="text-xs leading-tight text-muted-foreground">{metric.label}</dt>
+                      <dd className="mt-1 text-xl font-bold leading-tight tabular-nums">{formatSocialMetric(metric)}</dd>
                     </div>
                   ))}
                 </dl>
@@ -71,11 +71,11 @@ export function SocialPostPerformancePanel({
       </div>
 
       {performance?.checkedAt && (
-        <p className="mt-2 text-[10px] text-muted-foreground">
+        <p className="mt-3 text-xs text-muted-foreground">
           Results saved {new Date(performance.checkedAt).toLocaleString()}
         </p>
       )}
       {error && <p className="mt-1 text-xs text-muted-foreground">{error}</p>}
-    </div>
+    </section>
   );
 }

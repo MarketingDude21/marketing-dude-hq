@@ -4887,6 +4887,10 @@ function PostCard({
         <StatusBadge status={post.status} />
       </div>
 
+      {(post.content_type === "post" || post.content_type === "carousel") && post.metadata?.upload_post_status === "posted" && (
+        <ScheduleToSocialBox agentId={agentId} post={post} onChanged={onChanged} />
+      )}
+
       <div className="mt-4 border-t border-border pt-4">
         {/* Single-photo display — posts only now. Emails moved to their
               own multi-photo flow (EmailPhotosPanel, just below) 2026-09-21
@@ -5567,7 +5571,7 @@ function PostCard({
             video script has nothing for Upload-Post to post, so this still
             skips those — but as of 2026-12-06, Carousels can post directly
             too (see scheduleAgentPostToSocial's own carousel branch). */}
-        {(post.content_type === "post" || post.content_type === "carousel") && (
+        {(post.content_type === "post" || post.content_type === "carousel") && post.metadata?.upload_post_status !== "posted" && (
           <ScheduleToSocialBox agentId={agentId} post={post} onChanged={onChanged} />
         )}
 

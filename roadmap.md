@@ -88,3 +88,5 @@
 
 - [x] Monthly strategy (Mike's prompt, 2026-12-22): 8 photo posts planned together (2 expertise, 2 gratitude, 1 personal, 1 community, 1 referral, 1 creative), 4 Reels and 2 carousels with their own jobs, shared month plan and three months of history shown to every writer. Extra scans, rescans and Content Creator let the AI decide. Saved content untouched. Sampled on Mike's photos; a full month through the app not run.
 - [ ] Strategy prompt, not built yet: recommended publishing order across the 14 pieces; turning post performance into writing guidance; suggested Voice DNA updates from repeated edits; category label on each card.
+
+- [x] Make post stats prominent directly beneath published post titles on both calendars; real metrics checked on admin/client views and phone layout, with seven performance tests passing.

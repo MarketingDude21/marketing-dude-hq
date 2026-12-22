@@ -1775,6 +1775,12 @@ function PublicPostCard({
         <span className={`shrink-0 rounded-full px-3 py-1 text-xs font-semibold ${statusStyles}`}>{statusLabel}</span>
       </div>
 
+      {(post.metadata?.upload_post_status === "posted" || socialPerformanceNeedsRefresh(post.metadata)) && (
+        <div className="mt-4">
+          <PublicPostResults token={token} post={post} onChanged={onChanged} />
+        </div>
+      )}
+
       <div className="mt-4 border-t border-border pt-4">
         {/* Photo + its own controls together as one block, matching admin's
               PostCard (2026-09-29) — "look at the photo and either change it
@@ -2201,11 +2207,6 @@ function PublicPostCard({
                 </Button>
               </div>
             </div>
-          </div>
-        )}
-        {(post.metadata?.upload_post_status === "posted" || socialPerformanceNeedsRefresh(post.metadata)) && (
-          <div className="mt-4">
-            <PublicPostResults token={token} post={post} onChanged={onChanged} />
           </div>
         )}
       </div>

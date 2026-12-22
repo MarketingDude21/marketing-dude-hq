@@ -11,6 +11,7 @@ import {
   type ChatMessageRow,
 } from "@/lib/marketing";
 import { CLAUDE_NO_PRETHINKING } from "@/lib/claude-options";
+import { STORY_LENGTH_RULE, WRITING_BOUNDARIES } from "@/lib/writing-rules";
 
 // The 16-question Voice DNA interview. Ported verbatim from the standalone
 // voice-dna Netlify app (marketing-dude-platform/voice-dna/index.html) so
@@ -308,7 +309,9 @@ function buildVoiceDnaPrompt(name: string, city: string, answers: VoiceDnaAnswer
 
   return `You are building a Voice DNA profile for a real estate agent. This is NOT about real estate — it is about who they are as a person.
 
-GOAL: A profile so specific and human that content written with it could NEVER be mistaken for AI. Posts will be 1-3 sentences max. Everything should sound like they texted a friend.
+GOAL: A profile so specific and human that content written with it could NEVER be mistaken for AI. ${STORY_LENGTH_RULE}. Everything should sound like this person talking to a friend.
+
+${WRITING_BOUNDARIES}
 
 Agent: ${name}, ${city}.
 
@@ -366,7 +369,7 @@ OFF-LIMITS:
 [Pull directly from their boundaries answer — people, topics, or anything they said should stay private. If nothing was shared, write "Nothing specified — ask before referencing family or past jobs."]
 
 SHORT-FORM RULES:
-[How their 1-3 sentence posts should land.]
+[How their posts should land in their own voice. No sentence limits: leave room for a full story when the moment calls for one, and keep a brief thought brief.]
 
 AUTHENTICITY TEST:
 "Would ${name} actually text this to a friend?"

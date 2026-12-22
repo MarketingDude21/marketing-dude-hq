@@ -42,6 +42,7 @@ import { restoreContractions, stripQuotesKeepApostrophes } from "@/lib/overlay-t
 import { CLAUDE_NO_PRETHINKING, claudeTokenBudget, parseMonthInfo, resumableContent } from "@/lib/claude-options";
 import { chosenOnly } from "@/lib/creator-media";
 import { CAPTION_LENGTH_RULE, editLessonNote, interviewVoiceBlock } from "@/lib/interview-voice";
+import { HOLIDAY_GREETING_BY_MONTH, stripWritingProfanity, WRITING_BOUNDARIES } from "@/lib/writing-rules";
 import { EDUCATIONAL_VIDEO_TEMPLATE, LOCAL_DEVELOPMENT_VIDEO_TEMPLATE, nationalNewsVideoDirection, videoResearchResult, withMonthlyVideoScripts } from "@/lib/monthly-video-scripts";
 import { accountLockMessage, type AccountAccess } from "@/lib/account-access";
 
@@ -1972,7 +1973,7 @@ export const rewritePostContent = createServerFn({ method: "POST" })
     const firstName = agentName.split(" ")[0] || agentName;
     const agentCity = agent?.market_area ?? "their market";
     const dna = withContentBrandingStrategy(
-      agent?.voice_summary ?? "Warm, conversational, authentic real estate agent. Short posts. Real human energy.",
+      agent?.voice_summary ?? "Warm, conversational, authentic real estate agent. Story-driven posts. Real human energy.",
       agent?.voice_answers,
     );
 
@@ -1984,7 +1985,7 @@ export const rewritePostContent = createServerFn({ method: "POST" })
           : "social media post";
     const formatRule =
       existing.content_type === "post"
-        ? "4. 2 to 4 sentences max\n"
+        ? `4. ${CAPTION_LENGTH_RULE}\n`
         : existing.content_type === "video"
           ? "4. Keep the HOOK / BODY / CLOSE format, written to be spoken, 150 words maximum\n"
           : "4. Keep the SUBJECT OPTIONS / EMAIL BODY format\n";
@@ -2119,7 +2120,7 @@ export const sendPostFeedbackMessage = createServerFn({ method: "POST" })
     const firstName = agentName.split(" ")[0] || agentName;
     const agentCity = agent?.market_area ?? "their market";
     const dna = withContentBrandingStrategy(
-      agent?.voice_summary ?? "Warm, conversational, authentic real estate agent. Short posts. Real human energy.",
+      agent?.voice_summary ?? "Warm, conversational, authentic real estate agent. Story-driven posts. Real human energy.",
       agent?.voice_answers,
     );
 
@@ -2133,7 +2134,7 @@ export const sendPostFeedbackMessage = createServerFn({ method: "POST" })
       existing.content_type === "email" ? "EMAIL" : existing.content_type === "video" ? "SCRIPT" : "POST";
     const formatRule =
       existing.content_type === "post"
-        ? "Keep it 2 to 4 sentences max.\n"
+        ? `${CAPTION_LENGTH_RULE}.\n`
         : existing.content_type === "video"
           ? "Keep the HOOK / BODY / CLOSE format, written to be spoken, 150 words maximum.\n"
           : "Keep the SUBJECT OPTIONS / EMAIL BODY format.\n";
@@ -3059,7 +3060,7 @@ export const rewritePublicReviewPost = createServerFn({ method: "POST" })
     const firstName = agentName.split(" ")[0] || agentName;
     const agentCity = agent?.market_area ?? "their market";
     const dna = withContentBrandingStrategy(
-      agent?.voice_summary ?? "Warm, conversational, authentic real estate agent. Short posts. Real human energy.",
+      agent?.voice_summary ?? "Warm, conversational, authentic real estate agent. Story-driven posts. Real human energy.",
       agent?.voice_answers,
     );
 
@@ -3071,7 +3072,7 @@ export const rewritePublicReviewPost = createServerFn({ method: "POST" })
           : "social media post";
     const formatRule =
       existing.content_type === "post"
-        ? "4. 2 to 4 sentences max\n"
+        ? `4. ${CAPTION_LENGTH_RULE}\n`
         : existing.content_type === "video"
           ? "4. Keep the HOOK / BODY / CLOSE format, written to be spoken, 150 words maximum\n"
           : "4. Keep the SUBJECT OPTIONS / EMAIL BODY format\n";
@@ -4459,7 +4460,7 @@ function buildContentPrompt(
       "- Open with a scene or a pain point — never a summary or a general statement.\n" +
       "- Write to ONE person, not an audience — like you're talking to one friend, not posting to a crowd.\n" +
       "- Tell a story or make a single clear point.\n" +
-      "- 2 to 4 sentences max. Short. Punchy. Human.\n" +
+      `- ${CAPTION_LENGTH_RULE}.\n` +
       "- No hyphens used as dashes anywhere, and no hyphens in compound modifiers either (write well known, not well-known)\n" +
       (isRE
         ? '- No "As a real estate professional" or any version of that\n- No "Navigating the market" — never\n'
@@ -4529,7 +4530,7 @@ export const generateMarketingContent = createServerFn({ method: "POST" })
     const agentName = agent?.full_name ?? "the agent";
     const agentCity = agent?.market_area ?? "their market";
     const voiceDna = withContentBrandingStrategy(
-      agent?.voice_summary ?? "Warm, conversational, authentic real estate agent. Short posts. Real human energy.",
+      agent?.voice_summary ?? "Warm, conversational, authentic real estate agent. Story-driven posts. Real human energy.",
       agent?.voice_answers,
     );
 
@@ -4766,7 +4767,7 @@ function buildChatSystemPrompt(
   if (mode === "post") {
     return (
       base +
-      `Right now you're in the IDEA FACTORY. This tab is a think tank, not a form for cranking out one final post — when someone says something like "I need ideas for...", give them a handful of distinct, specific content angles or concepts (not generic topics), grounded in their Voice DNA and brand profile, plus anything locally relevant. For each idea, a one or two line hook/angle is enough — you don't need to write the whole thing out. If they pick one and want it actually written up as a finished, ready-to-post social post, go ahead and write it right here, short (2-4 sentences), feeling like a text to a friend, not a broadcast — ${isRE ? "real estate" : `being a ${prof}`} as a casual aside, not the whole point, unless they specifically want something transaction-focused.`
+      `Right now you're in the IDEA FACTORY. This tab is a think tank, not a form for cranking out one final post — when someone says something like "I need ideas for...", give them a handful of distinct, specific content angles or concepts (not generic topics), grounded in their Voice DNA and brand profile, plus anything locally relevant. For each idea, a one or two line hook/angle is enough — you don't need to write the whole thing out. If they pick one and want it actually written up as a finished, ready-to-post social post, go ahead and write it right here, with room for the whole story (${CAPTION_LENGTH_RULE}), feeling like a conversation with a friend, not a broadcast — ${isRE ? "real estate" : `being a ${prof}`} as a casual aside, not the whole point, unless they specifically want something transaction-focused.`
     );
   }
 
@@ -4775,7 +4776,7 @@ function buildChatSystemPrompt(
   // in case photo_scan is ever routed through here some other way.
   return (
     base +
-    `Right now you're helping write a SOCIAL POST. Every post should tell a small story or make one clear point, be short (2-4 sentences), and feel like a text to a friend, not a broadcast. ${isRE ? "Real estate" : `Being a ${prof}`} should feel like a casual aside, not the whole point, unless they're specifically asking for something transaction-focused.`
+    `Right now you're helping write a SOCIAL POST. Every post should tell a small story or make one clear point, follow this length guidance: ${CAPTION_LENGTH_RULE}, and feel like a conversation with a friend, not a broadcast. ${isRE ? "Real estate" : `Being a ${prof}`} should feel like a casual aside, not the whole point, unless they're specifically asking for something transaction-focused.`
   );
 }
 
@@ -4823,7 +4824,7 @@ export const sendAgentChatMessage = createServerFn({ method: "POST" })
     const agentName = agent?.full_name ?? "the agent";
     const agentCity = agent?.market_area ?? "their market";
     const voiceDna = withContentBrandingStrategy(
-      agent?.voice_summary ?? "Warm, conversational, authentic real estate agent. Short posts. Real human energy.",
+      agent?.voice_summary ?? "Warm, conversational, authentic real estate agent. Story-driven posts. Real human energy.",
       agent?.voice_answers,
     );
 
@@ -5899,6 +5900,7 @@ const WEB_SEARCH_INSTRUCTION =
 // since today's incident proved prompt compliance alone isn't reliable
 // enough for this.
 export const EMOTIONAL_INTELLIGENCE_CHECK =
+  `\n\n${WRITING_BOUNDARIES}\n` +
   "\n\nBEFORE YOU FINISH, three absolute rules, then a read-back:\n" +
   "1. NO profanity or crude language, ever, under any circumstance — not even one word, not even if the agent's own voice sounds blunt, edgy, or unfiltered. Find a clean way to say it instead.\n" +
   "2. NO sarcasm, deflection, or joke that makes the agent sound dismissive, mean, or like a jerk toward anyone — a client, a colleague, or even themselves. Casual and funny is good; mean, eye-rolling, or 'ugh, people' in tone is not, even dressed up as relatable humor.\n" +
@@ -6031,17 +6033,7 @@ export async function callClaude(
 // the ones that actually showed up and their obvious variants; word-boundary
 // matched so it never touches an unrelated word that happens to contain one
 // of these as a substring.
-const PROFANITY_PATTERN =
-  /\b(fuck(?:ing|ed|er|s)?|shit(?:ty|s)?|assholes?|bullshit|bitch(?:es|y|ing)?|bastards?|dickhead|goddamn(?:it)?)\b/gi;
-
-function stripProfanity(text: string): string {
-  return text
-    .replace(PROFANITY_PATTERN, "")
-    .replace(/[ \t]{2,}/g, " ")
-    .replace(/[ \t]+([,.!?])/g, "$1")
-    .replace(/^[,\s]+/, "")
-    .trim();
-}
+const stripProfanity = stripWritingProfanity;
 
 // Added 2026-11-25, same day, third pass — a hard backstop under the new
 // "do this check silently" instruction in EMOTIONAL_INTELLIGENCE_CHECK
@@ -6145,25 +6137,6 @@ function firstWeekdayOfMonth(year: number, monthIndex: number, targetDow: number
   return `${year}-${String(monthIndex + 1).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
 }
 
-// One holiday per calendar month, each the natural "everyone already knows
-// this one" pick for that month — this is a starting proposal, not something
-// Mike has confirmed yet; easy to swap any single entry without touching the
-// rest of this feature. monthIndex is 0-based (0 = January).
-const HOLIDAY_GREETING_BY_MONTH: { monthIndex: number; holiday: string }[] = [
-  { monthIndex: 0, holiday: "New Year's Day" },
-  { monthIndex: 1, holiday: "Valentine's Day" },
-  { monthIndex: 2, holiday: "St. Patrick's Day" },
-  { monthIndex: 3, holiday: "Easter" },
-  { monthIndex: 4, holiday: "Mother's Day" },
-  { monthIndex: 5, holiday: "Father's Day" },
-  { monthIndex: 6, holiday: "Independence Day (the Fourth of July)" },
-  { monthIndex: 7, holiday: "Back to School season" },
-  { monthIndex: 8, holiday: "Labor Day" },
-  { monthIndex: 9, holiday: "Halloween" },
-  { monthIndex: 10, holiday: "Thanksgiving" },
-  { monthIndex: 11, holiday: "Christmas" },
-];
-
 // Market Update trigger months, per Mike (2026-12-10): "triggered at the end
 // of every quarter. April, July, Oct, January" — one month after each real
 // calendar quarter ends (Jan covers Q4, Apr covers Q1, Jul covers Q2, Oct
@@ -6262,7 +6235,7 @@ function buildHolidayGreetingPrompt(params: {
     "Rules:\n" +
     `- Make it feel like ${holiday}: festive, celebratory and full of the season. Use the sights, sounds, food, traditions and mood people actually associate with ${holiday}, and let ${agentName}'s own humor and warmth show. It should make the reader smile.\n` +
     `- Write it the way ${agentName} would actually write to someone they genuinely know, never like a mass greeting card. Festive does not mean generic: no stock lines such as "wishing you and yours" or "from our family to yours".\n` +
-    "- Short — 4 to 8 sentences, this is a greeting, not a newsletter\n" +
+    "- Let the greeting feel natural for this person: enough room for a real personal note, without padding or a sentence quota.\n" +
     `- Subject lines are festive and playful, each one a different idea, and none of them is just the holiday's name or "Happy ${holiday}" on its own\n` +
     "- No hyphens, including in compound modifiers (well known, not well-known)\n" +
     "- No corporate language, no AI-tell phrases\n" +
@@ -6588,7 +6561,7 @@ export const generateMonthlyBatch = createServerFn({ method: "POST" })
           "- Open with a scene or a pain point — never a summary or a general statement.\n" +
           "- Write to ONE person, not an audience — like you're talking to one friend, not posting to a crowd.\n" +
           "- Tell a story or make a single clear point. If you cannot explain what the post is about in one sentence, rewrite it.\n" +
-          "- 2 to 4 sentences max. Short. Punchy. Human.\n" +
+          `- ${CAPTION_LENGTH_RULE}.\n` +
           "- No hyphens used as dashes anywhere, and no hyphens in compound modifiers either (write well known, not well-known)\n" +
           (batchIsRE
             ? '- No "As a real estate professional" or any version of that\n- No "Navigating the market" — never\n'
@@ -8192,8 +8165,8 @@ async function captionVideoFramesInVoice(
   const isRE = isRealEstateProfession(profession);
   const prof = profession?.trim() || "real estate agent";
   const nodLine = isRE
-    ? `${agentName ?? "this person"} is in real estate — a quick aside, a joke, a callback, a one-liner — even when the clip has nothing to do with real estate. Keep the real estate nod small: a wink, never the whole point of the post, and never a pitch or a listing plug. If the clip IS an unmistakable real estate moment (a listing, a closing, a sign, a showing, a walkthrough), let real estate be more central, same playful voice. Only skip the real estate nod entirely on the rare clip where working one in would be genuinely awkward or forced.`
-    : `${agentName ?? "this person"} works as a ${prof} — a quick aside, a joke, a callback, a one-liner — even when the clip has nothing to do with their work. Figure out what a real, natural nod looks like for a ${prof} specifically (think about what their version of a real estate agent's "closing" or "listing" would even be, and use something true to that, never a real estate concept copied over word for word). Keep it small: a wink, never the whole point of the post, and never a pitch. If the clip IS an unmistakable moment from their work as a ${prof}, let that be more central, same playful voice. Only skip the nod entirely on the rare clip where working one in would be genuinely awkward or forced.`;
+    ? `${agentName ?? "this person"} is in real estate — a quick aside, a joke, a callback, a one-liner — even when the clip has nothing to do with real estate. Keep the real estate nod small: a wink, never the whole point of the post, and never a pitch or a listing plug. If the clip IS an unmistakable real estate moment (a listing, a closing, a sign, a showing, a walkthrough), let real estate be more central, same chosen voice. Only skip the real estate nod entirely on the rare clip where working one in would be genuinely awkward or forced.`
+    : `${agentName ?? "this person"} works as a ${prof} — a quick aside, a joke, a callback, a one-liner — even when the clip has nothing to do with their work. Figure out what a real, natural nod looks like for a ${prof} specifically (think about what their version of a real estate agent's "closing" or "listing" would even be, and use something true to that, never a real estate concept copied over word for word). Keep it small: a wink, never the whole point of the post, and never a pitch. If the clip IS an unmistakable moment from their work as a ${prof}, let that be more central, same chosen voice. Only skip the nod entirely on the rare clip where working one in would be genuinely awkward or forced.`;
   const prompt =
     (tieIn ? expertWriterRole(tieIn.audience, profession) : "") +
     (isRE
@@ -8201,7 +8174,7 @@ async function captionVideoFramesInVoice(
       : `You are creating a social media Reel caption for ${agentName ?? "the agent"}, a ${prof}, in ${agentCity ?? "their city"}.\n\n`) +
     `VOICE DNA:\n${voiceDna ?? (isRE ? "Warm, authentic, conversational. Sounds like a real person, not a real estate agent." : `Warm, authentic, conversational. Sounds like a real person, not a stiff ${prof}.`)}\n\n` +
     `The images above are ${frames.length} frames captured in order across one short video clip — NOT separate photos. Treat them as a single clip: look at how the frames change from one to the next to understand what's actually happening/being said/being shown throughout it, start to finish.\n\n` +
-    "Write a social media post that:\n1. Starts from what's actually happening across the clip — the setting, the mood, the moment, any obvious action or story arc between frames\n2. Sounds EXACTLY like this person based on their Voice DNA above\n3. Length: " + CAPTION_LENGTH_RULE + "\n4. Leans playful, funny, or personality-driven by default — treat this as a chance to make them look like a real person with a life, not a corporate agent. But always work in a light, natural reminder that " +
+    "Write a social media post that:\n1. Starts from what's actually happening across the clip — the setting, the mood, the moment, any obvious action or story arc between frames\n2. Sounds EXACTLY like this person based on their Voice DNA above\n3. Length: " + CAPTION_LENGTH_RULE + "\n4. Uses their chosen tone, Relatable by default: down to earth and human, with natural storytelling rather than forced jokes. But always work in a light, natural reminder that " +
     `${nodLine}\n` +
     `5. Does NOT mention any specific location, city, neighborhood, or place name\n6. NO hyphens, NO corporate language, NO AI-tell phrases, no "As a ${isRE ? "real estate professional" : prof}" or any version of that\n7. Standard capitalization — never write in all lowercase\n\n` +
     "Also describe what's happening in the clip in one short sentence.\n\n" +
@@ -8214,6 +8187,7 @@ async function captionVideoFramesInVoice(
       ? `\n\nNOTE FROM THE AGENT ABOUT THIS VIDEO: "${agentNotes.trim()}" — use this to understand who/what is actually in the clip (e.g. a specific person's name, a relationship, context the frames alone can't show), but don't just repeat it verbatim as the caption.\n`
       : "") +
     rescanAvoidNote(previous, "video") +
+    EMOTIONAL_INTELLIGENCE_CHECK +
     "\n\nIf the frames are black, blank or otherwise show nothing you can describe, reply with the single word UNREADABLE and nothing else. Never write a caption about not being able to see the clip." +
     "\n\nOutput format:\nDESCRIPTION: [one sentence of what's happening in the clip]\nPOST: [the social media caption]\nTEXT OVERLAYS:\n1. [short overlay line]\n2. [short overlay line]\n3. [short overlay line]";
 
@@ -9424,7 +9398,7 @@ async function buildCarouselConcept(
       `${toneLine}\n\n` +
       `The ${slideCount} images above are this agent's own real photos, given to you IN ORDER — this image order IS the slide order (image 1 = slide 1, image 2 = slide 2, and so on). Look at all ${slideCount} together and write ONE short line of on-image text for each slide so the whole set tells one story or makes one point about this topic: "${topic}" — grounded in what's actually in these photos, not generic.\n\n` +
       `${CAROUSEL_STRUCTURE_INSTRUCTION}\n\n` +
-      "Also write one short overall caption for the post itself (1-3 sentences, the thing that shows under the carousel, not on any slide) — same voice, same rules as any other post: no hyphens, no corporate language, no AI-tell phrases.\n\n" +
+      "Also write one overall caption for the post itself (the thing that shows under the carousel, not on any slide). Length: " + CAPTION_LENGTH_RULE + " — same voice, same rules as any other post: no hyphens, no corporate language, no AI-tell phrases.\n\n" +
       (learnedFeedback ?? "") +
       EMOTIONAL_INTELLIGENCE_CHECK +
       `\n\nOutput format EXACTLY:\nCAPTION: [the overall post caption]\n${Array.from({ length: slideCount }, (_, i) => `SLIDE ${i + 1}: [short on-image text for slide ${i + 1}]`).join("\n")}`;
@@ -9473,7 +9447,7 @@ async function buildCarouselConcept(
     `${toneLine}\n\n` +
     `Write exactly ${slideCount} short lines breaking down this topic: "${topic}"\n\n` +
     `${CAROUSEL_STRUCTURE_INSTRUCTION}\n\n` +
-    "Also write one short overall caption for the post itself (1-3 sentences, the thing that shows under the carousel, not on any slide) — same voice, same rules as any other post: no hyphens, no corporate language, no AI-tell phrases.\n\n" +
+    "Also write one overall caption for the post itself (the thing that shows under the carousel, not on any slide). Length: " + CAPTION_LENGTH_RULE + " — same voice, same rules as any other post: no hyphens, no corporate language, no AI-tell phrases.\n\n" +
     (learnedFeedback ?? "") +
     EMOTIONAL_INTELLIGENCE_CHECK +
     `\n\nOutput format EXACTLY:\nCAPTION: [the overall post caption]\n${Array.from({ length: slideCount }, (_, i) => `SLIDE ${i + 1}: [short on-image text for slide ${i + 1}]`).join("\n")}`;
@@ -9945,7 +9919,7 @@ export const pickMonthlyCarouselCandidates = createServerFn({ method: "POST" })
         `VOICE DNA:\n${voiceDna ?? "Warm, authentic, conversational. Sounds like a real person."}\n\n` +
         `${toneLine}\n\n` +
         `You're looking at ${pool.length} numbered photos, in order, for ${agentCity ?? "their market"}.\n${photoNotes}\n\n` +
-        `Pick exactly ${wanted} of these photos, the ${wanted} best suited to the carousel treatment. Every month needs ${wanted}, so never return fewer. For each one you pick, write its full carousel: an overall post caption (1-3 sentences, same voice/rules as any other post: no hyphens, no corporate language, no AI-tell phrases) and 4-6 short slide lines.\n\n` +
+        `Pick exactly ${wanted} of these photos, the ${wanted} best suited to the carousel treatment. Every month needs ${wanted}, so never return fewer. For each one you pick, write its full carousel: an overall post caption (length: ${CAPTION_LENGTH_RULE}; same voice/rules as any other post: no hyphens, no corporate language, no AI-tell phrases) and 4-6 short slide lines.\n\n` +
         `${CAROUSEL_STRUCTURE_INSTRUCTION}\n\n` +
         carouselVariety +
         (learnedFeedback ?? "") +

@@ -3,6 +3,7 @@
 // the same blocks they used to send to Claude (photos first, then the prompt)
 // and get the written text back.
 import { streamResponse } from "@lovable.dev/ai-gateway";
+import { stripWritingProfanity, writerInstructions } from "@/lib/writing-rules";
 
 export type CaptionBlock =
   | { type: "image"; source: { type: "base64"; media_type: string; data: string } }
@@ -76,7 +77,7 @@ export async function writeText(request: {
       reasoning: { effort: "low" },
       max_output_tokens: budget,
       input: writerInput(request.messages),
-      ...(request.system ? { instructions: request.system } : {}),
+      instructions: writerInstructions(request.system),
       ...(webSearch
         ? { tools: [{ type: "web_search" as const }], max_tool_calls: MAX_SEARCHES }
         : {}),
@@ -90,7 +91,7 @@ export async function writeText(request: {
     if (!cutOff) break;
     budget *= 2;
   }
-  return (webSearch ? stripSearchCitations(text) : text).trim();
+  return stripWritingProfanity(webSearch ? stripSearchCitations(text) : text);
 }
 
 export function writeCaptionText(

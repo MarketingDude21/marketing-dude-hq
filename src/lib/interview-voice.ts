@@ -5,6 +5,7 @@
 // word for word, alongside the summary profile built from them.
 
 type InterviewAnswer = { question: string; answer: string };
+import { STORY_LENGTH_RULE } from "./writing-rules";
 
 // Room for a whole interview: the longest one saved when this was written
 // was about 13,600 characters. A longer one is trimmed answer by answer so
@@ -60,10 +61,8 @@ export function interviewVoiceBlock(voiceAnswers: unknown): string | null {
   );
 }
 
-// Length follows the person. The old rule was a flat "1-3 sentences max",
-// which squeezed natural storytellers into the same shape as everyone else.
-export const CAPTION_LENGTH_RULE =
-  "Usually 1 to 3 sentences, short and human like a text to a friend. Go to 4 or 5 only when their interview answers show they naturally tell a fuller story AND this moment has one worth telling. Never pad to fill space";
+// Length follows the story, never a sentence quota.
+export const CAPTION_LENGTH_RULE = STORY_LENGTH_RULE;
 
 /**
  * What gets remembered when someone rewrites a draft by hand. Showing the

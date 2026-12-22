@@ -46,7 +46,7 @@
 - Missing-mailing-address count, download and Append Data matching use hasMailingAddress, buildMissingAddressCsv, phoneMatchKey and emailMatchKey (soi-review.ts) over fetchFinalMarketableContacts. Why: list, count and merge must agree.
 - Photo Reel timing uses reel-photo-timing.ts everywhere.
 - Carousel replacement uses carouselConceptInput/carouselReplacementInput and replaceCarouselMetadata; sources are agent-owned photos and all slides change in one save. Why: keeps calendar placement, no silent overwrite.
-- Reel frames use reelOutputSize (reel-output-size.ts): video service caps at 1080p.
+- Reel frames use reelOutputSize (reel-output-size.ts).
 - Reel vs post: isReelPost (reel-kind.ts), by how it was made, never its current media.
-- Caption work reminders use real-estate-tie-ins.ts (loadTieInPlan). Why: open-ended nods repeat.
+- Caption work reminders use real-estate-tie-ins.ts (loadTieInPlan).
 - Writing prompts carry the verbatim interview (interviewVoiceBlock); hand edits log via editLessonNote. Why: voice from their words.

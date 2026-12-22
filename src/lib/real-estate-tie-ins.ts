@@ -4,6 +4,8 @@
 // a long list, rotated per client so a month spreads across all of them,
 // and the writer is shown what it recently wrote so it does not repeat it.
 
+import type { PostPurpose } from "./post-purposes";
+
 export type TieInAngle = { id: string; label: string; guide: string };
 export type TieInAudience = "agent" | "lender";
 
@@ -113,6 +115,9 @@ export type TieInPlan = {
   // How many posts this client already has: where the rotation picks up.
   startAt: number;
   recentCaptions: string[];
+  // Named for a profession outside real estate and lending, which has no
+  // angle list of its own.
+  profession?: string | undefined;
 };
 
 const RECENT_SHOWN = 8;
@@ -146,19 +151,54 @@ export function expertWriterRole(audience: TieInAudience | null, profession: str
   );
 }
 
-// The block added to a caption prompt. `offset` is this post's place within
+function purposeLine(purpose: PostPurpose | undefined, subject: string): string {
+  if (purpose === "gratitude") {
+    return (
+      "WHAT THIS POST IS FOR: the month's thank-you. Thank the clients, friends and neighbors whose trust, referrals and repeat business keep this person doing work they love, and tie the thanks honestly to what is in the picture. " +
+      "It thanks, it never sells: no offer, no asking for referrals, no market talk, no named client and no invented sale. The gratitude is the reminder of what they do, so add no other.\n"
+    );
+  }
+  if (purpose === "local") {
+    return (
+      "WHAT THIS POST IS FOR: a local favorite. The post is about the place or community moment in the picture and why this person likes it. " +
+      "Name the place when the note from the agent or readable signage in the photo confirms it; otherwise describe it without a name. " +
+      "Knowing and loving this area is the reminder of what they do, so add no other and no pitch.\n"
+    );
+  }
+  if (purpose === "real_estate") {
+    return `WHAT THIS POST IS FOR: a moment from the work itself. Let ${subject} be the subject, told as a small true story, never a pitch or a listing plug.\n`;
+  }
+  if (purpose === "personal_brand") {
+    return `WHAT THIS POST IS FOR: a moment from their own life. The story in the picture is the post. The ${subject} reminder below is a single light line inside it, never the point.\n`;
+  }
+  return "";
+}
+
+// The block added to a caption prompt: what the post is for, then the one
+// reminder of their work it carries. `offset` is this post's place within
 // the batch being written, so posts written side by side get different
-// angles.
-export function tieInInstruction(plan: TieInPlan | undefined, offset = 0): string {
+// angles. This is the only place a caption is told how to mention the work.
+export function tieInInstruction(plan: TieInPlan | undefined, offset = 0, purpose?: PostPurpose): string {
   if (!plan) return "";
   const parts: string[] = [];
-  if (plan.audience) {
+  const subject = plan.audience === "lender" ? "lending" : plan.audience === "agent" ? "real estate" : "work";
+  const job = purposeLine(purpose, subject);
+  const carriesAngle = purpose !== "gratitude" && purpose !== "local";
+  if (!carriesAngle) {
+    parts.push(job.trimEnd());
+  } else if (plan.audience) {
     const angle = tieInForPosition(plan.audience, plan.seed, plan.startAt + offset);
-    const subject = plan.audience === "lender" ? "lending" : "real estate";
     parts.push(
-      `THE ${subject.toUpperCase()} REMINDER FOR THIS POST — angle: ${angle.label}. Build the reminder from ${angle.guide}\n` +
-        `Use this angle and no other for the reminder. Connect it to what is actually in the picture through a real detail, never by forcing it. If this exact angle truly cannot be linked honestly, use the nearest related topic, but never fall back to a general line about helping people find, buy or sell a home.\n` +
+      job +
+        `THE ${subject.toUpperCase()} REMINDER FOR THIS POST, angle: ${angle.label}. Build the reminder from ${angle.guide}\n` +
+        `Use this angle and no other, once. Connect it to what is actually in the picture through a real detail, never by forcing it. If this exact angle truly cannot be linked honestly, use the nearest related topic, but never fall back to a general line about helping people find, buy or sell a home.\n` +
         `Worn-out lines you must not write in any form: "same energy I bring to", "that's what I do for my clients", "just like finding the right home", "home is where", "whether you're buying or selling", "helping families find", "that's why I love what I do".`,
+    );
+  } else {
+    const prof = plan.profession?.trim() || "local professional";
+    parts.push(
+      job +
+        `THE WORK REMINDER FOR THIS POST: one small, natural reminder that this person works as a ${prof}, built from something true to that work, said once and never as a pitch. Make it a different kind of reminder than their recent posts used.`,
     );
   }
   if (plan.recentCaptions.length) {

@@ -4,14 +4,17 @@ import {
   requireAgentAccess,
   messagesSinceLastClear,
   CHAT_THREAD_CLEAR_MARKER,
-  EMOTIONAL_INTELLIGENCE_CHECK,
   isRealEstateProfession,
   getAgentProfession,
   supabaseErrorMessage,
   type ChatMessageRow,
 } from "@/lib/marketing";
 import { CLAUDE_NO_PRETHINKING } from "@/lib/claude-options";
-import { STORY_LENGTH_RULE, WRITING_BOUNDARIES } from "@/lib/writing-rules";
+import { STANDALONE_WRITING_RULES, STORY_LENGTH_RULE, WRITING_BOUNDARIES } from "@/lib/writing-rules";
+
+// Bios are written here directly, outside the shared writer, so they carry
+// the owner rules themselves.
+const EMOTIONAL_INTELLIGENCE_CHECK = `\n\n${STANDALONE_WRITING_RULES}`;
 
 // The 16-question Voice DNA interview. Ported verbatim from the standalone
 // voice-dna Netlify app (marketing-dude-platform/voice-dna/index.html) so

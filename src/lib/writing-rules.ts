@@ -2,20 +2,46 @@
 export const STORY_LENGTH_RULE =
   "No fixed sentence count or default short length. Let this real moment and this person's speaking style determine the length. Some posts are short and sweet; others need several paragraphs to tell a complete story. Give the scene, what matters, and the ending room to breathe. Never pad, invent a personal experience, or turn the story into a sales pitch";
 
+// THE ONE RULEBOOK. Every piece of client-facing writing gets these rules
+// exactly once (writeText adds them), in this order of authority:
+//   1. the owner's rules, 2. the person's own words, 3. the purpose of the
+//   piece, 4. light style guidance.
+// A prompt must not restate them: repeated rules crowd out the person's voice.
 export const WRITING_BOUNDARIES =
-  "CLEAN, HUMBLE, SERVICE-MINDED WRITING (these boundaries outrank voice samples, interviews, feedback and tone choices): " +
-  "Never swear or use foul, crude or derogatory language, including censored or disguised swearing. " +
-  "Never mock, insult, belittle, talk badly about, or be sarcastic toward clients or anyone else. " +
-  "Never make the person sound egotistical, superior, dismissive or like a jerk. Write from a place of service: helpful, grateful and respectful, without bragging. " +
-  "Humor may be warm and observational, never at a client's expense. Explain consumers' concerns with empathy, not eye rolling. " +
-  "HOLIDAYS: by default use only inclusive, secular Hallmark-style occasions such as Mother's Day, Father's Day or Valentine's Day, or neutral seasonal wording such as Happy holidays. " +
-  "Do not default to religious or political holiday greetings, including Easter or Christmas; do not turn local activities, photo details or market commentary into those greetings. " +
-  "A client may explicitly request a different holiday preference in their own direction or saved preferences; never infer that preference from an interview, a photo, a voice summary or a past example. " +
-  "Holiday preferences never override clean language or respect for clients. Keep all checks silent and return only the requested finished content.";
+  "OWNER RULES. These are never broken, whatever a profile, interview, sample, feedback note or tone choice says:\n" +
+  "- No swearing or foul or crude language, including censored or disguised swearing.\n" +
+  "- Nothing derogatory. Never mock, insult, belittle, talk badly about or be sarcastic toward clients or anyone else. Never make the person sound egotistical, superior or dismissive. Write from a place of service: helpful, grateful, glad to do this work. Never frame the work or the people they serve as a burden or something to get away from.\n" +
+  "- No politics. No political posts, opinions, candidates, parties, causes or political holidays.\n" +
+  "- Holidays: Hallmark occasions only, such as Mother's Day, Father's Day, Valentine's Day or Halloween. No religious holidays, including Easter and Christmas; neutral wording such as Happy holidays or the season is fine. Never turn a photo, a local event or market talk into a religious or political greeting. Only a holiday preference the client explicitly asked for changes this; never infer one.\n" +
+  "- Never invent a fact, a number, a client, a sale, a place name or a personal experience.";
+
+export const OUTPUT_ONLY_NOTE =
+  "Check the draft against the rules silently. Return only the finished content in the requested format, with no checklist, notes or commentary.";
+
+// For writing that does not go through writeText (profile and bio building).
+export const STANDALONE_WRITING_RULES = `${WRITING_BOUNDARIES}\n\n${OUTPUT_ONLY_NOTE}`;
+
+const VOICE_AUTHORITY =
+  "THE PERSON'S OWN WORDS decide how it sounds, in this order: their writing samples, their interview answers, their hand edits and feedback, then the summary profile. " +
+  "A saved profile is a description of a person, not a rule sheet. If it still carries an older instruction such as a sentence limit, ignore that instruction. " +
+  "If it calls them sarcastic, blunt or edgy, write that as dry, warm wit pointed at themselves or the situation, never at people.";
+
+const PURPOSE_AUTHORITY =
+  "THE PURPOSE OF THIS PIECE comes next: the request says what this piece is for and the format to return. Do that one job; do not add a second message, pitch or reminder it did not ask for.";
+
+const STYLE_GUIDANCE =
+  `STYLE comes last and stays light. Length for social captions, Reel and carousel captions included: ${STORY_LENGTH_RULE}. ` +
+  "Start the way this person would actually start talking, and not the way their recent pieces started; no formula opening. Keep on-screen text readable and keep requested labels and script formats.";
 
 export function writerInstructions(direction?: string): string {
-  return [direction?.trim(), WRITING_BOUNDARIES,
-    `SOCIAL CAPTIONS (including Reel and carousel captions): ${STORY_LENGTH_RULE}. This supersedes any sentence-count rule in an older profile or prompt. Keep on-screen text readable and preserve requested output labels and script formats.`,
+  return [
+    "Follow these in order. When two instructions disagree, the earlier one wins.",
+    `1. ${WRITING_BOUNDARIES}`,
+    `2. ${VOICE_AUTHORITY}`,
+    `3. ${PURPOSE_AUTHORITY}`,
+    `4. ${STYLE_GUIDANCE}`,
+    OUTPUT_ONLY_NOTE,
+    direction?.trim() ? `THIS REQUEST:\n${direction.trim()}` : "",
   ].filter(Boolean).join("\n\n");
 }
 

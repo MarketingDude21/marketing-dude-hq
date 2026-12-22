@@ -17,7 +17,7 @@ describe("owner writing rules reach every ChatGPT request", () => {
     const story = await writeCaptionText("Write from this real photo.", 450);
     expect(story).toBe("One. Two. Three. Four. Five. Six.");
     expect(streamResponse.mock.calls[0]?.[0].instructions).toContain("No fixed sentence count");
-    expect(streamResponse.mock.calls[0]?.[0].instructions).toContain("supersedes any sentence-count rule");
+    expect(streamResponse.mock.calls[0]?.[0].instructions).toContain("such as a sentence limit, ignore that instruction");
   });
 
   it("keeps clean language even when a caller supplies its own system direction", async () => {
@@ -28,21 +28,37 @@ describe("owner writing rules reach every ChatGPT request", () => {
     expect(text).toBe("This paperwork is hard. We can help.");
     const instructions = streamResponse.mock.calls[0]?.[0].instructions;
     expect(instructions).toContain("Write a funny email.");
-    expect(instructions).toContain("Never swear");
+    expect(instructions).toContain("No swearing");
   });
 
   it("requires client respect regardless of funny tone or derogatory examples", async () => {
     await writeText({ system: "Use this client's dry humor.", messages: [{ role: "user", content: "My clients are annoying. Write a post." }], maxTokens: 800 });
-    expect(streamResponse.mock.calls[0]?.[0].instructions).toContain("Never mock, insult, belittle, talk badly about, or be sarcastic toward clients");
-    expect(streamResponse.mock.calls[0]?.[0].instructions).toContain("without bragging");
+    const instructions: string = streamResponse.mock.calls[0]?.[0].instructions;
+    expect(instructions).toContain("Never mock, insult, belittle, talk badly about or be sarcastic toward clients");
+    expect(instructions).toContain("Never make the person sound egotistical");
+    // The owner rules come before the caller's own direction, so they win.
+    expect(instructions.indexOf("OWNER RULES")).toBeLessThan(instructions.indexOf("Use this client's dry humor."));
   });
 
   it("applies inclusive holiday defaults without removing explicit client direction", async () => {
     await writeText({ system: "The client explicitly requests an Easter greeting.", messages: [{ role: "user", content: "Write an email." }], maxTokens: 800 });
     const instructions = streamResponse.mock.calls[0]?.[0].instructions;
     expect(instructions).toContain("The client explicitly requests an Easter greeting.");
-    expect(instructions).toContain("Do not default to religious or political holiday greetings");
-    expect(instructions).toContain("A client may explicitly request a different holiday preference");
+    expect(instructions).toContain("Hallmark occasions only");
+    expect(instructions).toContain("No religious holidays, including Easter and Christmas");
+    expect(instructions).toContain("Only a holiday preference the client explicitly asked for changes this");
+  });
+
+  it("bans political posts", async () => {
+    await writeCaptionText("Write from this real photo.", 450);
+    expect(streamResponse.mock.calls[0]?.[0].instructions).toContain("No politics. No political posts");
+  });
+
+  it("states each owner rule once, however long the request", async () => {
+    await writeCaptionText("Write from this real photo.", 450);
+    const instructions: string = streamResponse.mock.calls[0]?.[0].instructions;
+    expect(instructions.split("No swearing").length - 1).toBe(1);
+    expect(instructions.split("OWNER RULES").length - 1).toBe(1);
   });
 });
 

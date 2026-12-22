@@ -42,7 +42,8 @@ import { restoreContractions, stripQuotesKeepApostrophes } from "@/lib/overlay-t
 import { CLAUDE_NO_PRETHINKING, claudeTokenBudget, parseMonthInfo, resumableContent } from "@/lib/claude-options";
 import { chosenOnly } from "@/lib/creator-media";
 import { CAPTION_LENGTH_RULE, editLessonNote, interviewVoiceBlock } from "@/lib/interview-voice";
-import { HOLIDAY_GREETING_BY_MONTH, stripWritingProfanity, WRITING_BOUNDARIES } from "@/lib/writing-rules";
+import { HOLIDAY_GREETING_BY_MONTH, OUTPUT_ONLY_NOTE, stripWritingProfanity } from "@/lib/writing-rules";
+import { emptyPurposeCounts, parsePhotoLook, PHOTO_LOOK_PROMPT, planPostPurposes, purposeForReplacement, type PostPurpose } from "@/lib/post-purposes";
 import { EDUCATIONAL_VIDEO_TEMPLATE, LOCAL_DEVELOPMENT_VIDEO_TEMPLATE, nationalNewsVideoDirection, videoResearchResult, withMonthlyVideoScripts } from "@/lib/monthly-video-scripts";
 import { accountLockMessage, type AccountAccess } from "@/lib/account-access";
 
@@ -541,22 +542,10 @@ export type PostMetadata = {
   // (e.g. the post's photo didn't come from a scan) — the editor still works
   // fine with a blank line to type into.
   text_overlay_suggestions?: string[] | undefined;
-  // Which strategic slot this post was picked to fill when it came from
-  // scanMediaLibraryForMonth (2026-11-15) — "gratitude" (the one thank you/
-  // referral post), "local" (the one local favorite/recommendation post),
-  // or "real_estate"/"personal_brand" (the even split of business-reminder
-  // vs. fly on the wall content that fills out the rest of the 10), per
-  // content-calendar-strategy.md's monthly mix. Absent on every other post
-  // source — this is purely a label for review/learning, it never changes
-  // what was actually written.
+  // What a monthly photo post is for (src/lib/post-purposes.ts). Assigned
+  // before the caption is written, and kept when the post is rescanned.
   scan_lane?: "gratitude" | "local" | "real_estate" | "personal_brand" | undefined;
-  // Self-reported by captionPhotoInVoice (2026-11-24) — true when this
-  // photo's caption skipped the usual real estate nod, under Mike's "2 non
-  // real estate reminders a month" allowance. Read back by
-  // scanMediaLibraryForMonth/regeneratePhotoScanCaption (see their own
-  // reNodBudgetRemaining comments) to compute how much of this agent's
-  // monthly allowance is left. Absent/false means the nod was included,
-  // same as every post before this existed.
+  // Older posts only; no longer written or read.
   re_nod_skipped?: boolean | undefined;
   // Meta scheduling via Upload-Post (2026-11-15) — see scheduleAgentPostToSocial
   // below and claude/upload-post-scheduling-scoping.md for the full plan.
@@ -653,32 +642,6 @@ function getPreferredPhotoTypes(postType: "real_estate" | "appreciation" | "comm
     default:
       return ["neutral", "community", "real_estate", "appreciation"];
   }
-}
-
-// Sorts a scanned photo into one of the four slots content-calendar-
-// strategy.md's monthly mix calls for, used by scanMediaLibraryForMonth
-// below. Added 2026-11-15 per Mike: "1 referral/thank you, 1 to 2 local
-// shout outs, and an equal split of real estate reminders/personal brand
-// for the rest." Deliberately reads the AI's OWN one-sentence description
-// of the photo (from captionPhotoInVoice) rather than a fixed tag chip —
-// richer signal, and it's grounded in what the photo actually shows instead
-// of whatever category the agent happened to tag it. Same keyword-regex
-// approach as classifyPostType above, just pointed at different text and a
-// different, four-way split instead of that function's own bucket set —
-// kept this as its own function rather than reusing classifyPostType
-// directly since "gratitude" and "local" here are specific individual slots
-// (exactly one or two posts a month), not general categories.
-function classifyScanLane(description: string): "gratitude" | "local" | "real_estate" | "personal_brand" {
-  const text = (description || "").toLowerCase();
-  const isGratitude = /client|referral|thank|grateful|customer|closing gift|repeat business|past client/.test(text);
-  const isLocal =
-    /local|coffee|restaurant|cafe|park|trail|beach|shop|spot|downtown|farmers market|neighborhood spot/.test(text);
-  const isRealEstate =
-    /listing|sold|closing|open house|showing|sign|desk|office|contract|keys|inspection|for sale/.test(text);
-  if (isGratitude) return "gratitude";
-  if (isLocal) return "local";
-  if (isRealEstate) return "real_estate";
-  return "personal_brand";
 }
 
 function classifyMediaCategory(tags: string[], mediaType: string): string {
@@ -4457,7 +4420,7 @@ function buildContentPrompt(
       `WHAT THIS POST IS ABOUT:\n${input.goal}${extra}\n\n` +
       "RULES — follow every one:\n" +
       "- Write a COMPLETE post. Every sentence must connect to the next. The post must make full sense start to finish.\n" +
-      "- Open with a scene or a pain point — never a summary or a general statement.\n" +
+      "- Open the way this person would actually start talking, never with a summary or a general statement.\n" +
       "- Write to ONE person, not an audience — like you're talking to one friend, not posting to a crowd.\n" +
       "- Tell a story or make a single clear point.\n" +
       `- ${CAPTION_LENGTH_RULE}.\n` +
@@ -4468,8 +4431,8 @@ function buildContentPrompt(
       "- No corporate language. No buzzwords. No filler.\n" +
       "- Standard capitalization always.\n" +
       (isRE
-        ? "- Real estate should feel like a casual aside, not the whole point\n"
-        : `- Being a ${prof} should feel like a casual aside, not the whole point\n`) +
+        ? "- Unless the concept itself is about real estate, it stays a light aside, never a pitch\n"
+        : `- Unless the concept itself is about being a ${prof}, that stays a light aside, never a pitch\n`) +
       "- AUTHENTICITY CHECK: read it out loud — if a real person would never say this, rewrite it.\n" +
       (input.useHashtags ? "- Add 2-3 relevant hashtags at the very end\n" : "- NO hashtags\n") +
       EMOTIONAL_INTELLIGENCE_CHECK +
@@ -4484,7 +4447,7 @@ function buildContentPrompt(
         : `You are writing an email for ${agentName}, a ${prof} in ${agentCity}.\n\n`) +
       `VOICE DNA:\n${voiceDna}\n\n` +
       `EMAIL GOAL:\n${input.goal}${extra}\n\n` +
-      "Write this email in the voice above, to ONE person, not an audience — like a personal note, not a newsletter blast. Open with a scene or a pain point, never a summary. NO hyphens, including in compound modifiers (well known, not well-known). NO corporate language. NO AI-tell phrases. Standard capitalization always." +
+      "Write this email in the voice above, to ONE person, not an audience — like a personal note, not a newsletter blast. Open the way this person would actually start a note, never with a summary. NO hyphens, including in compound modifiers (well known, not well-known). NO corporate language. NO AI-tell phrases. Standard capitalization always." +
       emailCraftRules(agentName) +
       EMOTIONAL_INTELLIGENCE_CHECK +
       "\n\nOutput format:\nSUBJECT OPTIONS:\n1. [subject]\n2. [subject]\n3. [subject]\n\nEMAIL BODY:\n[full email in plain text, no HTML tags]"
@@ -4502,7 +4465,7 @@ function buildContentPrompt(
     "HOOK (first 3 seconds — grab attention):\n[hook line]\n\n" +
     "BODY (main point, story, or insight):\n[15 to 45 seconds of content]\n\n" +
     "CLOSE (natural ending, no hard sell):\n[closing line]\n\n" +
-    "Rules: the HOOK opens with a scene or a pain point, never a summary. Written to ONE person, not an audience. Written to be SPOKEN, not read — short sentences, natural pauses. NO hyphens, including in compound modifiers (well known, not well-known). NO corporate language, NO AI phrases. Standard capitalization, never all lowercase. 150 words maximum." +
+    "Rules: the HOOK is one line in their own way of talking that earns the next line, never a summary. Written to ONE person, not an audience. Written to be SPOKEN, not read — short sentences, natural pauses. NO hyphens, including in compound modifiers (well known, not well-known). NO corporate language, NO AI phrases. Standard capitalization, never all lowercase. 150 words maximum." +
     EMOTIONAL_INTELLIGENCE_CHECK
   );
 }
@@ -5899,32 +5862,11 @@ const WEB_SEARCH_INSTRUCTION =
 // branch of generateMonthlyBatch, both added as a second line of defense
 // since today's incident proved prompt compliance alone isn't reliable
 // enough for this.
-export const EMOTIONAL_INTELLIGENCE_CHECK =
-  `\n\n${WRITING_BOUNDARIES}\n` +
-  "\n\nBEFORE YOU FINISH, three absolute rules, then a read-back:\n" +
-  "1. NO profanity or crude language, ever, under any circumstance — not even one word, not even if the agent's own voice sounds blunt, edgy, or unfiltered. Find a clean way to say it instead.\n" +
-  "2. NO sarcasm, deflection, or joke that makes the agent sound dismissive, mean, or like a jerk toward anyone — a client, a colleague, or even themselves. Casual and funny is good; mean, eye-rolling, or 'ugh, people' in tone is not, even dressed up as relatable humor.\n" +
-  // Generalized 2026-12-02 — this app is no longer only for real estate
-  // agents (see isRealEstateProfession above), and this rule applies to
-  // every single content-generation call in the app regardless of what
-  // profession someone's actually in, so its examples can't stay real-
-  // estate-only without reading oddly specific for an attorney or lender.
-  // "Showing houses, closings" etc. stay as the real estate illustration
-  // (still the majority of agents), with "or whatever that looks like for
-  // a different profession" covering everyone else without needing to
-  // enumerate every job this app might ever be used for.
-  "3. NEVER frame their work, or the actual day-to-day of it (for a real estate agent: showing houses, answering clients, closings, paperwork — or whatever that looks like for a different profession), as an inconvenience, a burden, or something to escape, avoid, or get through — even lightly, even as a throwaway line ('the houses will still be there,' 'finally some peace and quiet from the phone,' 'this job is hard until it isn't'). They should come across as someone who genuinely likes this work, not someone enduring it. A personal moment (coffee, a hobby, family time) can be the focus of a post — that's good, human content — but it should never be framed as relief FROM their work, like the job is the thing getting in the way of their life.\n" +
-  "Then read the whole thing back the way a client would, not just as a one-liner you'd laugh at writing. Would any line make a client think the agent doesn't actually care about them or their messages, finds the real work of being an agent boring, a burden, or beneath them, is joking about being late, unreliable, or unprepared, or is just generally being a jerk or a Debbie Downer about the job? Playful and personality-forward is good and should stay — sounding like you don't care about clients, don't enjoy the work, or are mocking anyone is not. If a line could land that way, rework or cut it before finishing.\n\n" +
-  "Do this check silently, in your own head. Do NOT print the checklist, checkmarks, a 'READ BACK CHECK' section, word counts, source tables, or any other commentary about these rules as part of your answer — a client or agent will read your raw output directly, so it must contain ONLY the actual finished content in the exact Output format given below, nothing before it and nothing after it.";
+// The owner's rules reach every request once, through the rulebook that
+// writeText adds (src/lib/writing-rules.ts). Prompts end with this reminder
+// only, so the rules are never restated inside a prompt.
+export const EMOTIONAL_INTELLIGENCE_CHECK = `\n\n${OUTPUT_ONLY_NOTE}`;
 
-// Exported (was module-private) 2026-11-05 so soi-builder.ts's new contact
-// cleanup step can reuse the exact same Claude call this file already makes
-// for content generation, instead of duplicating the fetch/timeout/error
-// handling boilerplate a second time. soi-builder.ts's calls never pass
-// `webSearch` (it has nothing to do with content), so they're unaffected
-// by the tool added below — it's additive and off by default.
-// Posts, emails and video scripts are written by ChatGPT. callClaude below
-// stays for the database clean-up, which is not writing.
 async function writeCopy(prompt: string, maxTokens: number, opts?: { webSearch?: boolean }): Promise<string> {
   const { writeText } = await import("@/lib/caption-writer.server");
   const webSearch = Boolean(opts?.webSearch);
@@ -6558,7 +6500,7 @@ export const generateMonthlyBatch = createServerFn({ method: "POST" })
           `VOICE DNA:\n${dna}\n\n` +
           "RULES — follow every one:\n" +
           "- Write a COMPLETE post. Every sentence must connect to the next. The post must make full sense start to finish.\n" +
-          "- Open with a scene or a pain point — never a summary or a general statement.\n" +
+          "- Open the way this person would actually start talking, never with a summary or a general statement.\n" +
           "- Write to ONE person, not an audience — like you're talking to one friend, not posting to a crowd.\n" +
           "- Tell a story or make a single clear point. If you cannot explain what the post is about in one sentence, rewrite it.\n" +
           `- ${CAPTION_LENGTH_RULE}.\n` +
@@ -6568,10 +6510,7 @@ export const generateMonthlyBatch = createServerFn({ method: "POST" })
             : `- No "As a ${batchProf}" or any version of that\n`) +
           "- No corporate language. No buzzwords. No filler.\n" +
           "- Standard capitalization always. First letter of every sentence capitalized.\n" +
-          (batchIsRE
-            ? "- Real estate should feel like a casual aside, not the whole point\n"
-            : `- Being a ${batchProf} should feel like a casual aside, not the whole point\n`) +
-          `- The post should remind people ${agentName} ${batchIsRE ? "is in real estate" : `works as a ${batchProf}`} — not sell them on it\n` +
+          `- The post should remind people ${agentName} ${batchIsRE ? "is in real estate" : `works as a ${batchProf}`} without selling them on it. Unless the concept itself is about the work, that reminder stays a light aside\n` +
           "- AUTHENTICITY CHECK: Read it out loud. If it sounds like an ad, rewrite it. If a real person would never say this, rewrite it.\n" +
           "- Stay strictly on THIS post's own concept below. Do not pull in or blend ideas from any other post.\n" +
           (data.useHashtags ? "- Add 2-3 relevant hashtags at the very end\n" : "- NO hashtags\n") +
@@ -6679,7 +6618,7 @@ export const generateMonthlyBatch = createServerFn({ method: "POST" })
               `BRIEF TO FOLLOW:\n${instructions}\n\n` +
               // Same [CITY]/[NAME] swap fixed here (2026-09-29) — see the
               // Local Letter branch above for the full explanation.
-              `Write this email EXACTLY as ${agentName} would write it based on their Voice DNA above, open with a scene or a pain point rather than a summary, and write to ONE person, not an audience. Replace all [CITY], [NAME], [CITY, STATE] placeholders with ${agentCity} and ${agentName}.\n` +
+              `Write this email EXACTLY as ${agentName} would write it based on their Voice DNA above, open the way they would actually start a note rather than with a summary, and write to ONE person, not an audience. Replace all [CITY], [NAME], [CITY, STATE] placeholders with ${agentCity} and ${agentName}.\n` +
               "NO hyphens, including in compound modifiers (well known, not well-known). NO corporate language. NO AI-tell phrases. Standard capitalization always. " +
               (data.useEmojis ? "A couple of relevant emojis are welcome if they feel natural." : "NO emojis.") +
               emailCraftRules(agentName) +
@@ -6796,7 +6735,7 @@ export const generateMonthlyBatch = createServerFn({ method: "POST" })
           `${vd.script}\n\n` +
           `Write a 60 second video script in ${agentName}'s voice. Format:\n` +
           "HOOK (first 3 seconds — grab attention):\n[hook line]\n\nBODY (main point, story, or insight):\n[15 to 45 seconds of content]\n\nCLOSE (natural ending, no hard sell):\n[closing line]\n\n" +
-          `Rules:\n- The HOOK opens with a scene or a pain point, never a summary\n- Written to ONE person, not an audience\n- Sounds exactly like ${agentName} based on their Voice DNA\n- Written to be SPOKEN, not read — short sentences, natural pauses\n- NO hyphens, including in compound modifiers (well known, not well-known). NO corporate language, NO AI phrases\n- Standard capitalization, never all lowercase\n- ${batchIsRE ? "Real estate" : `Being a ${batchProf}`} reminder energy — top of mind, not a pitch\n- 150 words maximum\n` +
+          `Rules:\n- The HOOK is one line in their own way of talking that earns the next line, never a summary\n- Written to ONE person, not an audience\n- Sounds exactly like ${agentName} based on their Voice DNA\n- Written to be SPOKEN, not read — short sentences, natural pauses\n- NO hyphens, including in compound modifiers (well known, not well-known). NO corporate language, NO AI phrases\n- Standard capitalization, never all lowercase\n- ${batchIsRE ? "Real estate" : `Being a ${batchProf}`} reminder energy — top of mind, not a pitch\n- 150 words maximum\n` +
           (data.useEmojis
             ? "- A couple of relevant emojis in the on-screen text are welcome if they feel natural"
             : "- NO emojis") +
@@ -7783,6 +7722,31 @@ const TEXT_ON_SCREEN_FRAMEWORKS =
 // What a caption writer needs to keep this client's work reminders varied:
 // where their rotation through the angle list picks up, and the captions
 // they were most recently given (see src/lib/real-estate-tie-ins.ts).
+// Places are named only when something confirms them; a guess is never
+// written. Shared by photo and clip captions.
+const PLACE_NAME_RULE =
+  "Name a specific place, business or neighborhood only when the note from the agent or readable signage in the picture confirms it; never guess where something is";
+
+// The planning look taken at each photo before any caption is written, so a
+// post's purpose is decided first.
+async function lookAtPhotoForPlanning(
+  imageBytes: ArrayBuffer,
+  mediaType: string,
+  notes: string | null | undefined,
+): Promise<{ description: string; fits: PostPurpose[] } | null> {
+  const { writeCaptionText } = await import("@/lib/caption-writer.server");
+  const raw = await writeCaptionText(
+    [
+      { type: "image", source: { type: "base64", media_type: mediaType, data: Buffer.from(imageBytes).toString("base64") } },
+      { type: "text", text: PHOTO_LOOK_PROMPT + (notes?.trim() ? `\nNote from the agent about this photo: "${notes.trim()}"` : "") },
+    ],
+    150,
+  );
+  const look = parsePhotoLook(raw);
+  if (!look || /^unreadable/i.test(look.description)) return null;
+  return look;
+}
+
 async function loadTieInPlan(agentId: string, profession: string | undefined): Promise<TieInPlan> {
   const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
   const { data, count } = await supabaseAdmin
@@ -7797,6 +7761,7 @@ async function loadTieInPlan(agentId: string, profession: string | undefined): P
     seed: agentId,
     startAt: count ?? 0,
     recentCaptions: recentCaptionLines((data ?? []).map((r) => r.content)),
+    profession,
   };
 }
 
@@ -7842,22 +7807,9 @@ async function captionPhotoInVoice(
   // personality-driven by default" instruction below. Calls without a
   // tone now use the shared Relatable default.
   contentTone?: BrandBioTone,
-  // Added same day per Mike's "I like #2 but we can allow 2 non real estate
-  // reminders a month, let's see how it does" answer. undefined (every
-  // caller except scanMediaLibraryForMonth) keeps the old always-skippable-
-  // when-awkward wording untouched below. A number from scanMediaLibraryFor
-  // Month is this agent's remaining monthly allowance for skipping the real
-  // estate nod entirely (computed there from prior posts this month — see
-  // its own comment): >0 keeps the skip available but reframes it as a rare,
-  // reserved exception rather than a default; 0 makes the nod mandatory with
-  // no exception. This is necessarily a steer, not a hard guarantee — every
-  // photo in one Scan My Media Library batch is captioned in PARALLEL
-  // (Promise.all), so no single call knows what the others in the same
-  // batch decide. The actual count is read back afterward from each post's
-  // own self-reported "REAL ESTATE NOD:" line below (stored as
-  // metadata.re_nod_skipped) and feeds the NEXT batch's budget — it narrows
-  // how often this fires, it doesn't cap it to exactly 2 with certainty.
-  reNodBudgetRemaining?: number,
+  // What this post is for, assigned before it is written (post-purposes.ts).
+  // Undefined for a one-off scan, which takes the next reminder in rotation.
+  purpose?: PostPurpose,
   // Added 2026-12-02 — see isRealEstateProfession
   // above. Optional/undefined (every existing caller until updated) keeps
   // today's hardcoded real-estate wording exactly as it is.
@@ -7871,7 +7823,6 @@ async function captionPhotoInVoice(
   description: string;
   suggestedPost: string;
   textOverlaySuggestions: string[];
-  reNodIncluded?: boolean;
 } | null> {
   const base64 = Buffer.from(imageBytes).toString("base64");
   // FIXED (2026-09-30) — per Mike: "when I rescan image it gives error,"
@@ -7896,81 +7847,43 @@ async function captionPhotoInVoice(
     );
   }
   const safeMediaType = mediaType;
-  // Leans deliberately playful/personality-driven rather than real-estate-y —
-  // per Mike's request (2026-09-18): "These should be more fun and playful
-  // real estate reminders and just personality driven content that makes
-  // them more human since we already have a good balance of real estate
-  // ones." The rest of the content plan already covers the real-estate side;
-  // this scan is specifically the "make them look like a human, not an
-  // agent" lever, so rule 4 below was intentionally stricter than a generic
-  // caption prompt would be.
-  //
-  // TUNED (2026-09-29), second pass on the same lever — per Mike, after
-  // living with the above for a while: "it's doing a pretty good job of
-  // [playful storytelling]. Now let's add the real estate twist to it...
-  // the content just sort of needs to remind people they're in real
-  // estate. So constant storytelling, making fun, playful." He does NOT
-  // want to lose the playful/human tone (still rule 3's texted-a-friend
-  // energy, still no pitch language) — he wants a consistent, light nod
-  // that this person is in real estate worked into these captions even
-  // when the photo itself isn't a listing/closing/showing moment, instead
-  // of the old instruction to skip real estate entirely for anything that
-  // wasn't unmistakably a real estate photo. Rule 4 below changed from
-  // "only mention real estate if the photo demands it" to "always work in
-  // a light, natural real estate nod, but keep it a wink/aside, never the
-  // point of the post" — still explicitly never a pitch, still never
-  // "As a real estate professional" territory (banned elsewhere in the
-  // app's other prompts too).
+  // One instruction about the work per caption: what the post is for and
+  // the single reminder it carries both come from tieInInstruction. The
+  // older "always add a wink or a one-liner" rule that ran beside it is gone.
   const toneLine = CONTENT_TONE_DESCRIPTIONS[contentTone ?? DEFAULT_CONTENT_TONE];
   const isRE = isRealEstateProfession(profession);
   const prof = profession?.trim() || "real estate agent";
-  const reNodTracked = reNodBudgetRemaining !== undefined;
-  const reNodRule = reNodTracked
-    ? reNodBudgetRemaining > 0
-      ? `You may skip the ${isRE ? "real estate" : "work"} nod entirely on THIS photo, but only if it's genuinely one of the rare ones where forcing it would feel awkward — treat that as a reserved exception, not a default. Only a couple of posts total should skip it in a given month.`
-      : `Always include the ${isRE ? "real estate" : "work"} nod on this one, no exceptions — this agent's monthly allowance for skipping it is already used up.`
-    : `Only skip the ${isRE ? "real estate" : "work"} nod entirely on the rare photo where working one in would be genuinely awkward or forced.`;
-  const nodInstruction = isRE
-    ? `${agentName ?? "this person"} is in real estate — a quick aside, a joke, a callback, a one-liner — even when the photo has nothing to do with real estate (a coffee, a kid's game, a sunset). Keep the real estate nod small: a wink, never the whole point of the post, and never a pitch or a listing plug. If the photo IS an unmistakable real estate moment (a listing, a closing, a sign, a showing), let real estate be more central, same tone. ${reNodRule}`
-    : `${agentName ?? "this person"} works as a ${prof} — a quick aside, a joke, a callback, a one-liner — even when the photo has nothing to do with their work (a coffee, a kid's game, a sunset). Figure out what a real, natural nod looks like for a ${prof} specifically (think about what their version of a real estate agent's "closing" or "listing" would even be, and use something true to that, never a real estate concept copied over word for word). Keep it small: a wink, never the whole point of the post, and never a pitch. If the photo IS an unmistakable moment from their work as a ${prof}, let that be more central, same tone. ${reNodRule}`;
+  const reminderPlan: TieInPlan = tieIn ?? {
+    audience: tieInAudience(profession),
+    seed: agentName ?? "",
+    startAt: 0,
+    recentCaptions: [],
+    profession,
+  };
   const prompt =
-    (tieIn ? expertWriterRole(tieIn.audience, profession) : "") +
+    expertWriterRole(reminderPlan.audience, profession) +
     (isRE
       ? `You are creating a social media post for a real estate agent named ${agentName ?? "the agent"} in ${agentCity ?? "their city"}.\n\n`
       : `You are creating a social media post for ${agentName ?? "the agent"}, a ${prof}, in ${agentCity ?? "their city"}.\n\n`) +
     `VOICE DNA:\n${voiceDna ?? (isRE ? "Warm, authentic, conversational. Sounds like a real person, not a real estate agent." : `Warm, authentic, conversational. Sounds like a real person, not a stiff ${prof}.`)}\n\n` +
-    "Look at this photo and write a social media post that:\n1. Starts from what you actually see — the setting, the mood, the moment\n2. Sounds EXACTLY like this person based on their Voice DNA above\n3. Length: " + CAPTION_LENGTH_RULE + "\n4. " +
-    `${toneLine} Always work in a light, natural reminder that ` +
-    `${nodInstruction}\n` +
-    // Added 2026-11-25 per Mike, reviewing a real month's output: nearly
-    // every photo's real estate nod had converged on the exact same device —
-    // "same energy I bring to [helping someone find their home/closings/
-    // every client conversation]" — because these photos are each captioned
-    // independently (Promise.all, no caller sees what another photo in the
-    // same batch wrote), so every call, left with an open-ended "work in a
-    // nod" instruction, tends to land on the same safe, generic comparison.
-    // Named the exact overused line so the model actively avoids reaching
-    // for it again, and listed other devices so there's somewhere else to
-    // go instead of defaulting back to it.
-    `DO NOT default to "same energy I bring to..." or any close variant of it as your ${isRE ? "real estate" : "work"} nod — that exact device has been used so often it reads as a tic, not a voice. Vary HOW you make the nod from photo to photo: a direct one-line callback, a question, a specific client${isRE ? "/listing" : ""} memory, an observation about the moment that pivots naturally, or just an aside dropped mid-sentence. No two nods in different posts should use the same sentence structure.\n` +
-    `5. Does NOT mention any specific location, city, neighborhood, or place name\n6. NO hyphens, NO corporate language, NO AI-tell phrases, no "As a ${isRE ? "real estate professional" : prof}" or any version of that\n7. Standard capitalization — never write in all lowercase\n\n` +
+    "Look at this photo and write a social media post that:\n1. Starts from what you actually see — the setting, the mood, the moment\n2. Sounds like this person talking\n3. Length: " + CAPTION_LENGTH_RULE + "\n" +
+    `4. Tone: ${toneLine}\n` +
+    `5. ${PLACE_NAME_RULE}\n6. NO hyphens, NO corporate language, NO AI-tell phrases, no "As a ${isRE ? "real estate professional" : prof}" or any version of that\n7. Standard capitalization — never write in all lowercase\n\n` +
     "Also describe what you see in the photo in one short sentence.\n\n" +
     "Separately, this photo may end up as a Reel with short text overlaid on screen — write 3 short text-overlay options for it (not captions, just the on-screen text itself), each using a different one of these frameworks, whichever actually fit what you see in THIS photo:\n\n" +
     `${TEXT_ON_SCREEN_FRAMEWORKS}\n\n` +
     "These are suggestions only — the agent will pick, edit, or ignore them, so give real variety across the 3 rather than three versions of the same line.\n\n" +
-    tieInInstruction(tieIn, tieInOffset) +
+    tieInInstruction(reminderPlan, tieInOffset, purpose) +
     (learnedFeedback ?? "") +
     (agentNotes?.trim()
       ? `\n\nNOTE FROM THE AGENT ABOUT THIS PHOTO: "${agentNotes.trim()}" — use this to understand who/what is actually in the photo (e.g. a specific person's name, a relationship, context a photo alone can't show), but don't just repeat it verbatim as the caption.\n`
       : "") +
     (previousCaption?.trim()
       ? `\n\nTHIS PHOTO WAS ALREADY CAPTIONED ONCE BEFORE — the agent asked to rescan it because they want something genuinely new, not a reword. The previous caption was:\n"${previousCaption.trim()}"\n` +
-        "Do NOT reuse that angle, story, joke, or structure, even with different words — find a DIFFERENT true thing in the same photo to build this caption around: a different detail you notice, a different mood, a different person/object in frame, a different memory or association, a different style of joke. If the previous caption focused on the setting, focus on a detail or a feeling instead (or vice versa). The two captions should read like two different people looked at this photo and each found their own thing to say about it — not like one was lightly edited into the other.\n"
+        "Do NOT reuse that angle, story, joke, or structure, even with different words — find a DIFFERENT true thing in the same photo to build this caption around: a different detail you notice, a different mood, a different person/object in frame, a different memory or association. If the previous caption focused on the setting, focus on a detail or a feeling instead (or vice versa).\n"
       : "") +
     EMOTIONAL_INTELLIGENCE_CHECK +
-    `\n\nOutput format:\nDESCRIPTION: [one sentence of what you see]\nPOST: [the social media caption]\nTEXT OVERLAYS:\n1. [short overlay line]\n2. [short overlay line]\n3. [short overlay line]${
-      reNodTracked ? "\nREAL ESTATE NOD: [included or skipped]" : ""
-    }`;
+    "\n\nOutput format:\nDESCRIPTION: [one sentence of what you see]\nPOST: [the social media caption]\nTEXT OVERLAYS:\n1. [short overlay line]\n2. [short overlay line]\n3. [short overlay line]";
 
   const raw = await (await import("@/lib/caption-writer.server")).writeCaptionText([
             { type: "image", source: { type: "base64", media_type: safeMediaType, data: base64 } },
@@ -7993,14 +7906,7 @@ async function captionPhotoInVoice(
   // can't regress a working caption: a response that actually names a POST:
   // section with real content, by definition, is not empty here.
   if (!parsed.suggestedPost.trim()) return null;
-  if (!reNodTracked) return parsed;
-  // Self-reported, not inferred — parsed here rather than inside the shared
-  // parser below since the video-captioning path (captionVideoFrames) never
-  // asks for or needs this line. Missing/unparseable defaults to "included"
-  // (the safe assumption — the nod being present is the default rule, a
-  // skip is the exception that needs explicit confirmation to count).
-  const reNodMatch = raw.match(/REAL ESTATE NOD:\s*(included|skipped)/i);
-  return { ...parsed, reNodIncluded: reNodMatch ? reNodMatch[1]!.toLowerCase() === "included" : true };
+  return parsed;
 }
 
 // Shared DESCRIPTION/POST/TEXT OVERLAYS parser — pulled out of
@@ -8164,24 +8070,27 @@ async function captionVideoFramesInVoice(
   if (!frames.length) return null;
   const isRE = isRealEstateProfession(profession);
   const prof = profession?.trim() || "real estate agent";
-  const nodLine = isRE
-    ? `${agentName ?? "this person"} is in real estate — a quick aside, a joke, a callback, a one-liner — even when the clip has nothing to do with real estate. Keep the real estate nod small: a wink, never the whole point of the post, and never a pitch or a listing plug. If the clip IS an unmistakable real estate moment (a listing, a closing, a sign, a showing, a walkthrough), let real estate be more central, same chosen voice. Only skip the real estate nod entirely on the rare clip where working one in would be genuinely awkward or forced.`
-    : `${agentName ?? "this person"} works as a ${prof} — a quick aside, a joke, a callback, a one-liner — even when the clip has nothing to do with their work. Figure out what a real, natural nod looks like for a ${prof} specifically (think about what their version of a real estate agent's "closing" or "listing" would even be, and use something true to that, never a real estate concept copied over word for word). Keep it small: a wink, never the whole point of the post, and never a pitch. If the clip IS an unmistakable moment from their work as a ${prof}, let that be more central, same chosen voice. Only skip the nod entirely on the rare clip where working one in would be genuinely awkward or forced.`;
+  const reminderPlan: TieInPlan = tieIn ?? {
+    audience: tieInAudience(profession),
+    seed: agentName ?? "",
+    startAt: 0,
+    recentCaptions: [],
+    profession,
+  };
   const prompt =
-    (tieIn ? expertWriterRole(tieIn.audience, profession) : "") +
+    expertWriterRole(reminderPlan.audience, profession) +
     (isRE
       ? `You are creating a social media Reel caption for a real estate agent named ${agentName ?? "the agent"} in ${agentCity ?? "their city"}.\n\n`
       : `You are creating a social media Reel caption for ${agentName ?? "the agent"}, a ${prof}, in ${agentCity ?? "their city"}.\n\n`) +
     `VOICE DNA:\n${voiceDna ?? (isRE ? "Warm, authentic, conversational. Sounds like a real person, not a real estate agent." : `Warm, authentic, conversational. Sounds like a real person, not a stiff ${prof}.`)}\n\n` +
     `The images above are ${frames.length} frames captured in order across one short video clip — NOT separate photos. Treat them as a single clip: look at how the frames change from one to the next to understand what's actually happening/being said/being shown throughout it, start to finish.\n\n` +
-    "Write a social media post that:\n1. Starts from what's actually happening across the clip — the setting, the mood, the moment, any obvious action or story arc between frames\n2. Sounds EXACTLY like this person based on their Voice DNA above\n3. Length: " + CAPTION_LENGTH_RULE + "\n4. Uses their chosen tone, Relatable by default: down to earth and human, with natural storytelling rather than forced jokes. But always work in a light, natural reminder that " +
-    `${nodLine}\n` +
-    `5. Does NOT mention any specific location, city, neighborhood, or place name\n6. NO hyphens, NO corporate language, NO AI-tell phrases, no "As a ${isRE ? "real estate professional" : prof}" or any version of that\n7. Standard capitalization — never write in all lowercase\n\n` +
+    "Write a social media post that:\n1. Starts from what's actually happening across the clip — the setting, the mood, the moment, any obvious action or story arc between frames\n2. Sounds like this person talking\n3. Length: " + CAPTION_LENGTH_RULE + "\n4. Tone: their chosen tone, Relatable by default: down to earth and human, with natural storytelling rather than forced jokes\n" +
+    `5. ${PLACE_NAME_RULE}\n6. NO hyphens, NO corporate language, NO AI-tell phrases, no "As a ${isRE ? "real estate professional" : prof}" or any version of that\n7. Standard capitalization — never write in all lowercase\n\n` +
     "Also describe what's happening in the clip in one short sentence.\n\n" +
     "Separately, write 3 short text-overlay options for this Reel (not captions, just the on-screen text itself), each using a different one of these frameworks, whichever actually fit what's happening in THIS clip:\n\n" +
     `${TEXT_ON_SCREEN_FRAMEWORKS}\n\n` +
     "These are suggestions only — the agent will pick, edit, or ignore them, so give real variety across the 3 rather than three versions of the same line.\n\n" +
-    tieInInstruction(tieIn, tieInOffset) +
+    tieInInstruction(reminderPlan, tieInOffset) +
     (learnedFeedback ?? "") +
     (agentNotes?.trim()
       ? `\n\nNOTE FROM THE AGENT ABOUT THIS VIDEO: "${agentNotes.trim()}" — use this to understand who/what is actually in the clip (e.g. a specific person's name, a relationship, context the frames alone can't show), but don't just repeat it verbatim as the caption.\n`
@@ -8554,13 +8463,9 @@ export const scanAgentLibraryPhotos = createServerFn({ method: "POST" })
 // human-written calendar doc, rewritten in voice. This is the new button
 // next to it, "Scan My Media Library for This Month's Content" — no doc,
 // no pre-written concept, the agent's own unused photos ARE the content.
-// One real Claude vision call per photo (captionPhotoInVoice, same engine
-// Scan My Photos already uses one photo at a time) plus one cheap text
-// classification (classifyScanLane, no extra AI call) to sort the result
-// into the strategic mix content-calendar-strategy.md calls for — this is
-// deliberately NOT a from-scratch build, it's the existing per-photo
-// engine, wired up to run across a whole pool at once and land in the
-// right slots, same as Mike asked for: "don't overthink that piece."
+// Every candidate photo gets a short planning look, planPostPurposes then
+// decides what each post is for, and only the chosen photos are written,
+// each for its purpose (captionPhotoInVoice).
 export const scanMediaLibraryForMonth = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .inputValidator((data: { agentId: string; month: string; targetCount?: number; excludeFileIds?: string[] }) => data)
@@ -8656,26 +8561,19 @@ export const scanMediaLibraryForMonth = createServerFn({ method: "POST" })
       // agent, so it's one small extra query, not a full-table scan.
       const { data: pendingMediaRows, error: pendingMediaErr } = await supabaseAdmin
         .from("generated_posts")
-        .select("metadata")
+        .select("metadata, archived")
         .eq("agent_id", data.agentId);
       if (pendingMediaErr) throw new Error(supabaseErrorMessage(pendingMediaErr, "Couldn't load the pending media."));
-      // Real estate nod quota (2026-11-24) — per Mike: "I like #2 but we can
-      // allow 2 non real estate reminders a month, let's see how it does."
-      // Reuses this same already-fetched query (every post's metadata, this
-      // agent, every month) rather than a second round trip — each scan's
-      // insert below stamps metadata.month and metadata.re_nod_skipped, so
-      // this just filters what's already in hand for this specific month's
-      // prior skips instead of querying for them separately.
-      let priorReNodSkipsThisMonth = 0;
+      // What this month already holds, so a top-up run completes the
+      // month's format instead of starting it again.
+      const purposesThisMonth = emptyPurposeCounts();
       for (const row of pendingMediaRows ?? []) {
-        const meta = row.metadata as { media_id?: string | null; month?: string; re_nod_skipped?: boolean } | null;
+        const meta = row.metadata as { media_id?: string | null; month?: string; scan_lane?: PostPurpose } | null;
         if (meta?.media_id) excludeIds.add(meta.media_id);
-        if (meta?.month === data.month && meta?.re_nod_skipped === true) priorReNodSkipsThisMonth++;
+        if (!row.archived && meta?.month === data.month && meta.scan_lane && meta.scan_lane in purposesThisMonth) {
+          purposesThisMonth[meta.scan_lane]++;
+        }
       }
-      // See the reNodBudgetRemaining comment on captionPhotoInVoice above for
-      // why this is a steer (applied identically to every photo captioned in
-      // this parallel batch below) rather than a hard, exactly-enforced cap.
-      const reNodBudgetRemaining = Math.max(0, 2 - priorReNodSkipsThisMonth);
 
       const { data: photos, error } = await supabaseAdmin
         .from("agent_photos")
@@ -8704,127 +8602,109 @@ export const scanMediaLibraryForMonth = createServerFn({ method: "POST" })
       const excludedAlreadyAttached = eligibleBeforeDedup.filter((p) => excludeIds.has(p.id)).length;
       const pool = eligibleBeforeDedup.filter((p) => !excludeIds.has(p.id)).slice(0, poolSize);
 
-      const tieInPlan = await loadTieInPlan(data.agentId, getAgentProfession(agent.voice_answers));
+      const profession = getAgentProfession(agent.voice_answers);
+      const tieInPlan = await loadTieInPlan(data.agentId, profession);
+
+      // Step 1: look at every candidate photo. Nothing is written yet.
+      type Looked = {
+        id: string;
+        url: string;
+        notes: string | null;
+        bytes: ArrayBuffer;
+        contentType: string;
+        description: string;
+        fits: PostPurpose[];
+      };
+      let unsupportedFormatSkipped = 0;
+      const looked = (
+        await Promise.all(
+          pool.map(async (p): Promise<Looked | null> => {
+            try {
+              const imgRes = await fetch(p.url!);
+              if (!imgRes.ok) return null;
+              const bytes = await imgRes.arrayBuffer();
+              const contentType = imgRes.headers.get("content-type") || "image/jpeg";
+              if (!CLAUDE_SUPPORTED_IMAGE_TYPES.includes(contentType)) {
+                unsupportedFormatSkipped++;
+                return null;
+              }
+              const look = await lookAtPhotoForPlanning(bytes, contentType, p.notes);
+              if (!look) return null;
+              return { id: p.id, url: p.url!, notes: p.notes, bytes, contentType, ...look };
+            } catch {
+              return null;
+            }
+          }),
+        )
+      ).filter((l): l is Looked => Boolean(l));
+
+      // Step 2: decide what each post is for: one thank-you, two local
+      // posts when photos show a local place, the rest split between the
+      // work and their own life.
+      const plan = planPostPurposes(
+        looked.map((l) => ({ id: l.id, fits: l.fits })),
+        targetCount,
+        purposesThisMonth,
+      );
+      const lookedById = new Map(looked.map((l) => [l.id, l]));
+      const reserves = looked.filter((l) => !plan.some((a) => a.id === l.id));
+
+      // Step 3: write each chosen photo for its purpose.
       type Scanned = {
         id: string;
         url: string;
         description: string;
         suggestedPost: string;
         textOverlaySuggestions: string[];
-        lane: "gratitude" | "local" | "real_estate" | "personal_brand";
-        reNodIncluded: boolean;
+        lane: PostPurpose;
       };
-
-      let unsupportedFormatSkipped = 0;
-      const scanned = (
-        await Promise.all(
-          pool.map(async (p, tieInIndex): Promise<Scanned | null> => {
-            try {
-              const imgRes = await fetch(p.url!);
-              if (!imgRes.ok) return null;
-              const arrayBuffer = await imgRes.arrayBuffer();
-              const contentType = imgRes.headers.get("content-type") || "image/jpeg";
-              // Checked here, before captionPhotoInVoice, rather than caught
-              // as a generic thrown error below — this is the ONE failure
-              // reason worth distinguishing and reporting back (see
-              // unsupportedFormatSkipped above), everything else (a broken
-              // URL, a transient fetch error, Claude declining to caption
-              // it) stays a silent skip same as before.
-              if (!CLAUDE_SUPPORTED_IMAGE_TYPES.includes(contentType)) {
-                unsupportedFormatSkipped++;
-                return null;
-              }
-              const caption = await captionPhotoInVoice(
-                arrayBuffer,
-                contentType,
-                anthropicKey,
-                agentName,
-                agentCity,
-                voiceDna,
-                learnedFeedback,
-                p.notes,
-                undefined, // previousCaption — no rescan context on the original scan
-                contentTone,
-                reNodBudgetRemaining,
-                getAgentProfession(agent.voice_answers),
-                tieInPlan,
-                tieInIndex,
-              );
-              if (!caption) return null;
-              return {
-                id: p.id,
-                url: p.url!,
-                description: caption.description,
-                suggestedPost: caption.suggestedPost,
-                textOverlaySuggestions: caption.textOverlaySuggestions,
-                lane: classifyScanLane(caption.description),
-                // Defaults true (nod assumed included) if the model's
-                // self-report didn't parse — matches captionPhotoInVoice's
-                // own fallback, so a parse miss never gets miscounted as a
-                // "free" skip against the monthly budget.
-                reNodIncluded: caption.reNodIncluded ?? true,
-              };
-            } catch {
-              return null;
-            }
-          }),
-        )
-      ).filter((s): s is Scanned => Boolean(s));
-
-      // Fill the month's mix in priority order — exactly one gratitude slot,
-      // exactly one local slot (Mike: "don't overthink that piece," so this
-      // is the clean 1/1 split rather than the "1 to 2" he also floated),
-      // then split whatever's left as evenly as possible between real
-      // estate reminders and personal brand.
-      const remaining = [...scanned];
-      const take = (lane: Scanned["lane"]): Scanned | undefined => {
-        const idx = remaining.findIndex((s) => s.lane === lane);
-        if (idx === -1) return undefined;
-        return remaining.splice(idx, 1)[0];
+      const writeFor = async (photo: Looked | undefined, purpose: PostPurpose, offset: number): Promise<Scanned | null> => {
+        if (!photo) return null;
+        try {
+          const caption = await captionPhotoInVoice(
+            photo.bytes,
+            photo.contentType,
+            anthropicKey,
+            agentName,
+            agentCity,
+            voiceDna,
+            learnedFeedback,
+            photo.notes,
+            undefined, // previousCaption — no rescan context on the original scan
+            contentTone,
+            purpose,
+            profession,
+            tieInPlan,
+            offset,
+          );
+          if (!caption) return null;
+          return {
+            id: photo.id,
+            url: photo.url,
+            description: caption.description,
+            suggestedPost: caption.suggestedPost,
+            textOverlaySuggestions: caption.textOverlaySuggestions,
+            lane: purpose,
+          };
+        } catch {
+          return null;
+        }
       };
-      // FIXED 2026-11-15 per Mike: "the photo post did only give me 5. It
-      // should give me 10." Root cause: gratitude/local only ever take ONE
-      // candidate each, but those regexes (classifyScanLane) are broad, so a
-      // library with several coffee-shop/beach/thank-you-ish photos left
-      // most of `remaining` stranded as surplus "gratitude"/"local" items
-      // that the real_estate/personal_brand fill loop below could never
-      // reach (it only ever called take("real_estate") / take("personal_
-      // brand")) — so the loop hit `break` and stopped well short of
-      // targetCount even with plenty of successfully-captioned photos left
-      // unused. takeAny() is the fix: once both business lanes are
-      // exhausted for a slot, fall back to ANY remaining scanned photo
-      // (regardless of its original lane) as personal-brand-ish filler —
-      // a second "local" or "gratitude" shot is still perfectly good
-      // content once the one dedicated slot for that lane is filled. A
-      // slot only goes unfilled when `scanned` itself is genuinely smaller
-      // than targetCount — never because of this stranding bug.
-      const takeAny = (): Scanned | undefined => remaining.shift();
-
+      const firstPass = await Promise.all(plan.map((a, i) => writeFor(lookedById.get(a.id), a.purpose, i)));
+      // A photo that could not be written is replaced by the next unused
+      // one, which takes over the same job when it can.
       const chosen: Scanned[] = [];
-      const gratitude = take("gratitude");
-      if (gratitude) chosen.push(gratitude);
-      const local = take("local");
-      if (local) chosen.push(local);
-
-      const slotsLeft = targetCount - chosen.length;
-      let wantRealEstate = Math.ceil(slotsLeft / 2);
-      let wantPersonalBrand = slotsLeft - wantRealEstate;
-      for (let i = 0; i < slotsLeft; i++) {
-        const preferReal = wantRealEstate > 0 && (wantPersonalBrand === 0 || i % 2 === 0);
-        const picked = preferReal
-          ? (take("real_estate") ?? take("personal_brand") ?? takeAny())
-          : (take("personal_brand") ?? take("real_estate") ?? takeAny());
-        if (!picked) break; // pool's genuinely out of unused photos — stop rather than pad with nothing
-        // Decrement whichever counter this slot was actually standing in
-        // for — not just whatever `preferReal` said going in — so a
-        // fallback pick (including a takeAny() one) still balances the
-        // 4/4 split instead of quietly overcounting one side.
-        if (picked.lane === "real_estate") wantRealEstate = Math.max(0, wantRealEstate - 1);
-        else if (picked.lane === "personal_brand") wantPersonalBrand = Math.max(0, wantPersonalBrand - 1);
-        else if (preferReal) wantRealEstate = Math.max(0, wantRealEstate - 1);
-        else wantPersonalBrand = Math.max(0, wantPersonalBrand - 1);
-        chosen.push(picked);
+      let nextOffset = plan.length;
+      for (const [i, assignment] of plan.entries()) {
+        let written = firstPass[i] ?? null;
+        while (!written && reserves.length) {
+          const standIn = reserves.shift();
+          if (!standIn) break;
+          written = await writeFor(standIn, purposeForReplacement(assignment.purpose, standIn.fits), nextOffset++);
+        }
+        if (written) chosen.push(written);
       }
+      const scanned = looked;
 
       if (!chosen.length) {
         return {
@@ -8857,11 +8737,6 @@ export const scanMediaLibraryForMonth = createServerFn({ method: "POST" })
           media_type: "image",
           text_overlay_suggestions: s.textOverlaySuggestions,
           scan_lane: s.lane,
-          // Self-reported by captionPhotoInVoice (see its reNodBudgetRemaining
-          // comment) — read back by THIS SAME function's own query above on
-          // every later scan this month, so the budget narrows as the month's
-          // skips accumulate across multiple scan runs/batches.
-          re_nod_skipped: !s.reNodIncluded,
         },
       }));
       const { error: insertErr } = await supabaseAdmin.from("generated_posts").insert(rows);
@@ -10025,20 +9900,7 @@ export const regeneratePhotoScanCaption = createServerFn({ method: "POST" })
     // budget, not be a free way around it. Scoped to this post's own month
     // and excludes this post's own existing metadata (it's about to be
     // overwritten below with this rescan's fresh self-report anyway).
-    const postMonth = (metadata as { month?: string }).month;
-    let reNodBudgetRemaining: number | undefined;
-    if (postMonth) {
-      const { data: monthRows } = await supabaseAdmin
-        .from("generated_posts")
-        .select("id, metadata")
-        .eq("agent_id", data.agentId)
-        .eq("month", postMonth);
-      const priorSkips = (monthRows ?? []).filter(
-        (row) =>
-          row.id !== data.postId && (row.metadata as { re_nod_skipped?: boolean } | null)?.re_nod_skipped === true,
-      ).length;
-      reNodBudgetRemaining = Math.max(0, 2 - priorSkips);
-    }
+    const plannedPurpose = (metadata as { scan_lane?: PostPurpose }).scan_lane;
 
     let arrayBuffer: ArrayBuffer;
     let mediaType = "image/jpeg";
@@ -10130,7 +9992,7 @@ export const regeneratePhotoScanCaption = createServerFn({ method: "POST" })
       // identical — there's nothing telling it to avoid the previous angle.
       [post.content, ...(metadata.text_overlay_suggestions?.length ? ["On-screen text that was offered with it:", ...metadata.text_overlay_suggestions] : [])].join("\n"),
       contentTone,
-      reNodBudgetRemaining,
+      plannedPurpose,
       getAgentProfession(agent?.voice_answers),
       await loadTieInPlan(post.agent_id, getAgentProfession(agent?.voice_answers)),
       // A rescan must land on a different reminder than the one rejected.
@@ -10150,14 +10012,7 @@ export const regeneratePhotoScanCaption = createServerFn({ method: "POST" })
         title: rescanned.title,
         content: rescanned.content,
         updated_at: new Date().toISOString(),
-        // Overwrites this post's own re_nod_skipped with the rescan's fresh
-        // self-report (see the reNodBudgetRemaining comment above) — only
-        // touched when it was actually tracked (postMonth known), so a post
-        // with no month on it keeps its metadata otherwise untouched.
-        metadata: {
-          ...rescanned.metadata,
-          ...(reNodBudgetRemaining !== undefined ? { re_nod_skipped: !(caption.reNodIncluded ?? true) } : {}),
-        } as NonNullable<Json>,
+        metadata: rescanned.metadata as NonNullable<Json>,
       })
       .eq("id", data.postId);
     if (updateErr) throw new Error(supabaseErrorMessage(updateErr, "Couldn't save the update."));

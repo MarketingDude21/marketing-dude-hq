@@ -48,6 +48,6 @@
 - Carousel replacement uses carouselConceptInput/carouselReplacementInput and replaceCarouselMetadata; sources are agent-owned photos and all slides change in one save. Why: keeps calendar placement, no silent overwrite.
 - Reel frames use reelOutputSize (reel-output-size.ts).
 - Reel vs post: isReelPost (reel-kind.ts), by how it was made, never its current media.
-- Owner writing rules: writing-rules.ts via writeText; never restated in prompts.
-- Captions: one work note (tieInInstruction); purposes: post-purposes.ts.
-- Prompts carry the verbatim interview (interviewVoiceBlock); edits log via editLessonNote.
+- Owner rules: writing-rules.ts via writeText; never restated in prompts.
+- Caption work note: tieInInstruction; purposes: post-purposes.ts.
+- Prompts carry the verbatim interview (interviewVoiceBlock); edits: editLessonNote.

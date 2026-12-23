@@ -2786,7 +2786,19 @@ function ReviewTab({
   onAppend: () => void;
 }) {
   const [stepKey, setStepKey] = useState<(typeof REVIEW_STEPS)[number]["key"]>("complete");
+  const [switchTo, setSwitchTo] = useState<(typeof REVIEW_STEPS)[number]["key"] | null>(null);
   const step = REVIEW_STEPS.find((s) => s.key === stepKey) ?? REVIEW_STEPS[0];
+  const stepIndex = REVIEW_STEPS.findIndex((s) => s.key === stepKey);
+  const nextStep = REVIEW_STEPS[stepIndex + 1];
+  const previousStep = REVIEW_STEPS[stepIndex - 1];
+  function goToStep(key: (typeof REVIEW_STEPS)[number]["key"]) {
+    if (stepKey === "complete" && key !== "complete" && key !== "final_full_contact") {
+      setSwitchTo(key);
+    } else {
+      setSwitchTo(null);
+      setStepKey(key);
+    }
+  }
   const editable = step.kind === "review";
   const [contacts, setContacts] = useState<ReviewContact[]>([]);
   const [loading, setLoading] = useState(true);
@@ -2940,10 +2952,10 @@ function ReviewTab({
 
   return (
     <div>
-      <DatabaseBreakdown clientId={clientId} lastProcessReport={lastProcessReport} refreshSignal={refreshSignal} />
       <div className="mt-5 rounded-2xl border border-border bg-card p-4">
         <h2 className="font-display text-lg font-semibold">Review your contacts, one list at a time</h2>
-        <p className="mt-1 text-sm text-muted-foreground">Click each step below. Everyone you keep goes into your final marketable database, even if information is missing.</p>
+        <p className="mt-1 text-sm text-muted-foreground">Start with your most complete contacts, then choose who makes the cut from the remaining lists. Everyone you keep goes into one final database.</p>
+        <p className="mt-3 font-semibold text-primary">Review step {stepIndex + 1} of {REVIEW_STEPS.length} — {step.label}</p>
         <div role="tablist" aria-label="Contact review steps" className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
           {REVIEW_STEPS.map((s, index) => (
             <button
@@ -2951,7 +2963,7 @@ function ReviewTab({
               role="tab"
               aria-selected={stepKey === s.key}
               aria-controls="contact-review-panel"
-              onClick={() => setStepKey(s.key)}
+              onClick={() => goToStep(s.key)}
               className={`flex min-h-24 items-center gap-3 rounded-xl border-2 px-4 py-3 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background ${
                 stepKey === s.key ? "border-primary bg-primary text-primary-foreground shadow-lg shadow-primary/20" : "border-border bg-secondary text-foreground hover:border-primary hover:bg-primary/15"
               }`}
@@ -2962,11 +2974,45 @@ function ReviewTab({
           ))}
         </div>
       </div>
+      {switchTo ? (
+        <section aria-label="Checkbox rule changes" className="mt-4 rounded-2xl border-2 border-primary bg-primary/10 p-5 sm:p-8">
+          <p className="text-sm font-semibold uppercase tracking-wide text-primary">Before the next list</p>
+          <h1 className="mt-2 font-display text-2xl font-bold sm:text-3xl">Now we’re switching gears: check to KEEP</h1>
+          <p className="mt-3 max-w-3xl text-base">Your Most Complete Data started with everyone kept, so you checked only people to remove. The remaining lists work the opposite way.</p>
+          <div className="mt-5 grid gap-4 sm:grid-cols-2">
+            <div className="rounded-xl border border-border bg-card p-4">
+              <p className="font-semibold">First list — check to REMOVE</p>
+              <p className="mt-2 text-sm text-muted-foreground">Unchecked = kept. Checked = removed.</p>
+            </div>
+            <div className="rounded-xl border-2 border-primary bg-card p-4">
+              <p className="font-semibold text-primary">Remaining lists — check to KEEP</p>
+              <p className="mt-2 text-sm">Checked = kept. Unchecked = left out.</p>
+            </div>
+          </div>
+          <p className="mt-4 max-w-3xl text-sm text-muted-foreground">Most people on these remaining lists may not make your final cut. It’s easier to check just the people you know and want to market to. Leave everyone else unchecked. This applies to Email List, Incomplete and Non-qualified.</p>
+          <p className="mt-3 text-sm font-semibold">People you kept on the first list stay kept. You do not need to select them again.</p>
+          <div className="mt-6 flex flex-wrap gap-3">
+            <Button onClick={() => { setStepKey(switchTo); setSwitchTo(null); }}>I understand — check to keep</Button>
+            <Button variant="secondary" onClick={() => setSwitchTo(null)}>Back to Your Most Complete Data</Button>
+          </div>
+        </section>
+      ) : (
+      <>
       <div id="contact-review-panel" role="tabpanel" aria-label={step.label}>
       {step.key === "final_full_contact" ? (
         <FinalCombinedListStep clientId={clientId} clientName={clientName} onExport={onExport} onAppend={onAppend} />
       ) : (
         <>
+          <section aria-label="How to review this list" className={`mt-4 rounded-2xl border-2 p-5 sm:p-6 ${step.optOut ? "border-destructive bg-destructive/10" : "border-primary bg-primary/10"}`}>
+            <p className="text-sm font-semibold uppercase tracking-wide">{step.optOut ? "Start here — everyone is kept unless you remove them" : "Choose who makes the cut — checkmarks now mean KEEP"}</p>
+            <h2 className="mt-2 font-display text-2xl font-bold">{step.optOut ? "Check ONLY the people you want to REMOVE" : "Check ONLY the people you want to KEEP"}</h2>
+            <p className="mt-3 text-base">{step.optOut ? "Leave the people you want to keep unchecked. Check anyone you do not know, like, trust, or want to market to." : "Check the people you know and want to market to. Leave everyone else unchecked — they will not make your final list."}</p>
+            <div className="mt-4 flex flex-wrap gap-3 text-sm font-semibold">
+              <span className="rounded-lg border border-border bg-card px-3 py-2">{step.optOut ? "Unchecked = KEPT" : "Checked = KEPT"}</span>
+              <span className="rounded-lg border border-border bg-card px-3 py-2">{step.optOut ? "Checked = REMOVED" : "Unchecked = LEFT OUT"}</span>
+            </div>
+            <p className="mt-3 text-sm text-muted-foreground">{step.optOut ? "Next, the rule reverses: on Email List, Incomplete and Non-qualified, you will check people to KEEP. We’ll explain before you continue." : "This same check-to-keep rule applies to Email List, Incomplete and Non-qualified. Your choices on earlier lists stay unchanged."}</p>
+          </section>
           {stepCopy ? (
             <div className="mt-4">
               <h1 className="font-display text-2xl font-bold tracking-tight sm:text-3xl">{stepCopy.headline}</h1>
@@ -3177,6 +3223,7 @@ function ReviewTab({
                               <div className="flex items-center gap-2">
                                 <input
                                   type="checkbox"
+                                  aria-label={`${step.optOut ? "Remove" : "Keep"} ${c.first_name ?? ""} ${c.last_name ?? ""}`.trim()}
                                   checked={c.flagged}
                                   onChange={(e) => toggle(c.id, e.target.checked)}
                                 />
@@ -3205,9 +3252,22 @@ function ReviewTab({
               </div>
             )}
           </Card>
+          <div className="mt-5 flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-border bg-card p-5">
+            <div>
+              <p className="font-semibold">{loading ? "Loading your list…" : `${makesFinalListCount} of ${contacts.length} contacts from this list will make the final cut`}</p>
+              <p className="mt-1 text-sm text-muted-foreground">{nextStep ? `Finished reviewing? Continue to ${nextStep.label}.` : "Your review is ready."}</p>
+            </div>
+            <div className="flex flex-wrap gap-3">
+              {previousStep && <Button variant="secondary" onClick={() => goToStep(previousStep.key)}>Back to {previousStep.label}</Button>}
+              {nextStep && <Button disabled={loading || !!loadError || savingEdit || !!editingContactId} onClick={() => goToStep(nextStep.key)}>Next — {nextStep.label}<ArrowRight className="ml-2 size-4" /></Button>}
+            </div>
+          </div>
         </>
       )}
       </div>
+      <DatabaseBreakdown clientId={clientId} lastProcessReport={lastProcessReport} refreshSignal={refreshSignal} />
+      </>
+      )}
     </div>
   );
 }

@@ -2952,6 +2952,7 @@ function ReviewTab({
 
   return (
     <div>
+      <DatabaseBreakdown clientId={clientId} lastProcessReport={lastProcessReport} refreshSignal={refreshSignal} />
       <div className="mt-5 rounded-2xl border border-border bg-card p-4">
         <h2 className="font-display text-lg font-semibold">Review your contacts, one list at a time</h2>
         <p className="mt-1 text-sm text-muted-foreground">Start with your most complete contacts, then choose who makes the cut from the remaining lists. Everyone you keep goes into one final database.</p>
@@ -3265,7 +3266,6 @@ function ReviewTab({
         </>
       )}
       </div>
-      <DatabaseBreakdown clientId={clientId} lastProcessReport={lastProcessReport} refreshSignal={refreshSignal} />
       </>
       )}
     </div>

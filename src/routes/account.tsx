@@ -294,6 +294,80 @@ function AccountPage() {
         <div className="flex flex-col gap-5">
           <AccessSummary account={account} isAdmin={isAdmin} />
 
+          <section
+            aria-labelledby="phone-app-instructions"
+            className="rounded-3xl border border-border bg-glass p-6 backdrop-blur-2xl"
+          >
+            <h2 id="phone-app-instructions" className="font-display text-lg font-semibold">
+              Put the app on your phone
+            </h2>
+            <p className="mt-1 text-sm text-muted-foreground">
+              Add a Your Marketing Dude icon to your home screen. No app store download is needed.
+            </p>
+
+            <div className="mt-5 space-y-5">
+              <section aria-labelledby="iphone-app-instructions">
+                <h3 id="iphone-app-instructions" className="text-sm font-semibold text-primary">
+                  iPhone or iPad
+                </h3>
+                <ol className="mt-2 list-decimal space-y-2 pl-5 text-sm text-foreground/80">
+                  <li>
+                    Open <strong className="font-semibold text-foreground">Safari</strong> and go to{" "}
+                    <a
+                      href="https://app.yourmarketingdude.com"
+                      className="font-medium text-primary underline underline-offset-2"
+                    >
+                      app.yourmarketingdude.com
+                    </a>
+                    .
+                  </li>
+                  <li>
+                    Tap <strong className="font-semibold text-foreground">Share</strong> — the square with an arrow pointing up.
+                  </li>
+                  <li>
+                    Scroll down and tap <strong className="font-semibold text-foreground">Add to Home Screen</strong>.
+                  </li>
+                  <li>
+                    Tap <strong className="font-semibold text-foreground">Add</strong>. The Marketing Dude icon will appear on your home screen.
+                  </li>
+                </ol>
+              </section>
+
+              <section aria-labelledby="android-app-instructions">
+                <h3 id="android-app-instructions" className="text-sm font-semibold text-primary">
+                  Android phone or tablet
+                </h3>
+                <ol className="mt-2 list-decimal space-y-2 pl-5 text-sm text-foreground/80">
+                  <li>
+                    Open <strong className="font-semibold text-foreground">Chrome</strong> and go to{" "}
+                    <a
+                      href="https://app.yourmarketingdude.com"
+                      className="break-all font-medium text-primary underline underline-offset-2"
+                    >
+                      app.yourmarketingdude.com
+                    </a>
+                    .
+                  </li>
+                  <li>
+                    Tap the <strong className="font-semibold text-foreground">three-dot menu</strong> in the top-right corner.
+                  </li>
+                  <li>
+                    Tap <strong className="font-semibold text-foreground">Add to Home screen</strong> or{" "}
+                    <strong className="font-semibold text-foreground">Install app</strong>.
+                  </li>
+                  <li>
+                    Tap <strong className="font-semibold text-foreground">Add</strong> or{" "}
+                    <strong className="font-semibold text-foreground">Install</strong> to confirm.
+                  </li>
+                </ol>
+              </section>
+            </div>
+
+            <p className="mt-5 rounded-xl bg-secondary/60 px-4 py-3 text-xs text-muted-foreground">
+              Open the new icon whenever you want to use Your Marketing Dude. An internet connection is required.
+            </p>
+          </section>
+
           <div className="rounded-3xl border border-border bg-glass p-6 backdrop-blur-2xl">
             <h2 className="font-display text-lg font-semibold">Your CRM</h2>
             <p className="mt-1 text-sm text-muted-foreground">

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { Pencil, Check, X, ArrowRight, Download } from "lucide-react";
 import { AppShell } from "@/components/AppShell";
@@ -28,6 +28,7 @@ import {
   saveAppendDataCheckedRows,
   clearAppendDataStaging,
   cleanContactRows,
+  classifyUnknownColumns,
   recoverPhonesFromNotesForClient,
   updateReviewContact,
   resolveSoiClientIdByEmail,
@@ -37,6 +38,17 @@ import {
   type DatazappRowOverride,
 } from "@/lib/soi-builder";
 import { resolveAgentByEmail } from "@/lib/marketing";
+import {
+  applyReading,
+  missingCoreFields,
+  readColumns,
+  STANDARD_FIELDS,
+  unknownColumns,
+  type ColumnReading,
+  type ColumnRole,
+  type ColumnSource,
+  type StandardField,
+} from "@/lib/soi-column-reader";
 import { getStoredAdminAgent, setStoredAdminAgent } from "@/lib/admin-agent-selection";
 
 export const Route = createFileRoute("/database")({
@@ -514,20 +526,6 @@ function parseCsv(text: string): { headers: string[]; rows: Record<string, strin
   return { headers, rows };
 }
 
-const MAPPING_FIELDS = [
-  { key: "first_name", label: "First name" },
-  { key: "last_name", label: "Last name" },
-  { key: "full_name", label: "Full name (if no separate first/last)" },
-  { key: "email", label: "Email" },
-  { key: "phone", label: "Phone" },
-  { key: "address", label: "Address" },
-  { key: "address_2", label: "Address 2" },
-  { key: "city", label: "City" },
-  { key: "state", label: "State" },
-  { key: "zip", label: "Zip" },
-  { key: "notes", label: "Notes" },
-] as const;
-
 // Recognized header spellings per field, so a normal CRM export (WiseAgent,
 // Follow Up Boss, a phone contacts export, etc.) maps itself automatically
 // instead of making the person pick every dropdown by hand. Anything that
@@ -571,288 +569,6 @@ function normalizeHeader(header: string): string {
     .replace(/[^a-z0-9]+/g, " ")
     .replace(/\s+/g, " ")
     .trim();
-}
-
-// Fix, 2026-12-01 - Mike uploaded a real export (ClientID, First Name,
-// ..., "Home Street", "Home City", "Home State", "Home Postal Code", ...)
-// where every one of those is obviously an address/city/state/zip column
-// to a person looking at it, but none of them exact-matched MAPPING_ALIASES
-// above, so they were silently dropped. His own words: "we don't know
-// where people are going to export their contacts from... it's going to
-// be very hard for us to get every single upload to have the proper
-// fields... the system needs to be able to read the data regardless of
-// what the header says." Hand-adding "home street" as a one-off alias
-// would "fix" this one file and nothing else - the next CRM's "Work
-// Address" or "Mailing City" would hit the exact same wall. These two
-// helpers are the general fix instead of another one-off: one strips a
-// common qualifier word off either end of a header before re-trying the
-// exact match (catches almost any "<Qualifier> <Field>" export), the
-// other looks at the actual VALUES in a still-unmatched column, for only
-// the fields where real data has a distinctive, checkable shape.
-const HEADER_QUALIFIER_WORDS = [
-  "home",
-  "work",
-  "business",
-  "mailing",
-  "primary",
-  "secondary",
-  "main",
-  "personal",
-  "office",
-  "other",
-  "billing",
-  "shipping",
-  "current",
-  "preferred",
-];
-
-// "home city" -> try "home city" first (unchanged behavior), then "city".
-// Only strips ONE qualifier word, and only from an edge, so this stays a
-// narrow, predictable rule rather than a fuzzy one that could match the
-// wrong thing - "city" alone or "home" alone are left as nothing-to-strip.
-function headerMatchCandidates(normalized: string): string[] {
-  const words = normalized.split(" ").filter(Boolean);
-  if (words.length < 2) return [normalized];
-  const candidates = [normalized];
-  if (HEADER_QUALIFIER_WORDS.includes(words[0]!)) candidates.push(words.slice(1).join(" "));
-  if (HEADER_QUALIFIER_WORDS.includes(words[words.length - 1]!)) candidates.push(words.slice(0, -1).join(" "));
-  return candidates;
-}
-
-function guessColumnMapping(headers: string[]): Record<string, string> {
-  const guessed: Record<string, string> = {};
-  const claimed = new Set<string>();
-  // Pass 1 - exact alias match, unchanged from before this fix. Any file
-  // that already mapped correctly keeps mapping exactly the same way.
-  for (const field of MAPPING_FIELDS) {
-    const aliases = MAPPING_ALIASES[field.key] ?? [];
-    const match = headers.find((h) => !claimed.has(h) && aliases.includes(normalizeHeader(h)));
-    if (match) {
-      guessed[field.key] = match;
-      claimed.add(match);
-    }
-  }
-  // Pass 2 - qualifier-stripped match, only for fields pass 1 left empty
-  // and headers pass 1 didn't already use. This is what catches "Home
-  // Street"/"Home City"/"Home State"/"Home Postal Code" and the same
-  // pattern from any other export.
-  for (const field of MAPPING_FIELDS) {
-    if (guessed[field.key]) continue;
-    const aliases = MAPPING_ALIASES[field.key] ?? [];
-    const match = headers.find(
-      (h) => !claimed.has(h) && headerMatchCandidates(normalizeHeader(h)).some((c) => aliases.includes(c)),
-    );
-    if (match) {
-      guessed[field.key] = match;
-      claimed.add(match);
-    }
-  }
-  return guessed;
-}
-
-const US_STATE_ABBREVIATIONS = new Set([
-  "al",
-  "ak",
-  "az",
-  "ar",
-  "ca",
-  "co",
-  "ct",
-  "de",
-  "fl",
-  "ga",
-  "hi",
-  "id",
-  "il",
-  "in",
-  "ia",
-  "ks",
-  "ky",
-  "la",
-  "me",
-  "md",
-  "ma",
-  "mi",
-  "mn",
-  "ms",
-  "mo",
-  "mt",
-  "ne",
-  "nv",
-  "nh",
-  "nj",
-  "nm",
-  "ny",
-  "nc",
-  "nd",
-  "oh",
-  "ok",
-  "or",
-  "pa",
-  "ri",
-  "sc",
-  "sd",
-  "tn",
-  "tx",
-  "ut",
-  "vt",
-  "va",
-  "wa",
-  "wv",
-  "wi",
-  "wy",
-  "dc",
-]);
-
-// Second safety net, for a header with no recognizable name at all (a
-// generic export tool's own made-up label, a truncated column, etc.).
-// Looks at a sample of the ACTUAL VALUES in any column neither pass above
-// claimed, and checks whether they look like a real email / phone / zip /
-// state. Deliberately restricted to these 4 fields - their values have a
-// distinctive, checkable shape. Name/address/city are free text with no
-// reliable shape to detect from content alone, and guessing wrong there
-// would silently put the WRONG data in a field, which is worse than
-// leaving it unmapped - so this never touches those.
-const CONTENT_DETECTORS: Record<string, (v: string) => boolean> = {
-  email: (v) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v),
-  phone: (v) => /\d/.test(v) && v.replace(/\D/g, "").length >= 7 && v.replace(/\D/g, "").length <= 15,
-  zip: (v) => /^\d{5}(-\d{4})?$/.test(v.trim()),
-  state: (v) => US_STATE_ABBREVIATIONS.has(v.trim().toLowerCase()),
-};
-
-function sampleNonBlank(rows: Record<string, string>[], header: string, max = 25): string[] {
-  const out: string[] = [];
-  for (const row of rows) {
-    const v = (row[header] ?? "").trim();
-    if (v) out.push(v);
-    if (out.length >= max) break;
-  }
-  return out;
-}
-
-function fillUnmappedFieldsByContent(
-  mapping: Record<string, string>,
-  headers: string[],
-  rows: Record<string, string>[],
-): Record<string, string> {
-  const claimed = new Set(Object.values(mapping));
-  const next = { ...mapping };
-  for (const field of Object.keys(CONTENT_DETECTORS)) {
-    if (next[field]) continue;
-    const detector = CONTENT_DETECTORS[field]!;
-    let bestHeader: string | null = null;
-    let bestRatio = 0;
-    for (const h of headers) {
-      if (claimed.has(h)) continue;
-      const samples = sampleNonBlank(rows, h);
-      if (samples.length < 3) continue;
-      const matchCount = samples.filter(detector).length;
-      const ratio = matchCount / samples.length;
-      if (ratio > bestRatio) {
-        bestRatio = ratio;
-        bestHeader = h;
-      }
-    }
-    // Requires a strong majority (at least 4 of 5 sampled values), not
-    // just a coincidental couple - a column that's actually something
-    // else essentially never clears this bar by accident.
-    if (bestHeader && bestRatio >= 0.8) {
-      next[field] = bestHeader;
-      claimed.add(bestHeader);
-    }
-  }
-  return next;
-}
-
-// Visibility fix, 2026-12-01 - per Mike: "a lot of oversight, a lot of
-// mismanagement" is his worry about header names he can't control. This
-// upload has never had any screen showing what got mapped to what (see
-// uploadOneFile's own comment where guessColumnMapping is called: no
-// manual mapping step exists), so there was no way to even notice a miss
-// without opening the imported contacts by hand. This turns the mapping
-// result into one short, honest line added to the per-file summary -
-// what WAS recognized, and, just as importantly, which core field (name,
-// email, phone, address) came up with nothing, so a miss is visible right
-// under the file name instead of silent.
-const CORE_FIELD_LABELS: Record<string, string> = {
-  email: "email",
-  phone: "phone",
-  address: "address",
-  city: "city",
-  state: "state",
-  zip: "zip",
-};
-
-function summarizeFieldMapping(mapping: Record<string, string>): string | null {
-  const found: string[] = [];
-  const hasName = Boolean(mapping["first_name"] || mapping["last_name"] || mapping["full_name"]);
-  if (hasName) found.push("name");
-  for (const key of ["email", "phone", "address", "city", "state", "zip"]) {
-    if (mapping[key]) found.push(CORE_FIELD_LABELS[key]!);
-  }
-  const missing: string[] = [];
-  if (!hasName) missing.push("name");
-  if (!mapping["email"]) missing.push("email");
-  if (!mapping["phone"]) missing.push("phone");
-  if (!mapping["address"]) missing.push("address");
-  if (!missing.length) return null;
-  return `Heads up: couldn't find a ${missing.join("/")} column in this file (recognized: ${found.join(", ") || "nothing standard"})`;
-}
-
-// Bug fix, 2026-10-15 - Mike uploaded a real contacts export with "Phone 1,
-// Phone 2, Phone 3... Email 1, Email 2..." columns (a very common shape -
-// this is exactly what a phone/address-book contacts export looks like) and
-// got NOTHING mapped for phone or email at all: guessColumnMapping's alias
-// lists above only had plain, un-numbered spellings ("phone", "cell",
-// "email", etc.), so "Phone 1" normalized to "phone 1" and matched nothing.
-// His own words: "I believe its becasue it says Phone 1, Phone 2,... you
-// need to be smarter than that an know thats their phone number. We could
-// have lost all that data which is how i got the appended list" - meaning
-// this is very plausibly why a real chunk of his contacts needed a DataZapp
-// append in the first place, when the actual phone number was sitting right
-// there in his own original file the entire time.
-//
-// Goes one step further than just recognizing "Phone 1" as a phone column,
-// too: `contacts` only has ONE phone field and ONE email field, but a file
-// like this can have SEVERAL phone-ish or email-ish columns at once (Phone
-// 1 through 6 in Mike's exact file) - picking only the first one by header
-// order (which is all the old single-header-per-field mapping could ever
-// do, even once it recognized a column) still silently drops data whenever
-// THAT column happens to be blank for a given row but a sibling column
-// isn't. So this looks at every column that looks like a phone (or email)
-// column - an exact alias match, OR "<alias> <number>" - and builds one new
-// column per row from the first non-blank value across all of them. That
-// new column is what actually gets mapped to the phone/email field -
-// guessColumnMapping above never sees the original numbered columns at all
-// once this runs (see consolidateMultiColumn's own comment for why that
-// matters), so there's no ambiguity about which one wins.
-function looksLikeAliasColumn(header: string, aliases: string[]): boolean {
-  const n = normalizeHeader(header);
-  return aliases.some((alias) => {
-    const escaped = alias.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    return n === alias || new RegExp(`^${escaped}\\s*\\d+$`).test(n);
-  });
-}
-
-function consolidateMultiColumn(
-  rows: Record<string, string>[],
-  headers: string[],
-  aliases: string[],
-  outKey: string,
-): string[] {
-  const cols = headers.filter((h) => looksLikeAliasColumn(h, aliases));
-  if (cols.length === 0) return headers;
-  for (const row of rows) {
-    row[outKey] = cols.map((c) => (row[c] ?? "").trim()).find((v) => v) ?? "";
-  }
-  // Drop the original phone/email-ish columns from what guessColumnMapping
-  // gets to see - otherwise it could grab whichever original column happens
-  // to come first in the file (an exact, already-recognized alias like
-  // "Cell" sitting next to "Phone 1", say) even when THAT one is blank for a
-  // row and a sibling column has the real value. Only this new consolidated
-  // column is left for the phone/email field to match.
-  const colSet = new Set(cols);
-  return [...headers.filter((h) => !colSet.has(h)), outKey];
 }
 
 function DatabasePage() {
@@ -1179,6 +895,38 @@ type BatchItem = {
   status: "pending" | "uploading" | "done" | "error" | "needs_conversion";
   error?: string;
   cleanupSummary?: string;
+  reading?: FileReadingView;
+};
+
+// What the "How we read this file" panel shows for one uploaded file.
+type FileReadingView = {
+  columns: ColumnReading[];
+  filled: Record<StandardField, number>;
+  rowCount: number;
+  lookup: { rows: number; matched: number; held: number };
+  missing: string[];
+  uploadId: string | null;
+};
+
+// The parsed file is kept so a column can be re-assigned without picking the
+// file again.
+type ParsedUpload = {
+  fileName: string;
+  sourceLabel: string;
+  headers: string[];
+  rows: Record<string, string>[];
+  overrides: Record<string, { role: ColumnRole; source: ColumnSource }>;
+  aiAsked?: boolean;
+};
+
+const FIELD_LABEL: Record<string, string> = Object.fromEntries(STANDARD_FIELDS.map((f) => [f.key, f.label]));
+
+const SOURCE_NOTE: Record<ColumnSource, string> = {
+  header: "",
+  contents: "recognized by what's in it",
+  ai: "recognized by AI",
+  manual: "set by you",
+  none: "",
 };
 
 // Bug fix, 2026-11-05 - Mike hit "StorageApiError: Invalid key" trying to
@@ -1225,6 +973,100 @@ function formatCleanupSummary(report: ContactCleanupReport): string | null {
     );
   if (parts.length === 0) return null;
   return `Cleaned: ${parts.join(", ")}`;
+}
+
+// "How we read this file": which of the file's columns fed each standard
+// column, with a dropdown to correct any of them.
+function FileReadingPanel({
+  reading,
+  disabled,
+  onChange,
+}: {
+  reading: FileReadingView;
+  disabled: boolean;
+  onChange: (header: string, role: ColumnRole) => void;
+}) {
+  const shown = STANDARD_FIELDS.filter((f) => f.key !== "full_name" || reading.filled.full_name > 0);
+  return (
+    <details className="mt-2 rounded-lg border border-border bg-background/40 p-3" open={reading.missing.length > 0}>
+      <summary className="cursor-pointer text-xs font-semibold text-foreground">
+        How we read this file
+        {reading.missing.length > 0 && (
+          <span className="ml-2 font-medium text-destructive">— no {reading.missing.join(", ")} found</span>
+        )}
+      </summary>
+      <div className="mt-3 flex flex-wrap gap-1.5">
+        {shown.map((f) => (
+          <span
+            key={f.key}
+            className={`rounded-md border px-2 py-1 text-xs ${
+              reading.filled[f.key] > 0
+                ? "border-primary/40 bg-primary/10 text-foreground"
+                : "border-border text-muted-foreground"
+            }`}
+          >
+            {f.label}: {reading.filled[f.key].toLocaleString()} of {reading.rowCount.toLocaleString()}
+          </span>
+        ))}
+      </div>
+      {reading.lookup.rows > 0 && (
+        <p className="mt-3 text-xs text-muted-foreground">
+          This file has looked-up addresses. {reading.lookup.matched.toLocaleString()} came back under the same name as
+          the contact and were filled in. {reading.lookup.held.toLocaleString()} came back under a different name and
+          were left out.
+        </p>
+      )}
+      <p className="mt-3 text-xs text-muted-foreground">
+        Each column from your file and where it went. When several columns feed the same field, each contact gets the
+        first one that is filled in. Change a dropdown if we read one wrong.
+      </p>
+      <div className="mt-2 max-h-72 overflow-auto rounded-md border border-border">
+        <table className="w-full text-left text-xs">
+          <thead className="sticky top-0 bg-card text-muted-foreground">
+            <tr>
+              <th className="px-2 py-1.5 font-medium">Column in your file</th>
+              <th className="px-2 py-1.5 font-medium">Example</th>
+              <th className="px-2 py-1.5 font-medium">Goes into</th>
+            </tr>
+          </thead>
+          <tbody>
+            {reading.columns.map((c) => (
+              <tr key={c.header} className="border-t border-border">
+                <td className="px-2 py-1.5 align-top">
+                  <span className="break-all">{c.header}</span>
+                  {(c.lookupBlock || SOURCE_NOTE[c.source]) && (
+                    <span className="block text-[11px] text-muted-foreground">
+                      {[c.lookupBlock ? "looked-up, used only when the name matches" : "", SOURCE_NOTE[c.source]]
+                        .filter(Boolean)
+                        .join(" · ")}
+                    </span>
+                  )}
+                </td>
+                <td className="max-w-40 truncate px-2 py-1.5 align-top text-muted-foreground">{c.sample || "—"}</td>
+                <td className="px-2 py-1.5 align-top">
+                  <select
+                    aria-label={`Where "${c.header}" goes`}
+                    className="w-full rounded-md border border-border bg-background px-1.5 py-1 text-xs"
+                    value={c.role}
+                    disabled={disabled}
+                    onChange={(e) => onChange(c.header, e.target.value as ColumnRole)}
+                  >
+                    {STANDARD_FIELDS.map((f) => (
+                      <option key={f.key} value={f.key}>
+                        {f.label}
+                      </option>
+                    ))}
+                    <option value="extra">Keep in Notes</option>
+                    <option value="ignore">Leave out</option>
+                  </select>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </details>
+  );
 }
 
 function UploadTab({
@@ -1276,12 +1118,16 @@ function UploadTab({
   const [processed, setProcessed] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const parsedRef = useRef(new Map<number, ParsedUpload>());
   const refresh = () => listSoiUploads({ data: { clientId } }).then(setUploads);
   useEffect(() => {
     refresh();
   }, [clientId]);
 
-  async function uploadOneFile(file: File): Promise<string | null> {
+  async function uploadOneFile(
+    file: File,
+    idx: number,
+  ): Promise<{ summary: string | null; reading: FileReadingView | null }> {
     const lowerName = file.name.toLowerCase();
     // Sanitized before either is ever sent - see sanitizeStorageFileName's
     // own comment for the real "StorageApiError: Invalid key" this fixes.
@@ -1290,7 +1136,7 @@ function UploadTab({
     if (lowerName.endsWith(".vcf")) {
       const content = await fileToBase64(file);
       await uploadSoiFile({ data: { clientId, fileName, sourceLabel, kind: "vcf", content } });
-      return null;
+      return { summary: null, reading: null };
     }
     let preview: { headers: string[]; rows: Record<string, string>[] };
     if (SPREADSHEET_EXTENSIONS.some((ext) => lowerName.endsWith(ext))) {
@@ -1302,35 +1148,42 @@ function UploadTab({
     } else {
       preview = parseCsv(await file.text());
     }
-    // Multi-column phone/email consolidation BEFORE guessing the mapping -
-    // see consolidateMultiColumn's own comment above for why this has to
-    // run first (a file with "Phone 1, Phone 2..." style columns used to
-    // get nothing mapped for phone at all).
-    let headers = consolidateMultiColumn(
-      preview.rows,
-      preview.headers,
-      MAPPING_ALIASES["phone"] ?? [],
-      "Consolidated Phone",
-    );
-    headers = consolidateMultiColumn(preview.rows, headers, MAPPING_ALIASES["email"] ?? [], "Consolidated Email");
-    // Auto-match columns from the file's own headers (First Name, Email,
-    // etc.) — see guessColumnMapping's comment for what counts as
-    // recognizable. No manual mapping step; this is what lets a batch go
-    // straight through without stopping for each file.
-    let mapping = guessColumnMapping(headers);
-    // Second safety net for a header with no recognizable name at all —
-    // see fillUnmappedFieldsByContent's own comment above for exactly
-    // what this does and doesn't touch.
-    mapping = fillUnmappedFieldsByContent(mapping, headers, preview.rows);
-    let rows = preview.rows;
+    parsedRef.current.set(idx, { fileName, sourceLabel, headers: preview.headers, rows: preview.rows, overrides: {} });
+    return sendParsed(idx);
+  }
+
+  // Reads the parsed file into the standard columns and sends it. Runs again,
+  // replacing the earlier upload, when a column is re-assigned by hand.
+  async function sendParsed(idx: number): Promise<{ summary: string | null; reading: FileReadingView }> {
+    const parsed = parsedRef.current.get(idx);
+    if (!parsed) throw new Error("That file is no longer available here. Upload it again.");
+    let reading = readColumns(parsed.headers, parsed.rows, parsed.overrides);
+    // Backup reader: only when a core field is still missing and there are
+    // columns nothing recognised. Non-fatal, like the clean-up step below.
+    const missingBefore = missingCoreFields(reading);
+    const unknown = unknownColumns(reading, parsed.rows);
+    if (missingBefore.length > 0 && unknown.length > 0 && !parsed.aiAsked) {
+      parsed.aiAsked = true;
+      try {
+        const { roles } = await classifyUnknownColumns({ data: { columns: unknown, missing: missingBefore } });
+        for (const [header, role] of Object.entries(roles)) {
+          if (!parsed.overrides[header]) parsed.overrides[header] = { role, source: "ai" };
+        }
+        reading = readColumns(parsed.headers, parsed.rows, parsed.overrides);
+      } catch {
+        // Goes on with what the rules recognised.
+      }
+    }
+    const result = applyReading(parsed.rows, reading);
+    let rows = result.rows;
+    let mapping = result.mapping;
     let cleanupSummary: string | null = null;
     // Clean & Standardize — splits a combined name/address field and fixes
     // up phone formatting before this ever reaches the real backend. See
     // cleanContactRows' own comment in soi-builder.ts for the full
     // reasoning. Non-fatal on purpose: if this fails for any reason (AI
-    // unreachable, etc.) the upload still goes through with whatever
-    // header-only mapping was already guessed, same as before this feature
-    // existed, rather than blocking the whole upload on it.
+    // unreachable, etc.) the upload still goes through with the columns as
+    // read above, rather than blocking the whole upload on it.
     try {
       const cleaned = await cleanContactRows({ data: { rows, mapping } });
       rows = cleaned.rows;
@@ -1339,27 +1192,64 @@ function UploadTab({
     } catch {
       // Falls through with the original rows/mapping, untouched.
     }
+    const before = new Set((await listSoiUploads({ data: { clientId } })).map((u) => u.id));
     await uploadSoiFile({
       data: {
         clientId,
-        fileName,
-        sourceLabel,
+        fileName: parsed.fileName,
+        sourceLabel: parsed.sourceLabel,
         kind: "mapped_csv",
         content: JSON.stringify({ mapping, rows }),
       },
     });
-    // Mapping-visibility note — see summarizeFieldMapping's own comment
-    // above. Only shows up when something core is actually missing, so a
-    // normal file that mapped cleanly doesn't get an extra line of noise.
-    const mappingNote = summarizeFieldMapping(mapping);
-    if (!mappingNote) return cleanupSummary;
-    return cleanupSummary ? `${cleanupSummary} ${mappingNote}` : mappingNote;
+    const after = await listSoiUploads({ data: { clientId } });
+    setUploads(after);
+    const uploadId = after.find((u) => !before.has(u.id) && u.file_name === parsed.fileName)?.id ?? null;
+    const missing = missingCoreFields(reading).map((f) => (f === "full_name" ? "name" : (FIELD_LABEL[f] ?? f).toLowerCase()));
+    return {
+      summary: cleanupSummary,
+      reading: {
+        columns: reading.columns,
+        filled: result.filled,
+        rowCount: parsed.rows.length,
+        lookup: result.lookup,
+        missing,
+        uploadId,
+      },
+    };
+  }
+
+  // A column re-assigned by hand: the earlier upload of this file is removed
+  // and the file is sent again with the new reading.
+  async function changeColumn(idx: number, header: string, role: ColumnRole) {
+    const parsed = parsedRef.current.get(idx);
+    const current = batch[idx];
+    if (!parsed || !current?.reading || batchRunning) return;
+    parsed.overrides[header] = { role, source: "manual" };
+    setBatch((cur) => cur.map((it, i) => (i === idx ? { ...it, status: "uploading" } : it)));
+    setProcessed(false);
+    try {
+      if (current.reading.uploadId) {
+        await deleteSoiUpload({ data: { clientId, uploadId: current.reading.uploadId } });
+      }
+      const { summary, reading } = await sendParsed(idx);
+      setBatch((cur) =>
+        cur.map((it, i) =>
+          i === idx ? { file: it.file, status: "done", reading, ...(summary ? { cleanupSummary: summary } : {}) } : it,
+        ),
+      );
+    } catch (e) {
+      const message = e instanceof Error ? e.message : String(e);
+      setBatch((cur) => cur.map((it, i) => (i === idx ? { ...it, status: "error", error: message } : it)));
+      await refresh();
+    }
   }
 
   async function handleFilesPicked(files: File[]) {
     if (files.length === 0) return;
     setError(null);
     setProcessed(false);
+    parsedRef.current.clear();
     const items: BatchItem[] = files.map((file) => ({ file, status: "pending" }));
     setBatch(items);
     setBatchRunning(true);
@@ -1381,10 +1271,12 @@ function UploadTab({
       }
       setBatch((cur) => cur.map((it, idx) => (idx === i ? { ...it, status: "uploading" } : it)));
       try {
-        const cleanupSummary = await uploadOneFile(item.file);
+        const { summary, reading } = await uploadOneFile(item.file, i);
         setBatch((cur) =>
           cur.map((it, idx) =>
-            idx === i ? { ...it, status: "done", ...(cleanupSummary ? { cleanupSummary } : {}) } : it,
+            idx === i
+              ? { ...it, status: "done", ...(summary ? { cleanupSummary: summary } : {}), ...(reading ? { reading } : {}) }
+              : it,
           ),
         );
       } catch (e) {
@@ -1521,6 +1413,13 @@ function UploadTab({
                       formatCleanupSummary's own comment for why this is a
                       one-line count rather than nothing or a full review. */}
                   {item.cleanupSummary && <p className="mt-0.5 text-xs text-muted-foreground">{item.cleanupSummary}</p>}
+                  {item.reading && (
+                    <FileReadingPanel
+                      reading={item.reading}
+                      disabled={batchRunning || item.status !== "done"}
+                      onChange={(header, role) => changeColumn(idx, header, role)}
+                    />
+                  )}
                 </li>
               ),
             )}

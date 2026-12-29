@@ -4,6 +4,8 @@ import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import { callClaude } from "@/lib/marketing";
 import { assertActiveAccount } from "@/lib/account-access.server";
 import { moveQualifiedContactsToIncomplete } from "@/lib/soi-incomplete-rule.server";
+import { firstNamesEquivalent, sameLastName } from "@/lib/soi-name-match";
+import { isColumnRole, STANDARD_FIELDS, type ColumnRole } from "@/lib/soi-column-reader";
 import {
   PRIMARY_REVIEW_LISTS,
   buildMissingAddressCsv,
@@ -1224,155 +1226,6 @@ export const exportSoiList = createServerFn({ method: "POST" })
 // list, never into any contact record.
 // ============================================================================
 
-// Clusters of common American first-name nicknames/formal-name pairs, so
-// "Jim" on the original contact and "James" on DataZapp's reply count as
-// confirmed, not a mismatch - per Mike, "we need to know that's probably the
-// same person." Not exhaustive (there's no complete list of every nickname
-// in English) - add a row here any time a real one gets missed; each row is
-// its own self-contained cluster, order doesn't matter.
-const NICKNAME_CLUSTERS: string[][] = [
-  ["james", "jim", "jimmy", "jamie"],
-  ["michael", "mike", "mikey", "mick", "mickey", "micheal"],
-  ["robert", "bob", "bobby", "rob", "robbie"],
-  ["william", "bill", "billy", "will", "willy", "liam"],
-  ["richard", "rick", "ricky", "rich", "dick"],
-  ["charles", "charlie", "chuck", "chas", "chick"],
-  ["thomas", "tom", "tommy"],
-  ["christopher", "chris", "topher", "kit"],
-  ["daniel", "dan", "danny"],
-  ["matthew", "matt", "matty"],
-  ["anthony", "tony"],
-  ["joseph", "joe", "joey"],
-  ["david", "dave", "davey", "davy"],
-  ["edward", "ed", "eddie", "eddy", "ted", "teddy"],
-  ["donald", "don", "donnie", "donny"],
-  ["steven", "stephen", "steve", "stevie"],
-  ["kenneth", "ken", "kenny"],
-  ["jeffrey", "jeff", "geoff", "geoffrey"],
-  ["timothy", "tim", "timmy"],
-  ["ronald", "ron", "ronnie"],
-  ["gerald", "gerry", "jerry"],
-  ["lawrence", "larry"],
-  ["patrick", "pat", "paddy", "patsy"],
-  ["raymond", "ray"],
-  ["gregory", "greg", "gregg"],
-  ["alexander", "alex", "xander", "al"],
-  ["nicholas", "nick", "nicky", "nico"],
-  ["benjamin", "ben", "benny", "benji"],
-  ["samuel", "sam", "sammy"],
-  ["jonathan", "jon", "jonny"],
-  ["john", "johnny", "jack", "jock"],
-  ["jacob", "jake", "jakey"],
-  ["henry", "hank"],
-  ["frederick", "fred", "freddie", "freddy"],
-  ["francis", "frank", "frankie"],
-  ["walter", "walt", "wally"],
-  ["albert", "al", "bert", "bertie"],
-  ["arthur", "art", "artie"],
-  ["eugene", "gene"],
-  ["harold", "harry", "hal"],
-  ["howard", "howie"],
-  ["joshua", "josh"],
-  ["nathaniel", "nathan", "nate"],
-  ["zachary", "zach", "zack", "zak"],
-  ["peter", "pete", "petey"],
-  ["philip", "phillip", "phil"],
-  ["vincent", "vince", "vinny"],
-  ["martin", "marty"],
-  ["douglas", "doug"],
-  ["bradley", "brad"],
-  ["russell", "russ"],
-  ["victor", "vic"],
-  ["leonard", "leo", "lenny"],
-  ["theodore", "ted", "teddy", "theo"],
-  ["dominic", "dom"],
-  ["andrew", "andy", "drew"],
-  ["marcus", "mark", "marc"],
-  ["randall", "randal", "randy"],
-  ["dwayne", "dwane", "duane"],
-  ["elias", "eli"],
-  ["ernest", "ernie", "erny"],
-  ["elizabeth", "liz", "lizzie", "beth", "betty", "eliza", "liza", "betsy"],
-  ["katherine", "katharine", "catherine", "kathryn", "kate", "katie", "kathy", "cathy", "kit", "kitty", "cat", "kat"],
-  ["margaret", "maggie", "peggy", "meg", "margie", "marge", "margo"],
-  ["patricia", "pat", "patty", "tricia", "trish"],
-  ["jennifer", "jen", "jenny", "jenn"],
-  ["barbara", "barb", "babs"],
-  ["susan", "sue", "susie", "suzy", "suzanne"],
-  ["deborah", "debra", "deb", "debbie"],
-  ["sandra", "sandy"],
-  ["cynthia", "cindy"],
-  ["angela", "angie"],
-  ["rebecca", "becky", "becca"],
-  ["stephanie", "steph"],
-  ["nicole", "nikki", "nicki"],
-  ["christina", "christine", "christy", "tina", "christie"],
-  ["jacqueline", "jackie", "jacky"],
-  ["theresa", "teresa", "terry", "terri", "tess", "tessa"],
-  ["frances", "fran", "francie"],
-  ["kimberly", "kim", "kimmy"],
-  ["sherry", "sheri", "sherri"],
-  ["judith", "judy"],
-  ["virginia", "ginny", "ginger"],
-  ["diane", "diana", "di", "didi"],
-  ["carol", "carole", "carrie"],
-  ["janet", "jan", "jannie"],
-  ["kathleen", "kathy", "kate", "katie"],
-  ["michelle", "shelly", "shelley", "shell"],
-  ["laura", "lori", "laurie"],
-  ["amanda", "mandy"],
-  ["melissa", "missy", "mel"],
-  ["victoria", "vicky", "vicki", "vickie", "tori"],
-  ["samantha", "sam", "sammy"],
-  ["jessica", "jess", "jessie"],
-  ["gabrielle", "gabby", "gabi"],
-  ["isabella", "bella", "izzy"],
-  ["olivia", "liv", "livvy"],
-  ["natalie", "nat", "natty"],
-  ["constance", "connie"],
-  ["bonita", "bonnie"],
-  ["dorothy", "dot", "dottie"],
-  ["lillian", "lily", "lil"],
-  ["rosalind", "roz", "rosie"],
-  ["penelope", "penny"],
-  ["josephine", "jo", "josie"],
-  ["geraldine", "gerry", "jerry"],
-  ["wilhelmina", "billie", "mina"],
-];
-
-const NICKNAME_LOOKUP: Map<string, number> = (() => {
-  const map = new Map<string, number>();
-  NICKNAME_CLUSTERS.forEach((cluster, idx) => {
-    for (const name of cluster) map.set(name, idx);
-  });
-  return map;
-})();
-
-function normalizeNameToken(name: string): string {
-  return name
-    .toLowerCase()
-    .trim()
-    .replace(/[^a-z]/g, "");
-}
-
-// True if two first names are plausibly the same person - exactly, or via a
-// known nickname/formal-name pair above. Blank on either side never counts
-// as a match - there's nothing real to compare.
-function firstNamesEquivalent(a: string, b: string): boolean {
-  const na = normalizeNameToken(a);
-  const nb = normalizeNameToken(b);
-  if (!na || !nb) return false;
-  if (na === nb) return true;
-  const ca = NICKNAME_LOOKUP.get(na);
-  const cb = NICKNAME_LOOKUP.get(nb);
-  return ca !== undefined && ca === cb;
-}
-
-function sameLastName(a: string, b: string): boolean {
-  const na = normalizeNameToken(a);
-  const nb = normalizeNameToken(b);
-  return !!na && !!nb && na === nb;
-}
 
 // One row of a DataZapp return file, exactly as DataZapp's own export names
 // its columns (confirmed against two real sample files Mike sent 2026-10-15,
@@ -2856,4 +2709,48 @@ export const recoverPhonesFromNotesForClient = createServerFn({ method: "POST" }
     }
 
     return { scanned: existing.length, recovered: recovered.size };
+  });
+
+// Backup reader for columns whose header and contents the rules in
+// soi-column-reader.ts could not place. Sees only the header and a few sample
+// values per column, never the whole file, and may only answer with one of
+// the standard fields the file is still missing.
+export const classifyUnknownColumns = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((data: { columns: { header: string; samples: string[] }[]; missing: string[] }) => data)
+  .handler(async ({ data }): Promise<{ roles: Record<string, ColumnRole> }> => {
+    const apiKey = process.env["ANTHROPIC_API_KEY"];
+    const allowed = data.missing.filter((f) => STANDARD_FIELDS.some((s) => s.key === f));
+    const columns = data.columns.slice(0, 60).map((c) => ({
+      header: String(c.header).slice(0, 80),
+      samples: (c.samples ?? []).slice(0, 5).map((s) => String(s).slice(0, 80)),
+    }));
+    if (!apiKey || allowed.length === 0 || columns.length === 0) return { roles: {} };
+    const prompt = `You are sorting the columns of a contact spreadsheet export. Each column below has its header and a few sample values.
+
+For each column decide whether it is one of these fields: ${allowed.join(", ")}.
+- "address" is a street address line, "full_name" is a person's whole name in one cell.
+- Answer only when the header and the sample values clearly agree. If unsure, leave the column out.
+- Never assign the same field to two columns.
+
+Reply with ONLY a JSON array, no markdown, no explanation. Each item: {"header": "<exact header>", "field": "<one of the fields above>"}.
+
+Columns:
+${JSON.stringify(columns)}`;
+    const roles: Record<string, ColumnRole> = {};
+    try {
+      const raw = await callClaude(apiKey, prompt, 1500);
+      const parsed = parseJsonArray(raw) as { header?: string; field?: string }[];
+      const taken = new Set<string>();
+      for (const p of parsed) {
+        if (typeof p.header !== "string" || !isColumnRole(p.field)) continue;
+        if (!allowed.includes(p.field) || taken.has(p.field)) continue;
+        if (!columns.some((c) => c.header === p.header)) continue;
+        roles[p.header] = p.field;
+        taken.add(p.field);
+      }
+    } catch {
+      // The upload goes on with what the rules already recognised.
+    }
+    return { roles };
   });

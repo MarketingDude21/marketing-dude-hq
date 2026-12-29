@@ -97,3 +97,6 @@
 - [x] Cost and usage audit for Mike: plan price, monthly credit burn, client counts, and 30-day traffic pulled from the plan record, credit ledger, database, and app analytics.
 
 - [x] Incomplete rule (Mike 2026-12-29): real first + last name with a phone and/or email goes to Incomplete instead of Non-qualified; labels like "buyer"/"seller" are not names. Firas Goryoka re-sorted (784 moved). Other clients' existing lists not re-sorted; label detection is a word list, so one-word business names can slip through.
+
+- [x] Upload column reader (Mike 2026-12-29): any header naming is read into the standard columns, several columns can feed one field, unlabelled columns are recognized by contents or AI, leftovers go to Notes, and a "How we read this file" panel lets a column be re-assigned. Looked-up addresses fill only when the name matches. Checked with a made-up file on Test Client; the AI backup reader was not exercised.
+- [ ] Open, Mike to decide: on the Goryoka matched file only 42 of 697 looked-up addresses pass the name check (110 contacts have no last name); whether first-name-only matches or an address alone should count.

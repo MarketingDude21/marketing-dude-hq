@@ -1,1 +1,2 @@
 - Incomplete vs Non-qualified: qualifiesForIncomplete (soi-name-quality.ts), applied after every process-upload by moveQualifiedContactsToIncomplete. Why: the sorting service lives in another project and cannot be edited here.
+- Upload column reading: readColumns/applyReading (soi-column-reader.ts) feed each standard field from every matching column, name-checking looked-up blocks via soi-name-match.ts. Why: headers vary per export and one column per field dropped data.

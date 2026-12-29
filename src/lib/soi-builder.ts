@@ -3,6 +3,7 @@ import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import { callClaude } from "@/lib/marketing";
 import { assertActiveAccount } from "@/lib/account-access.server";
+import { moveQualifiedContactsToIncomplete } from "@/lib/soi-incomplete-rule.server";
 import {
   PRIMARY_REVIEW_LISTS,
   buildMissingAddressCsv,
@@ -758,7 +759,18 @@ async function runProcessUpload(clientId: string): Promise<ProcessUploadReport> 
   });
   const json = await res.json();
   if (!res.ok) throw new Error(json.error ?? `process-upload failed (${res.status})`);
-  return json as ProcessUploadReport;
+  const report = json as ProcessUploadReport;
+  // Owner rule on top of the sorting service: real first + last name with a
+  // phone and/or email belongs on Incomplete, not Non-qualified.
+  const moved = await moveQualifiedContactsToIncomplete(getSoiAdminClient(), clientId);
+  if (moved > 0 && report.list_counts) {
+    report.list_counts = {
+      ...report.list_counts,
+      nonqualified: Math.max(0, (report.list_counts["nonqualified"] ?? 0) - moved),
+      incomplete: (report.list_counts["incomplete"] ?? 0) + moved,
+    };
+  }
+  return report;
 }
 
 export const processSoiUploads = createServerFn({ method: "POST" })

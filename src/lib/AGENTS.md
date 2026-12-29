@@ -1,0 +1,1 @@
+- Incomplete vs Non-qualified: qualifiesForIncomplete (soi-name-quality.ts), applied after every process-upload by moveQualifiedContactsToIncomplete. Why: the sorting service lives in another project and cannot be edited here.

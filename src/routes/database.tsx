@@ -170,7 +170,7 @@ const REVIEW_STEPS = [
     kind: "review" as const,
     lists: ["incomplete"] as const,
     optOut: false,
-    description: "Missing enough info to sort automatically. Check off anyone you actually know and want to keep.",
+    description: "A real first and last name with a phone number or email, but missing the rest. Check off anyone you actually know and want to keep.",
   },
   {
     key: "nonqualified",
@@ -184,7 +184,7 @@ const REVIEW_STEPS = [
     lists: ["nonqualified"] as const,
     optOut: false,
     description:
-      "Didn't qualify automatically for any other list. Check off anyone you actually know and want to keep.",
+      "Missing too much to sort: no real first and last name, or no phone number or email. Check off anyone you actually know and want to keep.",
   },
   {
     key: "final_full_contact",
@@ -223,7 +223,7 @@ const STEP_COPY: Partial<Record<(typeof REVIEW_STEPS)[number]["key"], { headline
   nonqualified: {
     headline: "Who Should Receive Your Content?",
     subheadline:
-      "These didn't qualify automatically for any other list. Is there anyone here you still want to see your content? Place a check next to anyone you want to add to your marketing lists - this becomes part of the basis for your final combined list, same as Email List and Incomplete.",
+      "These are missing too much to sort: no real first and last name, or no phone number or email. Is there anyone here you still want to see your content? Place a check next to anyone you want to add to your marketing lists - this becomes part of the basis for your final combined list, same as Email List and Incomplete.",
   },
 };
 

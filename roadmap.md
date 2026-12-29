@@ -95,3 +95,5 @@
 
 - [x] Database review wizard: prominent remove/keep instructions, mandatory switch explanation before opt-in lists, and next/back controls. Signed-in desktop/phone flow checked without changing any contact selections.
 - [x] Cost and usage audit for Mike: plan price, monthly credit burn, client counts, and 30-day traffic pulled from the plan record, credit ledger, database, and app analytics.
+
+- [x] Incomplete rule (Mike 2026-12-29): real first + last name with a phone and/or email goes to Incomplete instead of Non-qualified; labels like "buyer"/"seller" are not names. Firas Goryoka re-sorted (784 moved). Other clients' existing lists not re-sorted; label detection is a word list, so one-word business names can slip through.

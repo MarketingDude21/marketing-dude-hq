@@ -166,7 +166,7 @@ const REVIEW_STEPS = [
     lists: ["direct_mail", "email_phone"] as const,
     optOut: true,
     description:
-      "Full addresses, plus everyone with a first name, last name, email, and phone. Check off anyone you don't actually know.",
+      "A real first and last name with a mailing address, or with both an email and a phone. Check off anyone you don't actually know.",
   },
   {
     key: "email_list",
@@ -174,7 +174,7 @@ const REVIEW_STEPS = [
     kind: "review" as const,
     lists: ["email_list"] as const,
     optOut: false,
-    description: "Everyone else with a usable email. Check off anyone you actually know and want to keep.",
+    description: "A real first and last name with an email. Check off anyone you actually know and want to keep.",
   },
   {
     key: "incomplete",
@@ -182,7 +182,7 @@ const REVIEW_STEPS = [
     kind: "review" as const,
     lists: ["incomplete"] as const,
     optOut: false,
-    description: "A real first and last name with a phone number or email, but missing the rest. Check off anyone you actually know and want to keep.",
+    description: "A real first and last name with a phone number only. Keep the people you know: their email and mailing address get looked up in Append Data.",
   },
   {
     key: "nonqualified",
@@ -196,7 +196,7 @@ const REVIEW_STEPS = [
     lists: ["nonqualified"] as const,
     optOut: false,
     description:
-      "Missing too much to sort: no real first and last name, or no phone number or email. Check off anyone you actually know and want to keep.",
+      "Everything else: only one name, a label or business instead of a name, or an automated email. Check off anyone you actually know and want to keep.",
   },
   {
     key: "final_full_contact",
@@ -235,7 +235,7 @@ const STEP_COPY: Partial<Record<(typeof REVIEW_STEPS)[number]["key"], { headline
   nonqualified: {
     headline: "Who Should Receive Your Content?",
     subheadline:
-      "These are missing too much to sort: no real first and last name, or no phone number or email. Is there anyone here you still want to see your content? Place a check next to anyone you want to add to your marketing lists - this becomes part of the basis for your final combined list, same as Email List and Incomplete.",
+      "These are missing too much to sort: only one name, a label or business instead of a name, or an automated email. Is there anyone here you still want to see your content? Place a check next to anyone you want to add to your marketing lists - this becomes part of the basis for your final combined list, same as Email List and Incomplete.",
   },
 };
 
@@ -3185,6 +3185,8 @@ function FinalCombinedListStep({
   const [combinedCount, setCombinedCount] = useState<number | null>(null);
   const [fullContactCount, setFullContactCount] = useState<number | null>(null);
   const [missingAddressCount, setMissingAddressCount] = useState<number | null>(null);
+  const [emailCount, setEmailCount] = useState<number | null>(null);
+  const [mailCount, setMailCount] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [downloading, setDownloading] = useState<string | null>(null);
@@ -3200,6 +3202,8 @@ function FinalCombinedListStep({
         setCombinedCount(gap.total);
         setFullContactCount(fullContact.length);
         setMissingAddressCount(gap.missing);
+        setEmailCount(gap.email);
+        setMailCount(gap.mail);
       })
       .catch((e) => setLoadError(e instanceof Error ? e.message : String(e)))
       .finally(() => setLoading(false));
@@ -3207,7 +3211,7 @@ function FinalCombinedListStep({
 
   // Both downloads use the same local logic as the counts on this screen, so
   // the file and the number shown can never disagree.
-  async function downloadCsv(scope: "final_full_contact" | "combine_marketable") {
+  async function downloadCsv(scope: "final_full_contact" | "combine_marketable" | "final_email_list" | "final_direct_mail_list") {
     setDownloading(scope);
     try {
       const result = await exportSoiListLocal({ data: { clientId, scope } });
@@ -3237,7 +3241,27 @@ function FinalCombinedListStep({
 
   return (
     <div className="mt-4 grid gap-4 sm:grid-cols-2">
-      <Card className="border-primary/50 sm:col-span-2">
+      <div className="sm:col-span-2">
+        <h2 className="font-display text-xl font-semibold">You're done: here are your two lists</h2>
+        <p className="mt-1 text-sm text-muted-foreground">Everyone you kept, split by how you can reach them. A person with both an email and a mailing address is on both lists.</p>
+      </div>
+      <Card className="border-primary/50">
+        <h2 className="font-display text-lg font-semibold">Email list</h2>
+        <p className="mt-1 text-sm text-muted-foreground">Everyone you kept who has an email address.</p>
+        <p className="mt-3 font-display text-3xl font-bold">{emailCount ?? 0} <span className="text-base font-normal text-muted-foreground">people</span></p>
+        <div className="mt-4">
+          <Button onClick={() => downloadCsv("final_email_list")} disabled={downloading === "final_email_list"}><Download className="mr-2 inline size-4" />{downloading === "final_email_list" ? "Preparing…" : "Download email list"}</Button>
+        </div>
+      </Card>
+      <Card className="border-primary/50">
+        <h2 className="font-display text-lg font-semibold">Direct mail list</h2>
+        <p className="mt-1 text-sm text-muted-foreground">Everyone you kept who has a full mailing address.</p>
+        <p className="mt-3 font-display text-3xl font-bold">{mailCount ?? 0} <span className="text-base font-normal text-muted-foreground">people</span></p>
+        <div className="mt-4">
+          <Button onClick={() => downloadCsv("final_direct_mail_list")} disabled={downloading === "final_direct_mail_list"}><Download className="mr-2 inline size-4" />{downloading === "final_direct_mail_list" ? "Preparing…" : "Download direct mail list"}</Button>
+        </div>
+      </Card>
+      <Card className="sm:col-span-2">
         <h2 className="font-display text-xl font-semibold">Your final marketable database</h2>
         <p className="mt-2 text-sm text-muted-foreground">All contacts kept in Your Most Complete Data, Email List, Incomplete and Non-qualified, plus appended contacts. Missing information does not exclude anyone you kept. Duplicates are merged.</p>
         <p className="mt-3 font-display text-3xl font-bold">{combinedCount ?? 0} <span className="text-base font-normal text-muted-foreground">contacts</span></p>
@@ -3261,7 +3285,7 @@ function FinalCombinedListStep({
       <Card>
         <h2 className="font-display text-lg font-semibold">Missing mailing address</h2>
         <p className="mt-1 text-sm text-muted-foreground">
-          Kept contacts you can't mail yet. Download this list in Append Data, send it to the data company, then upload
+Only people you kept, who can't be mailed yet. Download this list in Append Data, send it to the data company, then upload
           what comes back to fill in the addresses.
         </p>
         <p className="mt-3 font-display text-3xl font-bold">{missingAddressCount ?? 0}</p>
@@ -3315,7 +3339,7 @@ function ExportTab({ clientId, clientName }: { clientId: string; clientName: str
         ? await exportSoiListLocal({
             data: {
               clientId,
-              scope: scope as "final_full_contact" | "appended_full_data" | "appended_email" | "combine_marketable" | "complete" | "email_list" | "incomplete" | "nonqualified",
+              scope: scope as "final_full_contact" | "appended_full_data" | "appended_email" | "combine_marketable" | "complete" | "email_list" | "incomplete" | "nonqualified" | "final_email_list" | "final_direct_mail_list",
             },
           })
         : await exportSoiList({ data: { clientId, scope } });
@@ -3352,6 +3376,15 @@ function ExportTab({ clientId, clientName }: { clientId: string; clientName: str
               {busyScope === s.scope ? "Preparing…" : s.label}
             </Button>
           ))}
+        </div>
+        <div className="mt-4 flex flex-wrap gap-2 border-t border-border pt-4">
+          <Button onClick={() => runExport("final_email_list", true)} disabled={busyScope === "final_email_list"}>
+            {busyScope === "final_email_list" ? "Preparing…" : "Download email list"}
+          </Button>
+          <Button onClick={() => runExport("final_direct_mail_list", true)} disabled={busyScope === "final_direct_mail_list"}>
+            {busyScope === "final_direct_mail_list" ? "Preparing…" : "Download direct mail list"}
+          </Button>
+          <p className="basis-full text-sm text-muted-foreground">Everyone you kept who has an email, and everyone you kept who has a full mailing address.</p>
         </div>
         <div className="mt-4 border-t border-border pt-4">
           <Button onClick={() => runExport("combine_marketable", true)} disabled={busyScope === "combine_marketable"}>

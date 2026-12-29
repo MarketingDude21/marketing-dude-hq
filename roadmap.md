@@ -100,3 +100,5 @@
 
 - [x] Upload column reader (Mike 2026-12-29): any header naming is read into the standard columns, several columns can feed one field, unlabelled columns are recognized by contents or AI, leftovers go to Notes, and a "How we read this file" panel lets a column be re-assigned. Looked-up addresses fill only when the name matches. Checked with a made-up file on Test Client; the AI backup reader was not exercised.
 - [ ] Open, Mike to decide: on the Goryoka matched file only 42 of 697 looked-up addresses pass the name check (110 contacts have no last name); whether first-name-only matches or an address alone should count.
+
+- [x] Database list rules (Mike 2026-12-29): Most Complete / Email List / Incomplete (phone only) / Non-qualified rules applied after every sort, junk check on every list, notes cleaned out of names, Email list and Direct mail list downloads on the finish screen. Firas Goryoka re-sorted (backup saved in Files' private folder); finish screen and direct mail download checked on his database. Other clients not re-sorted; a full upload-and-sort through the app was not run.

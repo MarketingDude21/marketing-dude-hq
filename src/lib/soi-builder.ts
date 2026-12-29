@@ -3,7 +3,8 @@ import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import { callClaude } from "@/lib/marketing";
 import { assertActiveAccount } from "@/lib/account-access.server";
-import { moveQualifiedContactsToIncomplete } from "@/lib/soi-incomplete-rule.server";
+import { applyListRules } from "@/lib/soi-list-rules.server";
+import { hasUsableEmail } from "@/lib/soi-name-quality";
 import { firstNamesEquivalent, sameLastName } from "@/lib/soi-name-match";
 import { isColumnRole, STANDARD_FIELDS, type ColumnRole } from "@/lib/soi-column-reader";
 import {
@@ -762,15 +763,12 @@ async function runProcessUpload(clientId: string): Promise<ProcessUploadReport> 
   const json = await res.json();
   if (!res.ok) throw new Error(json.error ?? `process-upload failed (${res.status})`);
   const report = json as ProcessUploadReport;
-  // Owner rule on top of the sorting service: real first + last name with a
-  // phone and/or email belongs on Incomplete, not Non-qualified.
-  const moved = await moveQualifiedContactsToIncomplete(getSoiAdminClient(), clientId);
-  if (moved > 0 && report.list_counts) {
-    report.list_counts = {
-      ...report.list_counts,
-      nonqualified: Math.max(0, (report.list_counts["nonqualified"] ?? 0) - moved),
-      incomplete: (report.list_counts["incomplete"] ?? 0) + moved,
-    };
+  // Owner list rules on top of the sorting service (soi-list-rules.ts).
+  const rules = await applyListRules(getSoiAdminClient(), clientId);
+  if (report.list_counts) {
+    const counts = { ...report.list_counts };
+    for (const [list, delta] of Object.entries(rules.listDelta)) counts[list] = Math.max(0, (counts[list] ?? 0) + delta);
+    report.list_counts = counts;
   }
   return report;
 }
@@ -2057,7 +2055,12 @@ export const getMailingAddressGap = createServerFn({ method: "GET" })
     const email = (context.claims as { email?: string } | undefined)?.email;
     await requireClientAccess(admin, email, context.userId, data.clientId);
     const all = await fetchFinalMarketableContacts(admin, data.clientId);
-    return { total: all.length, missing: all.filter((c) => !hasMailingAddress(c)).length };
+    return {
+      total: all.length,
+      missing: all.filter((c) => !hasMailingAddress(c)).length,
+      email: all.filter((c) => hasUsableEmail(c.email)).length,
+      mail: all.filter(hasMailingAddress).length,
+    };
   });
 
 export const exportSoiListLocal = createServerFn({ method: "POST" })
@@ -2065,7 +2068,7 @@ export const exportSoiListLocal = createServerFn({ method: "POST" })
   .inputValidator(
     (data: {
       clientId: string;
-      scope: "final_full_contact" | "appended_full_data" | "appended_email" | "combine_marketable" | "complete" | "email_list" | "incomplete" | "nonqualified" | "missing_mailing_address";
+      scope: "final_full_contact" | "appended_full_data" | "appended_email" | "combine_marketable" | "complete" | "email_list" | "incomplete" | "nonqualified" | "missing_mailing_address" | "final_email_list" | "final_direct_mail_list";
     }) => data,
   )
   .handler(async ({ data, context }) => {
@@ -2078,6 +2081,15 @@ export const exportSoiListLocal = createServerFn({ method: "POST" })
     if (data.scope === "missing_mailing_address") {
       const missing = (await fetchFinalMarketableContacts(admin, data.clientId)).filter((c) => !hasMailingAddress(c));
       return { files: { [`missing-mailing-address-${stamp}.csv`]: buildMissingAddressCsv(missing) }, count: missing.length };
+    }
+
+    // The two lists the whole tool exists to produce: everyone kept who can
+    // be emailed, and everyone kept who can be mailed.
+    if (data.scope === "final_email_list" || data.scope === "final_direct_mail_list") {
+      const all = await fetchFinalMarketableContacts(admin, data.clientId);
+      const rows = data.scope === "final_email_list" ? all.filter((c) => hasUsableEmail(c.email)) : all.filter(hasMailingAddress);
+      const label = data.scope === "final_email_list" ? "email-list" : "direct-mail-list";
+      return { files: { [`${label}-${stamp}.csv`]: buildContactsCsvV2(rows) }, count: rows.length };
     }
 
     if (data.scope === "complete" || data.scope === "email_list" || data.scope === "incomplete" || data.scope === "nonqualified") {

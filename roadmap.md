@@ -94,3 +94,4 @@
 - [x] Upload screen: separate social media uploads and Long-form Production — Video Editing; prominent admin Drive-folder link setup, same folder on calendar. Desktop/phone checked on Steve Ray’s existing folder; invalid-link protection and four tests pass. No client folders or content changed; saving a new real folder was not exercised.
 
 - [x] Database review wizard: prominent remove/keep instructions, mandatory switch explanation before opt-in lists, and next/back controls. Signed-in desktop/phone flow checked without changing any contact selections.
+- [x] Cost and usage audit for Mike: plan price, monthly credit burn, client counts, and 30-day traffic pulled from the plan record, credit ledger, database, and app analytics.

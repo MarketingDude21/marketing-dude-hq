@@ -1,6 +1,7 @@
 import { isUnreadableVideoReply, UNREADABLE_VIDEO_MESSAGE } from "@/lib/video-frames";
 import { DEFAULT_CONTENT_TONE, getAgentContentTone } from "./content-tone";
-import { expertWriterRole, recentCaptionLines, tieInAudience, tieInForPosition, tieInInstruction, type TieInPlan } from "./real-estate-tie-ins";
+import { expertWriterRole, expertiseSubjectForPlan, recentCaptionLines, tieInAudience, tieInInstruction, type TieInPlan } from "./real-estate-tie-ins";
+import { BASELINE_WRITING_RULE, type RealEstateIdea } from "./real-estate-idea-bank";
 import { photoDurationSeconds } from "./reel-photo-timing";
 import { reelOutputSize } from "./reel-output-size";
 import type { LocalPhoto, PickedPhotoInput } from "./local-letter-photos";
@@ -7785,6 +7786,26 @@ async function lookAtPhotoForPlanning(
 
 async function loadTieInPlan(agentId: string, profession: string | undefined, month?: string): Promise<TieInPlan> {
   const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+  const audience = tieInAudience(profession);
+  // Bounded private reference data, never the archive or its writing voice.
+  const ideaBank: RealEstateIdea[] = [];
+  if (audience) {
+    const { data: ideas, error } = await supabaseAdmin
+      .from("real_estate_idea_bank")
+      .select("id,purpose,audiences,label,agent_guide,lender_guide,photo_guidance,keywords")
+      .eq("enabled", true)
+      .contains("audiences", [audience])
+      .order("id")
+      .limit(60);
+    if (error) console.error("Real estate idea bank unavailable:", error.message);
+    for (const idea of ideas ?? []) {
+      if (idea.purpose !== "expertise" && idea.purpose !== "referral") continue;
+      const guide = audience === "lender" ? idea.lender_guide : idea.agent_guide;
+      if (!guide) continue;
+      ideaBank.push({ id: idea.id, purpose: idea.purpose, audiences: [audience], label: idea.label,
+        guide, keywords: idea.keywords, photoGuidance: idea.photo_guidance });
+    }
+  }
   const { data, count } = await supabaseAdmin
     .from("generated_posts")
     .select("content", { count: "exact" })
@@ -7794,7 +7815,8 @@ async function loadTieInPlan(agentId: string, profession: string | undefined, mo
     // Roughly the last three months of posts, Reels and carousels.
     .limit(20);
   return {
-    audience: tieInAudience(profession),
+    audience,
+    ideaBank,
     seed: agentId,
     startAt: count ?? 0,
     recentCaptions: recentCaptionLines((data ?? []).map((r) => r.content)),
@@ -7904,13 +7926,15 @@ async function captionPhotoInVoice(
     profession,
   };
   const chooseCategory = !asReel && !purpose;
+  const ideaLed = Boolean(reminderPlan.ideaBank?.length &&
+    (asReel ? !asReel.kind || asReel.kind === "expertise" || asReel.kind === "industry" : purpose === "expertise" || purpose === "referral"));
   const prompt =
     expertWriterRole(reminderPlan.audience, profession) +
     (isRE
       ? `You are creating a social media post for a real estate agent named ${agentName ?? "the agent"} in ${agentCity ?? "their city"}.\n\n`
       : `You are creating a social media post for ${agentName ?? "the agent"}, a ${prof}, in ${agentCity ?? "their city"}.\n\n`) +
     `VOICE DNA:\n${voiceDna ?? (isRE ? "Warm, authentic, conversational. Sounds like a real person, not a real estate agent." : `Warm, authentic, conversational. Sounds like a real person, not a stiff ${prof}.`)}\n\n` +
-    "Look at this photo and write a social media post that:\n1. Starts from what you actually see — the setting, the mood, the moment\n2. Sounds like this person talking\n3. Length: " + CAPTION_LENGTH_RULE + "\n" +
+    `Look at this photo and write a social media post that:\n1. ${ideaLed ? "Starts from the assigned baseline idea, with the real photo as supporting context, not a forced comparison" : "Starts from what you actually see — the setting, the mood, the moment"}\n2. Sounds like this person talking\n3. Length: ` + CAPTION_LENGTH_RULE + "\n" +
     `4. Tone: ${toneLine}\n` +
     `5. ${PLACE_NAME_RULE}\n6. NO hyphens, NO corporate language, NO AI-tell phrases, no "As a ${isRE ? "real estate professional" : prof}" or any version of that\n7. Standard capitalization — never write in all lowercase\n\n` +
     "Also describe what you see in the photo in one short sentence.\n\n" +
@@ -8132,7 +8156,7 @@ async function captionVideoFramesInVoice(
       : `You are creating a social media Reel caption for ${agentName ?? "the agent"}, a ${prof}, in ${agentCity ?? "their city"}.\n\n`) +
     `VOICE DNA:\n${voiceDna ?? (isRE ? "Warm, authentic, conversational. Sounds like a real person, not a real estate agent." : `Warm, authentic, conversational. Sounds like a real person, not a stiff ${prof}.`)}\n\n` +
     `The images above are ${frames.length} frames captured in order across one short video clip — NOT separate photos. Treat them as a single clip: look at how the frames change from one to the next to understand what's actually happening/being said/being shown throughout it, start to finish.\n\n` +
-    "Write a social media post that:\n1. Starts from what's actually happening across the clip — the setting, the mood, the moment, any obvious action or story arc between frames\n2. Sounds like this person talking\n3. Length: " + CAPTION_LENGTH_RULE + "\n4. Tone: their chosen tone, Relatable by default: down to earth and human, with natural storytelling rather than forced jokes\n" +
+    `Write a social media post that:\n1. ${reminderPlan.ideaBank?.length && (!reelKind || reelKind === "expertise" || reelKind === "industry") ? "For a professional Reel, start with the baseline subject and let the actual clip support it without a forced analogy. For a personal Reel, stay with what is actually happening" : "Starts from what's actually happening across the clip — the setting, the mood, the moment, any obvious action or story arc between frames"}\n2. Sounds like this person talking\n3. Length: ` + CAPTION_LENGTH_RULE + "\n4. Tone: their chosen tone, Relatable by default: down to earth and human, with natural storytelling rather than forced jokes\n" +
     `5. ${PLACE_NAME_RULE}\n6. NO hyphens, NO corporate language, NO AI-tell phrases, no "As a ${isRE ? "real estate professional" : prof}" or any version of that\n7. Standard capitalization — never write in all lowercase\n\n` +
     "Also describe what's happening in the clip in one short sentence.\n\n" +
     "Separately, write 3 short text-overlay options for this Reel (not captions, just the on-screen text itself), each using a different one of these frameworks, whichever actually fit what's happening in THIS clip:\n\n" +
@@ -8716,9 +8740,10 @@ export const scanMediaLibraryForMonth = createServerFn({ method: "POST" })
       const reserves = looked.filter((l) => !plan.some((a) => a.id === l.id));
       // Every writer sees the whole plan, so posts written side by side
       // never land on the same subject.
-      const planLines = plan.map((a) => {
+      const planLines = plan.map((a, i) => {
         const label = a.purpose ? CATEGORY_LABELS[a.purpose] : "Writer's choice";
-        return { id: a.id, line: `${label} post, from a photo of: ${lookedById.get(a.id)?.description ?? "a photo"}` };
+        const subject = a.purpose === "expertise" ? `; assigned subject: ${expertiseSubjectForPlan(basePlan, i)}` : "";
+        return { id: a.id, line: `${label} post, from a photo of: ${lookedById.get(a.id)?.description ?? "a photo"}${subject}` };
       });
       const tieInPlanFor = (photoId: string): TieInPlan => ({
         ...basePlan,
@@ -9343,7 +9368,16 @@ async function buildCarouselConcept(
   const personLabel = isRE
     ? `a real estate agent named ${agentName ?? "the agent"}`
     : `${agentName ?? "the agent"}, a ${prof},`;
-  const topic = topicInput.trim() || "something true to who you are, your market, or your work this month";
+  const conceptPlan = await loadTieInPlan(agentId, profession);
+  const topic = topicInput.trim() || (conceptPlan.audience
+    ? expertiseSubjectForPlan(conceptPlan)
+    : "something true to who you are, your market, or your work this month");
+  // An explicit topic remains the client's choice. Only unspecified topics
+  // are selected from the bank, including replacement/rescan paths.
+  const baselineContext = conceptPlan.ideaBank?.length ? `${BASELINE_WRITING_RULE}\n\n` : "";
+  const recentContext = conceptPlan.recentCaptions.length
+    ? `RECENT CAPTIONS: choose different openings and endings, and do not repeat a recent subject unless the client explicitly requested it.\n${conceptPlan.recentCaptions.join("\n")}\n\n`
+    : "";
 
   if (format === "multi-photo") {
     const slideCount = photos.length;
@@ -9353,6 +9387,7 @@ async function buildCarouselConcept(
       `${toneLine}\n\n` +
       `The ${slideCount} images above are this agent's own real photos, given to you IN ORDER — this image order IS the slide order (image 1 = slide 1, image 2 = slide 2, and so on). Look at all ${slideCount} together and write ONE short line of on-image text for each slide so the whole set tells one story or makes one point about this topic: "${topic}" — grounded in what's actually in these photos, not generic.\n\n` +
       `${CAROUSEL_STRUCTURE_INSTRUCTION}\n\n${socialCraftRules(profession)}\n\n` +
+      baselineContext + recentContext +
       "Also write one overall caption for the post itself (the thing that shows under the carousel, not on any slide). Length: " + CAPTION_LENGTH_RULE + " — same voice, same rules as any other post: no hyphens, no corporate language, no AI-tell phrases.\n\n" +
       (learnedFeedback ?? "") +
       EMOTIONAL_INTELLIGENCE_CHECK +
@@ -9402,6 +9437,7 @@ async function buildCarouselConcept(
     `${toneLine}\n\n` +
     `Write exactly ${slideCount} short lines breaking down this topic: "${topic}"\n\n` +
     `${CAROUSEL_STRUCTURE_INSTRUCTION}\n\n${socialCraftRules(profession)}\n\n` +
+    baselineContext + recentContext +
     "Also write one overall caption for the post itself (the thing that shows under the carousel, not on any slide). Length: " + CAPTION_LENGTH_RULE + " — same voice, same rules as any other post: no hyphens, no corporate language, no AI-tell phrases.\n\n" +
     (learnedFeedback ?? "") +
     EMOTIONAL_INTELLIGENCE_CHECK +
@@ -9862,13 +9898,13 @@ export const pickMonthlyCarouselCandidates = createServerFn({ method: "POST" })
         Array.from({ length: wanted }, (_, i) => `Carousel ${i + 1}: ${carouselInstruction(made + i, carouselWork)}.`).join("\n") +
         "\n" +
         (carouselAudience
-          ? "Subjects for an expertise carousel, in order of preference (take the first that honestly suits the photo you picked):\n" +
-            Array.from({ length: 4 }, (_, i) => tieInForPosition(carouselAudience, `${data.agentId}:carousel`, carouselPlan.startAt + i))
-              .map((a, i) => `${i + 1}. ${a.label}: ${a.guide}`)
+          ? "Fresh subjects for an expertise carousel, in order of preference. The photo supports the idea without needing a forced analogy:\n" +
+            Array.from({ length: 4 }, (_, i) => `${i + 1}. ${expertiseSubjectForPlan(carouselPlan, i)}`)
               .join("\n") +
             "\n"
           : "") +
         "No two carousels share a purpose, structure or tone.\n\n" +
+        (carouselPlan.ideaBank?.length ? `${BASELINE_WRITING_RULE}\n\n` : "") +
         socialCraftRules(profession) +
         "\n\n" +
         (carouselPlan.recentCaptions.length

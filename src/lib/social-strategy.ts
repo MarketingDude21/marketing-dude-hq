@@ -62,14 +62,15 @@ export function generalExpertiseAngle(position: number): string {
 export function categoryInstruction(
   purpose: PostPurpose,
   work: string,
-  detail: { expertiseAngle?: string | undefined; referralAngle?: string | undefined } = {},
+  detail: { expertiseAngle?: string | undefined; referralAngle?: string | undefined; ideaFirst?: boolean | undefined } = {},
 ): string {
   switch (purpose) {
     case "expertise":
       return (
-        `WHAT THIS POST IS FOR: expertise. Remind people what this person does by showing how they help and what they know about ${work}, starting from what is in the picture. ` +
+        `WHAT THIS POST IS FOR: expertise. Remind people what this person does by showing how they help and what they know about ${work}, ${detail.ideaFirst ? "starting from the baseline subject, with the picture supporting it" : "starting from what is in the picture"}. ` +
         (detail.expertiseAngle ? `The subject this time: ${detail.expertiseAngle} Use this subject and no other. ` : "") +
-        "Show the expertise, never claim it. Tell it as a story, an observation, an opinion or a relatable situation; not a list of tips and not a lesson. Never tell people to hire them. The link from the photo to the point must feel natural; if this subject cannot be linked honestly, use the nearest related one."
+        "Show the expertise, never claim it. Tell it as a story, an observation, an opinion or a relatable situation; not a list of tips and not a lesson. Never tell people to hire them. " +
+        (detail.ideaFirst ? "The photo does not require an analogy to the subject. Keep it honest and never make up a scene or client experience." : "The link from the photo to the point must feel natural; if this subject cannot be linked honestly, use the nearest related one.")
       );
     case "gratitude":
       return (

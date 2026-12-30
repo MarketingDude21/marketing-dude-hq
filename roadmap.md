@@ -102,3 +102,6 @@
 - [ ] Open, Mike to decide: on the Goryoka matched file only 42 of 697 looked-up addresses pass the name check (110 contacts have no last name); whether first-name-only matches or an address alone should count.
 
 - [x] Database list rules (Mike 2026-12-29): Most Complete / Email List / Incomplete (phone only) / Non-qualified rules applied after every sort, junk check on every list, notes cleaned out of names, Email list and Direct mail list downloads on the finish screen. Firas Goryoka re-sorted (backup saved in Files' private folder); finish screen and direct mail download checked on his database. Other clients not re-sorted; a full upload-and-sort through the app was not run.
+
+- [x] Realtor/lender idea bank: 12 reviewed archive ideas stored privately and connected to new captions, professional Reels and carousels. Explicit subject phrases checked against recent captions; personal/community/gratitude pieces and saved client content untouched. Initial reviewed bank only, not a full archive import or live Drive sync.
+- [x] Pair the monthly baseline with each client’s verbatim interview, not the archive’s writing voice. Selection/prompt tests and three unsaved synthetic ChatGPT captions checked; signed-in content page opens. A full client month was not generated during testing.

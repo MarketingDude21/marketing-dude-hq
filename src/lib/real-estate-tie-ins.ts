@@ -1,10 +1,8 @@
-// Every caption carries a small reminder of what the person does for a
-// living. Left open-ended, the writer lands on the same reminder every time
-// ("helping people find their home"), so each post is handed ONE angle from
-// a long list, rotated per client so a month spreads across all of them,
-// and the writer is shown what it recently wrote so it does not repeat it.
+// Professional pieces get specific subjects; personal pieces stay personal.
+// Mike's reviewed baseline supplies ideas, the client's interview the voice.
 
 import type { PostPurpose } from "./post-purposes";
+import { baselineIdeaFor, baselineSubject, BASELINE_WRITING_RULE, type RealEstateIdea } from "./real-estate-idea-bank";
 import {
   categoryInstruction,
   generalExpertiseAngle,
@@ -132,17 +130,19 @@ export type TieInPlan = {
   // The other pieces planned for this month, so pieces written side by side
   // know about each other.
   monthPlan?: string[] | undefined;
+  ideaBank?: RealEstateIdea[] | undefined;
 };
 
 const RECENT_SHOWN = 20;
-const RECENT_MAX_CHARS = 200;
+const RECENT_MAX_CHARS = 1000;
 
 export function recentCaptionLines(captions: (string | null | undefined)[]): string[] {
   return captions
     .map((c) => (c ?? "").replace(/\s+/g, " ").trim())
     .filter((c) => c.length > 0)
     .slice(0, RECENT_SHOWN)
-    .map((c) => (c.length > RECENT_MAX_CHARS ? `${c.slice(0, RECENT_MAX_CHARS)}…` : c));
+    // The repeated work nod is often at the end. Preserve both ends.
+    .map((c) => (c.length > RECENT_MAX_CHARS ? `${c.slice(0, 650)} … ${c.slice(-350)}` : c));
 }
 
 export function expertWriterRole(audience: TieInAudience | null, profession: string | undefined): string {
@@ -176,7 +176,9 @@ function workWord(plan: TieInPlan): string {
 
 // The expertise subject for this post: rotated per client so a month never
 // circles back to one tie-in.
-function expertiseAngle(plan: TieInPlan, offset: number): string {
+export function expertiseSubjectForPlan(plan: TieInPlan, offset = 0): string {
+  const idea = baselineIdeaFor(plan, offset, "expertise");
+  if (idea) return baselineSubject(idea);
   if (!plan.audience) return `${generalExpertiseAngle(plan.startAt + offset)}.`;
   const angle = tieInForPosition(plan.audience, plan.seed, plan.startAt + offset);
   return `${angle.label}: ${angle.guide}`;
@@ -200,18 +202,27 @@ export function tieInInstruction(plan: TieInPlan | undefined, offset = 0, job: P
   if (!plan) return "";
   const work = workWord(plan);
   const parts: string[] = [];
+  const hasBaseline = Boolean(plan.audience && plan.ideaBank?.length);
+  const subject = expertiseSubjectForPlan(plan, offset);
   if (job.format === "reel") {
     parts.push(reelInstruction(job.reelKind ?? null, work));
+    if (hasBaseline && (!job.reelKind || job.reelKind === "expertise" || job.reelKind === "industry")) {
+      parts.push(`If this Reel's job is professional, use this fresh baseline subject: ${subject}. Keep the assigned Reel job; personal Reels stay personal.`);
+    }
   } else if (job.purpose) {
     parts.push(
       categoryInstruction(job.purpose, work, {
-        expertiseAngle: job.purpose === "expertise" ? expertiseAngle(plan, offset) : undefined,
-        referralAngle: job.purpose === "referral" ? referralAngleFor(plan.seed, plan.month, offset) : undefined,
+        expertiseAngle: job.purpose === "expertise" ? subject : undefined,
+        referralAngle: job.purpose === "referral" ? (baselineIdeaFor(plan, offset, "referral")?.guide ?? referralAngleFor(plan.seed, plan.month, offset)) : undefined,
+        ideaFirst: hasBaseline,
       }),
     );
   } else {
-    parts.push(openCategoryInstruction(work, expertiseAngle(plan, offset)));
+    parts.push(openCategoryInstruction(work, subject));
   }
+  if (hasBaseline && (job.format === "reel"
+    ? !job.reelKind || job.reelKind === "expertise" || job.reelKind === "industry"
+    : !job.purpose || job.purpose === "expertise" || job.purpose === "referral")) parts.push(BASELINE_WRITING_RULE);
   if (job.format !== "reel" && (!job.purpose || job.purpose === "expertise" || job.purpose === "referral")) {
     parts.push(
       'Worn-out lines you must not write in any form: "same energy I bring to", "that\'s what I do for my clients", "just like finding the right home", "home is where", "helping families find", "that\'s why I love what I do".',

@@ -434,6 +434,46 @@ export type Database = {
           },
         ]
       }
+      real_estate_idea_bank: {
+        Row: {
+          agent_guide: string
+          audiences: string[]
+          enabled: boolean
+          id: string
+          keywords: string[]
+          label: string
+          lender_guide: string | null
+          photo_guidance: string
+          purpose: string
+          source_document_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          agent_guide: string
+          audiences: string[]
+          enabled?: boolean
+          id: string
+          keywords?: string[]
+          label: string
+          lender_guide?: string | null
+          photo_guidance: string
+          purpose: string
+          source_document_id: string
+        }
+        Update: {
+          agent_guide?: string
+          audiences?: string[]
+          enabled?: boolean
+          id?: string
+          keywords?: string[]
+          label?: string
+          lender_guide?: string | null
+          photo_guidance?: string
+          purpose?: string
+          source_document_id?: string
+        }
+        Relationships: []
+      }
       reel_render_jobs: {
         Row: {
           agent_id: string

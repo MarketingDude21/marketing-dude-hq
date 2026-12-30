@@ -57,6 +57,13 @@
       "when": 1797554316979,
       "tag": "0007_stripe_access_for_new_clients",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1798591841029,
+      "tag": "0008_real_estate_idea_bank",
+      "breakpoints": true
     }
   ]
 }

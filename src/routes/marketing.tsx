@@ -11692,7 +11692,7 @@ async function autoBuildMonthlyVideoReels(
       try {
         const frames = await extractVideoFrames(v.url, 5);
         // Each of the month's Reels gets a different job, by its slot.
-        const caption = await captionVideoFrames({ data: { agentId, frames, mediaId: v.id, reelSlot: already + items.length } });
+        const caption = await captionVideoFrames({ data: { agentId, frames, mediaId: v.id, reelSlot: already + items.length, month } });
         items.push({
           title: caption.description.slice(0, 60),
           content: caption.suggestedPost,
@@ -11760,7 +11760,7 @@ async function autoBuildMonthlyPhotoReelFallback(
   if (neededCount <= 0) return "";
   try {
     const res = await scanAgentLibraryPhotos({
-      data: { agentId, maxPhotos: neededCount, excludeFileIds: excludeMediaIds, reelStartSlot: Math.max(0, reelsAlready) },
+      data: { agentId, maxPhotos: neededCount, excludeFileIds: excludeMediaIds, reelStartSlot: Math.max(0, reelsAlready), month },
     });
     if (!res.suggestions.length) {
       return " No unused photos were available to fill the rest of this month's Reel slots with — upload more short videos or photos and scan again.";
@@ -12684,7 +12684,7 @@ function PhotoScanPanel({
           ? await scanAgentDrivePhotos({
               data: { agentId, folderId: folderId as string, maxPhotos: 5, excludeFileIds },
             })
-          : await scanAgentLibraryPhotos({ data: { agentId, maxPhotos: 5, excludeFileIds } });
+          : await scanAgentLibraryPhotos({ data: { agentId, maxPhotos: 5, excludeFileIds, month } });
       setScanMeta({
         totalPhotos: res.totalPhotos,
         heicFallbackCount: (res as { heicFallbackCount?: number }).heicFallbackCount ?? 0,

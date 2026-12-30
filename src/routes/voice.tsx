@@ -90,7 +90,7 @@ export const Route = createFileRoute("/voice")({
       { property: "og:title", content: "My Voice DNA — Your Marketing Dude" },
       {
         property: "og:description",
-        content: "Answer 16 questions once; every post sounds like you from then on.",
+        content: `Answer ${VOICE_DNA_QUESTIONS.length} questions once; every post sounds like you from then on.`,
       },
       { property: "og:type", content: "website" },
       { name: "twitter:card", content: "summary_large_image" },
@@ -2067,7 +2067,7 @@ function VoiceWorkspace({
             <ul className="mt-6 space-y-3 text-sm text-muted-foreground">
               {[
                 "Quick basics — name, city, who you work with",
-                "16 questions — speak or type your answers",
+                `${VOICE_DNA_QUESTIONS.length} questions — speak or type your answers`,
                 "Your Voice DNA profile is built automatically",
                 "Our team uses it every month to write in your voice",
               ].map((step, i) => (

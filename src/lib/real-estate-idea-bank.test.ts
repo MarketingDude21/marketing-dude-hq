@@ -67,6 +67,11 @@ describe("monthly baseline plus the client's interview", () => {
     expect(ideaInSeason([], 3)).toBe(true);
     expect(ideaInSeason([11], 3)).toBe(false);
     expect(ideaMonthNumber("2027-11")).toBe(11);
+    // The app names its months this way; a January run written in December
+    // must get January's ideas, never December's.
+    expect(ideaMonthNumber("January 2027", new Date(2026, 11, 29))).toBe(1);
+    expect(ideaMonthNumber("November 2026", new Date(2026, 11, 29))).toBe(11);
+    expect(ideaMonthNumber("Sept 2027", new Date(2026, 11, 29))).toBe(9);
     expect(ideaMonthNumber(undefined, new Date(2027, 1, 5))).toBe(2);
   });
   it("offers a community post a local question idea without making it a work post", () => {

@@ -2,6 +2,7 @@
 // Mike's reviewed baseline supplies ideas, the client's interview the voice.
 
 import type { PostPurpose } from "./post-purposes";
+import { professionKind } from "./profession";
 import { baselineIdeaFor, baselineSubject, BASELINE_WRITING_RULE, communityIdeaLine, type RealEstateIdea } from "./real-estate-idea-bank";
 import {
   categoryInstruction,
@@ -63,10 +64,8 @@ export function tieInAngles(audience: TieInAudience): TieInAngle[] {
 // Realtors and lenders get the angle list; any other profession keeps its
 // own open-ended work nod.
 export function tieInAudience(profession: string | undefined): TieInAudience | null {
-  const p = (profession ?? "").trim().toLowerCase();
-  if (/lender|mortgage|loan officer|loan originator/.test(p)) return "lender";
-  if (p === "" || p === "realtor" || p === "real estate agent" || p === "real estate" || p === "agent") return "agent";
-  return null;
+  const kind = professionKind(profession);
+  return kind === "lender" ? "lender" : kind === "realtor" ? "agent" : null;
 }
 
 function hash(text: string): number {

@@ -3,6 +3,7 @@ import { DEFAULT_CONTENT_TONE, getAgentContentTone } from "./content-tone";
 import { expertWriterRole, expertiseSubjectForPlan, recentCaptionLines, tieInAudience, tieInInstruction, type TieInPlan } from "./real-estate-tie-ins";
 import { BASELINE_WRITING_RULE, CAPTION_IDEA_PURPOSES, ideaInSeason, ideaMonthNumber, type RealEstateIdea } from "./real-estate-idea-bank";
 import { photoDurationSeconds } from "./reel-photo-timing";
+import { professionKind } from "./profession";
 import { reelOutputSize } from "./reel-output-size";
 import type { LocalPhoto, PickedPhotoInput } from "./local-letter-photos";
 import { createServerFn } from "@tanstack/react-start";
@@ -4217,8 +4218,7 @@ export const setAgentDriveFolder = createServerFn({ method: "POST" })
 // prompt-builders can generalize the same way every content-generation
 // prompt in THIS file already does — see build-status.md's fortieth round.
 export function isRealEstateProfession(profession: string | undefined): boolean {
-  const p = (profession ?? "").trim().toLowerCase();
-  return p === "" || p === "realtor" || p === "real estate agent" || p === "real estate" || p === "agent";
+  return professionKind(profession) === "realtor";
 }
 
 // Reads the agent's saved profession out of voice_answers — same flexible
@@ -8475,6 +8475,8 @@ export const scanAgentLibraryPhotos = createServerFn({ method: "POST" })
       // Monthly run only: these photos fill the month's open Reel slots,
       // starting at this slot (0-based), so each gets that Reel's job.
       reelStartSlot?: number;
+      // The month being written ("January 2027"), so seasonal ideas fit it.
+      month?: string;
     }) => data,
   )
   .handler(async ({ data, context }): Promise<{ suggestions: PhotoScanSuggestion[]; totalPhotos: number }> => {
@@ -8510,7 +8512,7 @@ export const scanAgentLibraryPhotos = createServerFn({ method: "POST" })
     // unused photo, so one bad file never costs the month a piece.
     const spares = data.onlyFileIds ? [] : candidates.slice(toProcess.length, toProcess.length + maxPhotos + 4);
 
-    const tieInPlan = await loadTieInPlan(data.agentId, getAgentProfession(agent?.voice_answers));
+    const tieInPlan = await loadTieInPlan(data.agentId, getAgentProfession(agent?.voice_answers), data.month);
     const scanOne = async (p: LibraryRow, tieInIndex: number): Promise<PhotoScanSuggestion | null> => {
         try {
           const imgRes = await fetch(p.url);
@@ -9023,6 +9025,8 @@ export const captionVideoFrames = createServerFn({ method: "POST" })
       // Monthly run only: which of the month's Reels this is (0-based), so
       // the four Reels each get a different job. Left out, the writer decides.
       reelSlot?: number;
+      // The month being written ("January 2027"), so seasonal ideas fit it.
+      month?: string;
     }) => data,
   )
   .handler(
@@ -9066,13 +9070,15 @@ export const captionVideoFrames = createServerFn({ method: "POST" })
       }
 
       let previous: PreviousConcept | null = null;
+      let postMonth: string | undefined;
       if (data.postId) {
         const { data: post } = await supabaseAdmin
           .from("generated_posts")
-          .select("agent_id, content, metadata")
+          .select("agent_id, content, metadata, month")
           .eq("id", data.postId)
           .maybeSingle();
         if (!post || post.agent_id !== data.agentId) throw new Error("Post not found for this agent.");
+        postMonth = post.month ?? undefined;
         previous = { caption: post.content, overlays: ((post.metadata ?? {}) as PostMetadata).text_overlay_suggestions ?? [] };
       }
 
@@ -9086,7 +9092,7 @@ export const captionVideoFrames = createServerFn({ method: "POST" })
         agentNotes,
         getAgentProfession(agent?.voice_answers),
         previous,
-        await loadTieInPlan(data.agentId, getAgentProfession(agent?.voice_answers)),
+        await loadTieInPlan(data.agentId, getAgentProfession(agent?.voice_answers), data.month ?? postMonth),
         // A rescan must land on a different reminder than the one rejected.
         previous ? 1 + (Date.now() % 5) : 0,
         previous || data.reelSlot === undefined ? null : reelKindForSlot(data.reelSlot),
@@ -10005,7 +10011,7 @@ export const regeneratePhotoScanCaption = createServerFn({ method: "POST" })
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
     const { data: post, error } = await supabaseAdmin
       .from("generated_posts")
-      .select("agent_id, content, metadata")
+      .select("agent_id, content, metadata, month")
       .eq("id", data.postId)
       .maybeSingle();
     if (error) throw new Error(supabaseErrorMessage(error, "Something went wrong saving this."));
@@ -10121,7 +10127,7 @@ export const regeneratePhotoScanCaption = createServerFn({ method: "POST" })
       // photo is best used for; the old job is not carried over.
       undefined,
       getAgentProfession(agent?.voice_answers),
-      await loadTieInPlan(post.agent_id, getAgentProfession(agent?.voice_answers)),
+      await loadTieInPlan(post.agent_id, getAgentProfession(agent?.voice_answers), post.month ?? undefined),
       // A rescan must land on a different reminder than the one rejected.
       1 + (Date.now() % 5),
     );

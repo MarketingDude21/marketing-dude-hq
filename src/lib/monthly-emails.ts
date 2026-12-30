@@ -1,3 +1,5 @@
+import { professionKind } from "./profession";
+
 // Which automatic emails a month's content run includes.
 
 // Per Mike 2026-12-13: all four email templates go out every month. The
@@ -11,10 +13,8 @@ export function marketUpdateDueThisMonth(monthIndex: number): boolean {
 export type EmailAudience = "realtor" | "lender";
 
 export function monthlyEmailAudience(profession: string | undefined | null): EmailAudience | null {
-  const p = (profession ?? "").trim().toLowerCase();
-  if (/lender|mortgage|loan officer|loan originator/.test(p)) return "lender";
-  if (p === "" || p === "agent" || /realtor|real estate/.test(p)) return "realtor";
-  return null;
+  const kind = professionKind(profession);
+  return kind === "other" ? null : kind;
 }
 
 export function emailAudienceRole(audience: EmailAudience): string {

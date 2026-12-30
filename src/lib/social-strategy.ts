@@ -4,6 +4,7 @@
 // writing-rules.ts. Emails and spoken video scripts do not use this file.
 
 import type { PostPurpose } from "./post-purposes";
+import { professionKind } from "./profession";
 
 export const CATEGORY_LABELS: Record<PostPurpose, string> = {
   expertise: "Expertise",
@@ -167,7 +168,7 @@ function complianceLine(profession: string | undefined): string {
     return "No promised legal outcomes, case results, client details or individual legal advice.";
   if (/financ|advis|wealth|account|cpa|insur/.test(p))
     return "No promised returns or savings and no individual financial advice.";
-  if (p === "" || /real ?estate|realtor|agent/.test(p))
+  if (professionKind(profession) === "realtor")
     return "Nothing that describes who should or should not live somewhere (fair housing), and no promised sale price or outcome.";
   return "No guaranteed outcomes and no advice aimed at one person's situation.";
 }

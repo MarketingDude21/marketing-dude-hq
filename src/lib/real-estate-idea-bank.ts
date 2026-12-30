@@ -17,9 +17,18 @@ export type RealEstateIdea = TieInAngle & {
   question?: string | null | undefined;
 };
 
-/** The month number being written: from "2027-01", otherwise today's month. */
+const MONTH_NAMES = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"];
+
+/**
+ * The month number being written. The app names a month "January 2027";
+ * "2027-01" is read too. Without a month, today's month.
+ */
 export function ideaMonthNumber(month: string | undefined, now: Date = new Date()): number {
-  const m = month?.match(/^\d{4}-(\d{1,2})/);
+  const text = (month ?? "").trim().toLowerCase();
+  const word = text.match(/^[a-z]{3,}/)?.[0];
+  const named = word ? MONTH_NAMES.findIndex((name) => name.startsWith(word)) : -1;
+  if (named >= 0) return named + 1;
+  const m = text.match(/^\d{4}-(\d{1,2})/);
   const n = m ? Number(m[1]) : now.getMonth() + 1;
   return n >= 1 && n <= 12 ? n : now.getMonth() + 1;
 }

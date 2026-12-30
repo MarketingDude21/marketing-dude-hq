@@ -1,3 +1,4 @@
+import { calendarNeedsRetry, combineCalendarAttempts, calendarRunNote } from "@/lib/monthly-calendar-result";
 import { isBlankFrame, UNREADABLE_VIDEO_MESSAGE } from "@/lib/video-frames";
 import { DEFAULT_PHOTO_DURATION_SEC, MIN_PHOTO_DURATION_SEC, MAX_PHOTO_DURATION_SEC, photoDurationSeconds } from "@/lib/reel-photo-timing";
 import { isReelPost } from "@/lib/reel-kind";
@@ -11074,7 +11075,7 @@ function ContentCalendarTab({
   // month, after the months themselves — this effect just waits for all of
   // them to report in before deciding.
   useEffect(() => {
-    if (!months || activeMonth || autoOpenedRef.current) return;
+    if (!months || activeMonth || generatingId || autoOpenedRef.current) return;
     if (months.length > 1 && Object.keys(counts).length < months.length) return;
     const withContent = months.filter((m) => (counts[m.id] ?? 0) > 0);
     if (withContent.length === 1) {
@@ -11087,7 +11088,7 @@ function ContentCalendarTab({
       setActiveMonth(months[0]!);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [months, counts]);
+  }, [months, counts, activeMonth, generatingId]);
 
   function setNote(monthId: string, text: string) {
     setNoteByMonth((prev) => ({ ...prev, [monthId]: text }));
@@ -11108,6 +11109,10 @@ function ContentCalendarTab({
   // replace. Promise.allSettled so one half failing (say, no calendar items
   // this month) never hides whether the other half actually worked.
   async function generateFromList(m: CalendarMonth) {
+    if (generatingId) return;
+    // Counts finish loading independently. Never let their auto-open choose
+    // an older month while this one is being made in the browser.
+    autoOpenedRef.current = true;
     setGeneratingId(m.id);
     setActionErr(m.id, "");
     try {
@@ -11121,6 +11126,8 @@ function ContentCalendarTab({
       }
       setPendingWorkspaceNote(run.note);
       setActiveMonth(m);
+    } catch (e) {
+      setActionErr(m.id, e instanceof Error ? e.message : "Couldn't finish this month. Your saved pieces are still here; try again to fill what's missing.");
     } finally {
       setGeneratingId(null);
     }
@@ -11184,9 +11191,10 @@ function ContentCalendarTab({
         key={m.id}
         role="button"
         tabIndex={0}
-        onClick={() => setActiveMonth(m)}
+        aria-disabled={generatingId !== null}
+        onClick={() => { if (!generatingId) setActiveMonth(m); }}
         onKeyDown={(e) => {
-          if (e.key === "Enter" || e.key === " ") {
+          if (!generatingId && (e.key === "Enter" || e.key === " ")) {
             e.preventDefault();
             setActiveMonth(m);
           }
@@ -11222,7 +11230,7 @@ function ContentCalendarTab({
           // scan-plus-calendar-items logic underneath (unchanged here), it
           // just said the wrong thing on the button.
           <div className="flex flex-col items-stretch gap-1.5" onClick={(e) => e.stopPropagation()}>
-            <Button onClick={() => generateFromList(m)} disabled={genBusy}>
+            <Button onClick={() => generateFromList(m)} disabled={generatingId !== null}>
               {genBusy ? "Scanning…" : "Scan My Media Library for This Month's Content"}
             </Button>
             {genBusy && <p className="text-[11px] text-muted-foreground">{KEEP_OPEN_HINT}</p>}
@@ -11880,7 +11888,13 @@ async function runWholeMonth(
   const runId = await startMonthlyRun({ data: { agentId, month, before: counts(plan.current) } })
     .then((r) => r.runId)
     .catch(() => null);
-  const calendar = generateMonthlyBatch({ data: { agentId, monthId, month, ...options } }).then(
+  const calendar = generateMonthlyBatch({ data: { agentId, monthId, month, ...options } }).then(async (first) => {
+    if (!calendarNeedsRetry(first)) return first;
+    // Already saved items are skipped server-side. Retry only the failures,
+    // never repeat a successful run or retry an uncertain failed save.
+    const retry = await generateMonthlyBatch({ data: { agentId, monthId, month, ...options } });
+    return combineCalendarAttempts(first, retry);
+  }).then(
     (value) => ({ ok: true as const, value }),
     (e: unknown) => ({ ok: false as const, reason: reason(e) }),
   );
@@ -11935,12 +11949,7 @@ async function runWholeMonth(
   const parts: string[] = [monthSummary(plan.current, plan.supply)];
   if (calendarResult.ok) {
     batchId = calendarResult.value.batchId ?? batchId;
-    const made = calendarResult.value.created;
-    parts.push(
-      made > 0
-        ? `Generated ${made} piece${made === 1 ? "" : "s"} from this month's manually-added calendar items and auto emails (The Local Letter, Holiday Greeting, Market Update, News Reaction).`
-        : "Nothing new to generate from this month's manually-added calendar items or auto emails (The Local Letter, Holiday Greeting, Market Update, News Reaction): everything already there has been generated.",
-    );
+    parts.push(calendarRunNote(calendarResult.value));
     // A piece that failed is always named, never folded into "nothing to generate".
     const failures = calendarResult.value.failures;
     if (failures.length > 0) {

@@ -2,3 +2,5 @@
 - Upload column reading: readColumns/applyReading (soi-column-reader.ts) feed each standard field from every matching column, name-checking looked-up blocks via soi-name-match.ts. Why: headers vary per export and one column per field dropped data.
 - The idea bank (real_estate_idea_bank) is offered to the writer only through loadTieInPlan and real-estate-idea-bank.ts: purposes in CAPTION_IDEA_PURPOSES, in season (ideaInSeason), never needs_research rows. Why: seasonal and fact-dependent archive ideas must not reach a caption out of place.
 - Monthly run: every media picker and the supply count read the library through loadLibrary/loadFreeMedia (marketing.ts), excluding claimed media before any limit; runWholeMonth (routes/marketing.tsx) tops up and records each run in monthly_run_log. Why: pickers that disagreed or dropped a failed piece left months short with no trace.
+
+- Profession-specific writing uses professionKind (profession.ts) for realtor/lender/other everywhere; month-aware writers pass the target month to loadTieInPlan, including rescans. Why: account labels and named calendar months must not silently change the writing audience or seasonal idea bank.

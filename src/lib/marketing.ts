@@ -6320,7 +6320,7 @@ export const generateMonthlyBatch = createServerFn({ method: "POST" })
   .inputValidator(
     (data: { agentId: string; monthId: string; month: string; useHashtags?: boolean; useEmojis?: boolean }) => data,
   )
-  .handler(async ({ data, context }): Promise<{ ok: true; batchId: string; created: number; failures: string[] }> => {
+  .handler(async ({ data, context }): Promise<{ ok: true; batchId: string; created: number; failures: string[]; emailAudience: "realtor" | "lender" | null }> => {
     const email = (context.claims as { email?: string } | undefined)?.email;
     await requireAgentAccess(context.userId, email, data.agentId);
 
@@ -7044,7 +7044,7 @@ export const generateMonthlyBatch = createServerFn({ method: "POST" })
       // this run too, not just the auto-emails.
       if (error) throw new Error(supabaseErrorMessage(error, "Couldn't save this month's generated content."));
     }
-    return { ok: true, batchId, created: rows.length, failures };
+    return { ok: true, batchId, created: rows.length, failures, emailAudience: batchEmailAudience };
   });
 
 // The three metadata.source values that mean "this row belongs to a month's
@@ -9408,6 +9408,7 @@ async function buildCarouselConcept(
   topicInput: string,
   photos: { url: string; mediaId: string }[],
   slideCountInput: number | undefined,
+  month?: string,
 ): Promise<{ caption: string; slides: { text: string }[] }> {
   if (!photos.length) throw new Error("Pick at least one photo first.");
   const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
@@ -9427,7 +9428,7 @@ async function buildCarouselConcept(
   const personLabel = isRE
     ? `a real estate agent named ${agentName ?? "the agent"}`
     : `${agentName ?? "the agent"}, a ${prof},`;
-  const conceptPlan = await loadTieInPlan(agentId, profession);
+  const conceptPlan = await loadTieInPlan(agentId, profession, month);
   const topic = topicInput.trim() || (conceptPlan.audience
     ? expertiseSubjectForPlan(conceptPlan)
     : "something true to who you are, your market, or your work this month");
@@ -9553,7 +9554,7 @@ export const generateCarouselSlides = createServerFn({ method: "POST" })
       );
     }
 
-    return buildCarouselConcept(anthropicKey, data.agentId, data.format, data.topic, data.photos, data.slideCount);
+    return buildCarouselConcept(anthropicKey, data.agentId, data.format, data.topic, data.photos, data.slideCount, data.month);
   });
 
 // "Rescan this carousel" — added 2026-12-07 directly per Mike: "what if they
@@ -9584,7 +9585,7 @@ export const regenerateCarouselConcept = createServerFn({ method: "POST" })
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
     const { data: row, error } = await supabaseAdmin
       .from("generated_posts")
-      .select("id, agent_id, content_type, content, metadata")
+      .select("id, agent_id, content_type, content, metadata, month")
       .eq("id", data.postId)
       .eq("agent_id", data.agentId)
       .single();
@@ -9633,6 +9634,7 @@ export const regenerateCarouselConcept = createServerFn({ method: "POST" })
       ` ${data.topic ?? meta.topic ?? ""}\nWrite a completely different concept from the rejected caption: ${row.content}. Do not reuse its hook or story.`,
       photos,
       slides.length,
+      row.month ?? undefined,
     );
   });
 

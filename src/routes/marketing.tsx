@@ -10148,7 +10148,7 @@ export function MediaTab({ agentId, isAdmin }: { agentId: string; isAdmin: boole
 // agents on YMD's video services who still send long-form footage through
 // Drive. Nothing here ever writes back to Drive; their existing Drive
 // workflow (upload, the "used" subfolder move) is completely untouched.
-export function DriveTab({ agentId, agentEmail, isAdmin, onFolderChanged }: { agentId: string; agentEmail: string | null; isAdmin: boolean; onFolderChanged: (folderId: string | null) => void }) {
+export function DriveTab({ agentId, agentEmail, isAdmin, onFolderChanged, folderOnlyView = false }: { agentId: string; agentEmail: string | null; isAdmin: boolean; onFolderChanged: (folderId: string | null) => void; folderOnlyView?: boolean }) {
   const [data, setData] = useState<{ folderId: string | null; files: DriveFile[] } | null>(null);
   const [savedFolderId, setSavedFolderId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -10174,7 +10174,7 @@ export function DriveTab({ agentId, agentEmail, isAdmin, onFolderChanged }: { ag
   function reload() {
     setData(null);
     setError(null);
-    listAgentDriveMedia({ data: { agentId, status } })
+    listAgentDriveMedia({ data: { agentId, status, folderOnly: folderOnlyView } })
       .then((d) => setData(d))
       .catch((e) => setError(e instanceof Error ? e.message : String(e)));
   }
@@ -10264,7 +10264,8 @@ export function DriveTab({ agentId, agentEmail, isAdmin, onFolderChanged }: { ag
         <h3 className="font-display text-lg font-semibold">Long-form Production — Video Editing</h3>
         <p className="mt-1 text-xs text-muted-foreground">
           Video editing goes here. Open your Google Drive production folder to upload longer videos
-          for our team to edit. These files stay in Drive, separate from the app's social media upload library.
+          for our team to edit. Production videos are stored in the connected Google Drive folder, not in this app.
+          Use the button below, then upload your files in Google Drive. Photos and short videos for social posts belong in Social Media — Photos & Short Videos.
         </p>
         {savedFolderId && driveFolderUrl(savedFolderId) && (
           <a href={driveFolderUrl(savedFolderId)!} target="_blank" rel="noreferrer"
@@ -10315,7 +10316,7 @@ export function DriveTab({ agentId, agentEmail, isAdmin, onFolderChanged }: { ag
         )}
       </Card>
 
-      {data?.folderId && (
+      {!folderOnlyView && data?.folderId && (
         <div className="flex flex-wrap gap-1 rounded-full border border-border bg-glass p-1 backdrop-blur-xl w-fit">
           {(["available", "used"] as const).map((s) => (
             <button
@@ -10352,7 +10353,7 @@ export function DriveTab({ agentId, agentEmail, isAdmin, onFolderChanged }: { ag
         </Card>
       )}
 
-      {!error && data !== null && data.folderId && data.files.length === 0 && (
+      {!folderOnlyView && !error && data !== null && data.folderId && data.files.length === 0 && (
         <Card>
           <p className="text-sm text-muted-foreground">
             {status === "available"
@@ -10362,7 +10363,7 @@ export function DriveTab({ agentId, agentEmail, isAdmin, onFolderChanged }: { ag
         </Card>
       )}
 
-      {!error && data !== null && data.files.length > 0 && (
+      {!folderOnlyView && !error && data !== null && data.files.length > 0 && (
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
           {data.files.map((f) => (
             <div key={f.id} className="overflow-hidden rounded-2xl border border-border bg-glass">

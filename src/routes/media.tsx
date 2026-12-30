@@ -65,7 +65,7 @@ function MediaPage() {
             })}
           </div>
           {production ? (
-            <DriveTab key={agentId} agentId={agentId} agentEmail={agentEmail} isAdmin={isAdmin} onFolderChanged={() => {}} />
+            <DriveTab key={agentId} agentId={agentId} agentEmail={agentEmail} isAdmin={isAdmin} folderOnlyView onFolderChanged={() => {}} />
           ) : <MediaTab key={agentId} agentId={agentId} isAdmin={isAdmin} />}
         </div>
       )}

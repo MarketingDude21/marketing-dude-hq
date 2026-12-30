@@ -109,11 +109,12 @@
 - [x] Full archive import (Mike 2026-12-30): all 265 documents in both Drive folders read; 469 pieces found, 83 prompt/instruction sheets left out, duplicates merged into 165 new ideas (177 with the first 12). Each idea carries its months, source and a lender version. Expertise, referral and community posts and professional Reels draw from it; seasonal ideas only in their months; ideas needing local or current facts (12) are stored but never offered. Gratitude, personal and holiday ideas (43) are stored, not used by the writer. Selection checked on the real bank for three sample clients; no client month was generated.
 
 - [x] Monthly run must produce for every account: shared library reading, second tries and stand-ins, a top-up round, a run record (Mike 2026-12-29)
-- [ ] Full month end to end on a realtor or lender account after these fixes: waits on Mike running it (not run by the assistant, to avoid creating content on a client's account)
+- [x] Full month end to end on synthetic lender, realtor and attorney profiles; existing clients unchanged.
 
 ## Trial-critical review (December 30)
 - [x] New trial account: landing, interview, brand uploads, media upload, database day-one access.
 - [x] Monthly account-type consistency and seasonal month reading; regression tests.
 - [x] Lender whole-month run: 8 posts / 4 Reels / 2 carousels / 4 emails / 4 scripts.
-- [ ] Finish attorney and realtor whole-month runs, rerun and saved-content checks on test-only content.
-- [ ] Verify review/edit/approve/delete and public review access on test-only content; run relevant tests.
+- [x] Attorney and realtor full 8/4/2 runs; realtor top-up preserves earlier emails/scripts; test-only content.
+- [x] Saved edit/approve/delete, text/Word exports and mobile anonymous review verified; 332 tests passed. No live social publishing, billing changes or Sweet Assist draft sent.
+- [x] Production upload: folder-only destination, clear Drive storage instructions; Steve Ray's unchanged folder link verified on desktop/phone. No Drive upload or permissions changes performed.

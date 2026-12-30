@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { baselineIdeaFor, rankedBaselineIdeas, type RealEstateIdea } from "./real-estate-idea-bank";
+import { baselineIdeaFor, communityIdeaLine, ideaInSeason, ideaMonthNumber, rankedBaselineIdeas, type RealEstateIdea } from "./real-estate-idea-bank";
 import { expertiseSubjectForPlan, recentCaptionLines, tieInInstruction, type TieInPlan } from "./real-estate-tie-ins";
 
 const bank: RealEstateIdea[] = [
@@ -58,5 +58,25 @@ describe("monthly baseline plus the client's interview", () => {
   it("falls back to the existing rotation when the bank is unavailable", () => {
     expect(expertiseSubjectForPlan({ ...plan, ideaBank: [] })).toBeTruthy();
     expect(baselineIdeaFor({ ...plan, ideaBank: [] }, 0, "expertise")).toBeNull();
+  });
+  it("offers a seasonal idea only in its own months and leads the month with it", () => {
+    const seasonal: RealEstateIdea = { id: "winterize", purpose: "expertise", audiences: ["agent"], label: "Before winter", guide: "What to check before winter.", keywords: ["gutters"], photoGuidance: "A house.", months: [10, 11] };
+    const withSeason = { ...plan, ideaBank: [...bank, seasonal] };
+    expect(rankedBaselineIdeas({ ...withSeason, month: "2027-06" }, "expertise").map((i) => i.id)).not.toContain("winterize");
+    expect(rankedBaselineIdeas({ ...withSeason, month: "2027-10" }, "expertise")[0]?.id).toBe("winterize");
+    expect(ideaInSeason([], 3)).toBe(true);
+    expect(ideaInSeason([11], 3)).toBe(false);
+    expect(ideaMonthNumber("2027-11")).toBe(11);
+    expect(ideaMonthNumber(undefined, new Date(2027, 1, 5))).toBe(2);
+  });
+  it("offers a community post a local question idea without making it a work post", () => {
+    const local: RealEstateIdea = { id: "never_changes", purpose: "community", audiences: ["agent", "lender"], label: "A local place worth keeping", guide: "Ask about a local place people hope stays the same.", question: "Which local place do you hope never changes?", keywords: ["never changes"], photoGuidance: "A local spot." };
+    const withLocal = { ...plan, ideaBank: [...bank, local] };
+    expect(communityIdeaLine(withLocal, 0)).toContain("Which local place do you hope never changes?");
+    const text = tieInInstruction(withLocal, 0, { purpose: "community" });
+    expect(text).toContain("only if the picture honestly leads to it");
+    expect(text).not.toContain("BASELINE + CLIENT VOICE");
+    expect(tieInInstruction(withLocal, 0, { purpose: "personal" })).not.toContain("never changes");
+    expect(tieInInstruction({ ...withLocal, audience: null, profession: "Marketer" }, 0, { purpose: "community" })).not.toContain("never changes");
   });
 });

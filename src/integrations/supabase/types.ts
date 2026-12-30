@@ -439,38 +439,56 @@ export type Database = {
           agent_guide: string
           audiences: string[]
           enabled: boolean
+          formats: string[]
           id: string
           keywords: string[]
           label: string
           lender_guide: string | null
+          months: number[]
+          needs_research: boolean
           photo_guidance: string
           purpose: string
+          question: string | null
           source_document_id: string
+          source_folder: string | null
+          source_title: string | null
         }
         ComputedFields: never
         Insert: {
           agent_guide: string
           audiences: string[]
           enabled?: boolean
+          formats?: string[]
           id: string
           keywords?: string[]
           label: string
           lender_guide?: string | null
+          months?: number[]
+          needs_research?: boolean
           photo_guidance: string
           purpose: string
+          question?: string | null
           source_document_id: string
+          source_folder?: string | null
+          source_title?: string | null
         }
         Update: {
           agent_guide?: string
           audiences?: string[]
           enabled?: boolean
+          formats?: string[]
           id?: string
           keywords?: string[]
           label?: string
           lender_guide?: string | null
+          months?: number[]
+          needs_research?: boolean
           photo_guidance?: string
           purpose?: string
+          question?: string | null
           source_document_id?: string
+          source_folder?: string | null
+          source_title?: string | null
         }
         Relationships: []
       }

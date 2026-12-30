@@ -1,2 +1,3 @@
 - Review-list sorting: decideList (soi-list-rules.ts, names via soi-name-quality.ts), applied after every process-upload by applyListRules. Why: the sorting service lives in another project and cannot be edited here.
 - Upload column reading: readColumns/applyReading (soi-column-reader.ts) feed each standard field from every matching column, name-checking looked-up blocks via soi-name-match.ts. Why: headers vary per export and one column per field dropped data.
+- The idea bank (real_estate_idea_bank) is offered to the writer only through loadTieInPlan and real-estate-idea-bank.ts: purposes in CAPTION_IDEA_PURPOSES, in season (ideaInSeason), never needs_research rows. Why: seasonal and fact-dependent archive ideas must not reach a caption out of place.

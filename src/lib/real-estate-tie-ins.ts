@@ -2,7 +2,7 @@
 // Mike's reviewed baseline supplies ideas, the client's interview the voice.
 
 import type { PostPurpose } from "./post-purposes";
-import { baselineIdeaFor, baselineSubject, BASELINE_WRITING_RULE, type RealEstateIdea } from "./real-estate-idea-bank";
+import { baselineIdeaFor, baselineSubject, BASELINE_WRITING_RULE, communityIdeaLine, type RealEstateIdea } from "./real-estate-idea-bank";
 import {
   categoryInstruction,
   generalExpertiseAngle,
@@ -214,6 +214,7 @@ export function tieInInstruction(plan: TieInPlan | undefined, offset = 0, job: P
       categoryInstruction(job.purpose, work, {
         expertiseAngle: job.purpose === "expertise" ? subject : undefined,
         referralAngle: job.purpose === "referral" ? (baselineIdeaFor(plan, offset, "referral")?.guide ?? referralAngleFor(plan.seed, plan.month, offset)) : undefined,
+        communityIdea: job.purpose === "community" && hasBaseline ? communityIdeaLine(plan, offset) : undefined,
         ideaFirst: hasBaseline,
       }),
     );

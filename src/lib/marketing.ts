@@ -1,7 +1,7 @@
 import { isUnreadableVideoReply, UNREADABLE_VIDEO_MESSAGE } from "@/lib/video-frames";
 import { DEFAULT_CONTENT_TONE, getAgentContentTone } from "./content-tone";
 import { expertWriterRole, expertiseSubjectForPlan, recentCaptionLines, tieInAudience, tieInInstruction, type TieInPlan } from "./real-estate-tie-ins";
-import { BASELINE_WRITING_RULE, type RealEstateIdea } from "./real-estate-idea-bank";
+import { BASELINE_WRITING_RULE, CAPTION_IDEA_PURPOSES, ideaInSeason, ideaMonthNumber, type RealEstateIdea } from "./real-estate-idea-bank";
 import { photoDurationSeconds } from "./reel-photo-timing";
 import { reelOutputSize } from "./reel-output-size";
 import type { LocalPhoto, PickedPhotoInput } from "./local-letter-photos";
@@ -7787,23 +7787,28 @@ async function lookAtPhotoForPlanning(
 async function loadTieInPlan(agentId: string, profession: string | undefined, month?: string): Promise<TieInPlan> {
   const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
   const audience = tieInAudience(profession);
-  // Bounded private reference data, never the archive or its writing voice.
+  // Private reference data: subjects and intent only, never the archive's
+  // wording. Ideas that need local or current facts are never offered.
   const ideaBank: RealEstateIdea[] = [];
   if (audience) {
+    const monthNumber = ideaMonthNumber(month);
     const { data: ideas, error } = await supabaseAdmin
       .from("real_estate_idea_bank")
-      .select("id,purpose,audiences,label,agent_guide,lender_guide,photo_guidance,keywords")
+      .select("id,purpose,label,agent_guide,lender_guide,photo_guidance,keywords,months,question")
       .eq("enabled", true)
+      .eq("needs_research", false)
+      .in("purpose", CAPTION_IDEA_PURPOSES)
       .contains("audiences", [audience])
       .order("id")
-      .limit(60);
+      .limit(1000);
     if (error) console.error("Real estate idea bank unavailable:", error.message);
     for (const idea of ideas ?? []) {
-      if (idea.purpose !== "expertise" && idea.purpose !== "referral") continue;
+      const purpose = CAPTION_IDEA_PURPOSES.find((p) => p === idea.purpose);
+      if (!purpose || !ideaInSeason(idea.months, monthNumber)) continue;
       const guide = audience === "lender" ? idea.lender_guide : idea.agent_guide;
       if (!guide) continue;
-      ideaBank.push({ id: idea.id, purpose: idea.purpose, audiences: [audience], label: idea.label,
-        guide, keywords: idea.keywords, photoGuidance: idea.photo_guidance });
+      ideaBank.push({ id: idea.id, purpose, audiences: [audience], label: idea.label,
+        guide, keywords: idea.keywords, photoGuidance: idea.photo_guidance, months: idea.months, question: idea.question });
     }
   }
   const { data, count } = await supabaseAdmin

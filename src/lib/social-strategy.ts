@@ -62,7 +62,7 @@ export function generalExpertiseAngle(position: number): string {
 export function categoryInstruction(
   purpose: PostPurpose,
   work: string,
-  detail: { expertiseAngle?: string | undefined; referralAngle?: string | undefined; ideaFirst?: boolean | undefined } = {},
+  detail: { expertiseAngle?: string | undefined; referralAngle?: string | undefined; communityIdea?: string | undefined; ideaFirst?: boolean | undefined } = {},
 ): string {
   switch (purpose) {
     case "expertise":
@@ -88,6 +88,7 @@ export function categoryInstruction(
       return (
         "WHAT THIS POST IS FOR: community. Either a local favorite shown in the picture, or a genuine request for a local recommendation the picture naturally leads to, such as the best locally owned coffee, pizza, trail or weekend spot. " +
         "Ask one specific, easy question this person would really want answered, in their own words. " +
+        (detail.communityIdea ? `A question idea that has not been used lately, to take only if the picture honestly leads to it (otherwise ignore it): ${detail.communityIdea} ` : "") +
         'Never write engagement bait such as "drop your answer below", "sound off in the comments", "let me know in the comments", "who agrees" or "tag someone". ' +
         "Name a business or place only when the note from the agent or readable signage confirms it; never invent a visit, an endorsement or a recommendation. Knowing and caring about the area is the reminder of what they do, so add no other."
       );

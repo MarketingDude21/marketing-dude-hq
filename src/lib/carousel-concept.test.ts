@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { carouselReplacementInput, replaceCarouselMetadata } from "./carousel-concept";
+import { carouselReplacementInput, parseCarouselSelections, replaceCarouselMetadata } from "./carousel-concept";
 
 const slide = { text: "A new concept", imageUrl: "https://example.com/slide.jpg", style: "outline" as const };
 
@@ -45,5 +45,34 @@ describe("carouselPickCount", () => {
     const { carouselPickCount } = await import("./carousel-concept");
     expect(carouselPickCount(2, 1)).toBe(1);
     expect(carouselPickCount(2, 0)).toBe(0);
+  });
+});
+
+describe("parseCarouselSelections", () => {
+  const one = '{"photoNumber":6,"caption":"An ad dashboard.","slides":["a","b","c","d","e"]}';
+  const two = '{"photoNumber":1,"caption":"Family photo.","slides":["a","b","c","d"]}';
+
+  it("reads a complete answer", () => {
+    expect(parseCarouselSelections(`{"selections":[${one},${two}]}`).map((s) => s.photoNumber)).toEqual([6, 1]);
+  });
+
+  it("keeps both carousels when the answer stops before its closing brackets", () => {
+    const picks = parseCarouselSelections(`{"selections":[${one},${two}`);
+    expect(picks.map((s) => s.photoNumber)).toEqual([6, 1]);
+    expect(picks[1]?.slides).toHaveLength(4);
+  });
+
+  it("keeps the finished carousel when the second one is cut off mid-sentence", () => {
+    const picks = parseCarouselSelections(`{"selections":[${one},{"photoNumber":1,"caption":"Family ph`);
+    expect(picks.map((s) => s.photoNumber)).toEqual([6]);
+  });
+
+  it("reads an answer wrapped in a code fence and drops one with too few slides", () => {
+    const short = '{"photoNumber":2,"caption":"x","slides":["a","b"]}';
+    expect(parseCarouselSelections("```json\n" + `{"selections":[${one},${short}]}` + "\n```").map((s) => s.photoNumber)).toEqual([6]);
+  });
+
+  it("returns nothing for text that is not an answer", () => {
+    expect(parseCarouselSelections("Sorry, I can't do that.")).toEqual([]);
   });
 });

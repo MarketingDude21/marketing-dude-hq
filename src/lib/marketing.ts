@@ -16,7 +16,7 @@ import { publicMediaActionSchema, publicMediaUpdate, requirePublicMediaOwner } f
 // captionPhotoInVoice below share one definition of the 4 tone labels
 // instead of two that could quietly drift apart.
 import type { BrandBioTone } from "@/lib/voice-dna";
-import { carouselPickCount, carouselConceptInput, carouselReplacementInput, replaceCarouselMetadata } from "@/lib/carousel-concept";
+import { carouselPickCount, parseCarouselSelections, carouselConceptInput, carouselReplacementInput, replaceCarouselMetadata } from "@/lib/carousel-concept";
 import { unusedMediaCounts } from "@/lib/monthly-media-plan";
 import {
   emailAudienceRole,
@@ -9934,42 +9934,23 @@ export const pickMonthlyCarouselCandidates = createServerFn({ method: "POST" })
         `{"selections":[{"photoNumber":2,"caption":"...","slides":["...","...","...","..."]}]}\n` +
         `"selections" must hold exactly ${wanted} ${wanted === 1 ? "entry" : "entries"}, each for a different photo. "photoNumber" is 1-indexed, matching the numbered photos above.`;
 
-      let raw = "";
-      // Same "one free retry on a genuinely empty response" pattern used
-      // elsewhere in this file (captionVideoFramesInVoice, generateCarouselSlides).
-      for (let attempt = 0; attempt < 2 && !raw; attempt++) {
-        const validBlocks = pool.map((p) => p.block);
-        raw = await (await import("@/lib/caption-writer.server")).writeCaptionText([...validBlocks, { type: "text", text: prompt }], 2400);
-      }
-      if (!raw) return { picks: [], remaining };
-
-      // Defensive JSON parse — strip a markdown fence if Claude added one
-      // anyway, despite being told not to; never throw on a malformed
-      // response, just come back empty so the caller's note says so
-      // honestly instead of this whole scan failing outright.
-      const cleaned = raw
-        .replace(/^```(?:json)?\s*/i, "")
-        .replace(/```\s*$/i, "")
-        .trim();
-      let parsed: { selections?: { photoNumber?: number; caption?: string; slides?: string[] }[] };
-      try {
-        parsed = JSON.parse(cleaned) as typeof parsed;
-      } catch {
-        return { picks: [], remaining };
-      }
-      const picks: { mediaId: string; url: string; caption: string; slides: string[] }[] = [];
-      const usedIdx = new Set<number>();
-      for (const sel of (parsed.selections ?? []).slice(0, remaining)) {
-        const idx = (sel.photoNumber ?? 0) - 1;
-        if (usedIdx.has(idx)) continue;
-        const photo = pool[idx];
-        const slides = (sel.slides ?? [])
-          .map((s) => String(s).trim())
-          .filter(Boolean)
-          .slice(0, 6);
-        if (!photo || !sel.caption || slides.length < 4) continue;
-        usedIdx.add(idx);
-        picks.push({ mediaId: photo.id, url: photo.url as string, caption: String(sel.caption).trim(), slides });
+      // The writer is asked again, once, when its answer comes back empty or
+      // holds fewer usable carousels than this month needs.
+      const validBlocks = pool.map((p) => p.block);
+      const { writeCaptionText } = await import("@/lib/caption-writer.server");
+      let picks: { mediaId: string; url: string; caption: string; slides: string[] }[] = [];
+      for (let attempt = 0; attempt < 2 && picks.length < wanted; attempt++) {
+        const raw = await writeCaptionText([...validBlocks, { type: "text", text: prompt }], 2400);
+        const found: typeof picks = [];
+        const usedIdx = new Set<number>();
+        for (const sel of parseCarouselSelections(raw).slice(0, remaining)) {
+          const idx = sel.photoNumber - 1;
+          const photo = pool[idx];
+          if (!photo || usedIdx.has(idx)) continue;
+          usedIdx.add(idx);
+          found.push({ mediaId: photo.id, url: photo.url as string, caption: sel.caption, slides: sel.slides });
+        }
+        if (found.length > picks.length) picks = found;
       }
       return { picks, remaining };
     },

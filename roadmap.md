@@ -107,3 +107,6 @@
 - [x] Pair the monthly baseline with each client’s verbatim interview, not the archive’s writing voice. Selection/prompt tests and three unsaved synthetic ChatGPT captions checked; signed-in content page opens. A full client month was not generated during testing.
 
 - [x] Full archive import (Mike 2026-12-30): all 265 documents in both Drive folders read; 469 pieces found, 83 prompt/instruction sheets left out, duplicates merged into 165 new ideas (177 with the first 12). Each idea carries its months, source and a lender version. Expertise, referral and community posts and professional Reels draw from it; seasonal ideas only in their months; ideas needing local or current facts (12) are stored but never offered. Gratitude, personal and holiday ideas (43) are stored, not used by the writer. Selection checked on the real bank for three sample clients; no client month was generated.
+
+- [x] Monthly run must produce for every account: shared library reading, second tries and stand-ins, a top-up round, a run record (Mike 2026-12-29)
+- [ ] Full month end to end on a realtor or lender account after these fixes: waits on Mike running it (not run by the assistant, to avoid creating content on a client's account)

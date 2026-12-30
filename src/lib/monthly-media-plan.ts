@@ -84,16 +84,64 @@ export function photoPostsToScan(current: { posts: number; photoScanTarget: numb
 type MediaRow = { id: string; media_type: string | null };
 type UsedMeta = { media_id?: string | null; carousel_slides?: { mediaId?: string | null }[] | null } | null;
 
-/** Available library items that no generated piece has claimed yet. */
-export function unusedMediaCounts(media: readonly MediaRow[], postMetadata: readonly UsedMeta[]) {
+/**
+ * Library items no generated piece has claimed yet, in the order given.
+ * Claimed items are removed BEFORE any picker takes its first few, so a
+ * library whose oldest items are all spoken for still offers its newer ones.
+ */
+export function unusedMedia<T extends MediaRow>(media: readonly T[], postMetadata: readonly UsedMeta[]) {
   const used = new Set<string>();
   for (const meta of postMetadata) {
     if (meta?.media_id) used.add(meta.media_id);
     for (const slide of meta?.carousel_slides ?? []) if (slide?.mediaId) used.add(slide.mediaId);
   }
   const free = media.filter((m) => !used.has(m.id));
+  const isVideo = (m: MediaRow) => m.media_type === "video";
   return {
-    photos: free.filter((m) => m.media_type === "photo").length,
-    videos: free.filter((m) => m.media_type === "video").length,
+    // Anything that is not a video is treated as a photo, as the pickers do.
+    photos: free.filter((m) => !isVideo(m)),
+    videos: free.filter(isVideo),
+    claimedPhotos: media.filter((m) => !isVideo(m) && used.has(m.id)).length,
   };
+}
+
+/** Available library items that no generated piece has claimed yet. */
+export function unusedMediaCounts(media: readonly MediaRow[], postMetadata: readonly UsedMeta[]) {
+  const free = unusedMedia(media, postMetadata);
+  return { photos: free.photos.length, videos: free.videos.length };
+}
+
+/** What a month is still missing against its targets; never negative. */
+export function monthShortfall(have: Counts, targets: Counts): Counts {
+  return {
+    posts: Math.max(0, targets.posts - have.posts),
+    reels: Math.max(0, targets.reels - have.reels),
+    carousels: Math.max(0, targets.carousels - have.carousels),
+  };
+}
+
+export function isShort(missing: Counts): boolean {
+  return missing.posts + missing.reels + missing.carousels > 0;
+}
+
+/**
+ * The line a run ends on: what the month holds against the full 8/4/2, and,
+ * when it is short, whether the library ran out or media was left unused.
+ */
+export function monthSummary(have: Counts, unused: { photos: number; videos: number }): string {
+  const full = MONTHLY_MEDIA_TARGETS;
+  if (!isShort(monthShortfall(have, full))) {
+    return `This month now has ${have.posts} posts, ${have.reels} Reels and ${have.carousels} carousels: a full month.`;
+  }
+  const line =
+    `This month now has ${have.posts} of ${full.posts} posts, ${have.reels} of ${full.reels} Reels ` +
+    `and ${have.carousels} of ${full.carousels} carousels.`;
+  const photosShort = have.posts < full.posts || have.carousels < full.carousels;
+  if (unused.photos === 0 && (unused.videos === 0 || have.reels >= full.reels)) {
+    return `${line} The library has no unused ${photosShort ? "photos" : "photos or videos"} left, so this is a smaller month. Upload more and scan again to fill it.`;
+  }
+  return (
+    `${line} ${unused.photos} photo${unused.photos === 1 ? "" : "s"} and ${unused.videos} video${unused.videos === 1 ? "" : "s"} ` +
+    "are still unused but could not be turned into content this time (usually a copy of a photo already used, or a file that can't be read). Scan again to retry, or upload more."
+  );
 }

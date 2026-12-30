@@ -71,6 +71,13 @@
       "when": 1798592909369,
       "tag": "0009_idea_bank_full_archive",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1798594552285,
+      "tag": "0010_monthly_run_log",
+      "breakpoints": true
     }
   ]
 }

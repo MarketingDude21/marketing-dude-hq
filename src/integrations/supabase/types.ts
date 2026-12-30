@@ -434,6 +434,66 @@ export type Database = {
           },
         ]
       }
+      monthly_run_log: {
+        Row: {
+          after_counts: Json | null
+          agent_id: string
+          before_counts: Json | null
+          finished_at: string | null
+          id: string
+          month: string
+          note: string | null
+          passes: number | null
+          started_at: string
+          started_by: string | null
+          started_by_email: string | null
+          status: string
+          targets: Json | null
+          unused_after: Json | null
+        }
+        ComputedFields: never
+        Insert: {
+          after_counts?: Json | null
+          agent_id: string
+          before_counts?: Json | null
+          finished_at?: string | null
+          id?: string
+          month: string
+          note?: string | null
+          passes?: number | null
+          started_at?: string
+          started_by?: string | null
+          started_by_email?: string | null
+          status?: string
+          targets?: Json | null
+          unused_after?: Json | null
+        }
+        Update: {
+          after_counts?: Json | null
+          agent_id?: string
+          before_counts?: Json | null
+          finished_at?: string | null
+          id?: string
+          month?: string
+          note?: string | null
+          passes?: number | null
+          started_at?: string
+          started_by?: string | null
+          started_by_email?: string | null
+          status?: string
+          targets?: Json | null
+          unused_after?: Json | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "monthly_run_log_agent_id_fkey"
+            columns: ["agent_id"]
+            isOneToOne: false
+            referencedRelation: "agents"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       real_estate_idea_bank: {
         Row: {
           agent_guide: string

@@ -17,7 +17,7 @@ import { publicMediaActionSchema, publicMediaUpdate, requirePublicMediaOwner } f
 // instead of two that could quietly drift apart.
 import type { BrandBioTone } from "@/lib/voice-dna";
 import { carouselPickCount, parseCarouselSelections, carouselConceptInput, carouselReplacementInput, replaceCarouselMetadata } from "@/lib/carousel-concept";
-import { unusedMediaCounts } from "@/lib/monthly-media-plan";
+import { unusedMedia } from "@/lib/monthly-media-plan";
 import {
   emailAudienceRole,
   emailCraftRules,
@@ -8401,6 +8401,61 @@ export const listCreatorMedia = createServerFn({ method: "GET" })
     return ((media.data ?? []) as MediaRow[]).map((m) => ({ ...m, inDraft: held.has(m.id) }));
   });
 
+type LibraryRow = { id: string; url: string; media_type: string | null; notes: string | null; created_at: string };
+type LibraryClaim = { media_id?: string | null; carousel_slides?: { mediaId?: string | null }[] | null };
+
+// Every picker in the monthly run (posts, photo Reels, video Reels,
+// carousels) and the count that sizes the month read the library through
+// this one loader, so they all agree on what is still unused. It reads the
+// whole library and every claim in pages: a picker that looked only at the
+// oldest 50 or 60 files found nothing once those were spoken for, however
+// many newer ones were waiting.
+async function loadLibrary(agentId: string): Promise<{ available: LibraryRow[]; claims: LibraryClaim[] }> {
+  const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+  const PAGE = 1000;
+  const available: LibraryRow[] = [];
+  for (let from = 0; from < 10 * PAGE; from += PAGE) {
+    const { data, error } = await supabaseAdmin
+      .from("agent_photos")
+      .select("id, url, media_type, notes, created_at")
+      .eq("agent_id", agentId)
+      .eq("status", "available")
+      .order("created_at", { ascending: true })
+      .order("id", { ascending: true })
+      .range(from, from + PAGE - 1);
+    if (error) throw new Error(supabaseErrorMessage(error, "Couldn't read the media library."));
+    for (const row of data ?? []) if (row.url) available.push({ ...row, url: row.url });
+    if ((data?.length ?? 0) < PAGE) break;
+  }
+  // Only the two fields that say which media a piece holds: some pieces
+  // carry a large preview image in their metadata.
+  const claims: LibraryClaim[] = [];
+  for (let from = 0; from < 20 * PAGE; from += PAGE) {
+    const { data, error } = await supabaseAdmin
+      .from("generated_posts")
+      .select("media_id:metadata->>media_id, carousel_slides:metadata->carousel_slides")
+      .eq("agent_id", agentId)
+      .order("id", { ascending: true })
+      .range(from, from + PAGE - 1);
+    if (error) throw new Error(supabaseErrorMessage(error, "Couldn't read this agent's content."));
+    const rows = (data ?? []) as unknown as { media_id: string | null; carousel_slides: unknown }[];
+    for (const row of rows) {
+      claims.push({
+        media_id: row.media_id,
+        carousel_slides: Array.isArray(row.carousel_slides) ? (row.carousel_slides as { mediaId?: string | null }[]) : null,
+      });
+    }
+    if (rows.length < PAGE) break;
+  }
+  return { available, claims };
+}
+
+/** Unused library media a monthly picker may take: unclaimed, and with no text already in the picture. */
+async function loadFreeMedia(agentId: string) {
+  const library = await loadLibrary(agentId);
+  return unusedMedia(library.available.filter((m) => !hasTextAlready(m.url)), library.claims);
+}
+
 // Same idea as scanAgentDrivePhotos, but scans the agent's own native Media
 // Library instead of their Drive folder — added 2026-09-18 per Mike's
 // request that the scan tool "needs to scan the media library too and all
@@ -8440,59 +8495,25 @@ export const scanAgentLibraryPhotos = createServerFn({ method: "POST" })
     const voiceDna = withContentBrandingStrategyOptional(agent?.voice_summary ?? undefined, agent?.voice_answers);
     const learnedFeedback = await fetchLearnedFeedback(data.agentId);
 
-    const photoQuery = supabaseAdmin
-      .from("agent_photos")
-      .select("id, url, media_type, notes, created_at")
-      .eq("agent_id", data.agentId)
-      .eq("status", "available")
-      .order("created_at", { ascending: true });
-    const { data: photos, error } = data.onlyFileIds
-      ? await photoQuery.in("id", data.onlyFileIds.slice(0, 20))
-      : await photoQuery.limit(50);
-    if (error) throw new Error(supabaseErrorMessage(error, "Something went wrong saving this."));
-    // Added 2026-12-07 — this function started life as a one-off manual
-    // scan ("Scan my photos" chat tab) where honoring just the caller's own
-    // excludeFileIds was enough. It's now ALSO called from
-    // autoBuildMonthlyPhotoReelFallback (marketing.tsx) to fill in Reel
-    // slots a video shortage left open, which needs the same stronger,
-    // account-wide "never hand out a photo some OTHER post already claimed"
-    // protection scanMediaLibraryForMonth and pickMonthlyCarouselCandidates
-    // already have — without it, this picker could just as easily have
-    // handed back a photo a regular post or a carousel already grabbed
-    // minutes (or months) earlier.
-    const { data: pendingMediaRows, error: pendingMediaErr } = await supabaseAdmin
-      .from("generated_posts")
-      .select("metadata")
-      .eq("agent_id", data.agentId);
-    if (pendingMediaErr) throw new Error(supabaseErrorMessage(pendingMediaErr, "Couldn't load the pending media."));
-    const alreadyAttached = new Set<string>();
-    for (const row of pendingMediaRows ?? []) {
-      const meta = row.metadata as { media_id?: string | null; carousel_slides?: { mediaId?: string | null }[] } | null;
-      if (meta?.media_id) alreadyAttached.add(meta.media_id);
-      for (const s of meta?.carousel_slides ?? []) {
-        if (s?.mediaId) alreadyAttached.add(s.mediaId);
-      }
-    }
-
+    // What no other piece has claimed, in any month or status: a photo can
+    // only ever be used once. Chosen photos (Content Creator) may already
+    // carry text; automatic picks never do.
+    const library = await loadLibrary(data.agentId);
+    const freePhotos = unusedMedia(library.available, library.claims).photos;
     const maxPhotos = data.maxPhotos ?? 5;
-    const excludeIds = new Set([...(data.excludeFileIds ?? []), ...alreadyAttached]);
-    const toProcess = chosenOnly(
-      (photos ?? []).filter(
-        (p) =>
-          p.url &&
-          p.media_type !== "video" &&
-          !excludeIds.has(p.id) &&
-          (Boolean(data.onlyFileIds) || !hasTextAlready(p.url)),
-      ),
-      data.onlyFileIds,
-      maxPhotos,
+    const callerExcluded = new Set(data.excludeFileIds ?? []);
+    const candidates = freePhotos.filter(
+      (p) => !callerExcluded.has(p.id) && (Boolean(data.onlyFileIds) || !hasTextAlready(p.url)),
     );
+    const toProcess = chosenOnly(candidates, data.onlyFileIds?.slice(0, 20), maxPhotos);
+    // An automatic pick that cannot be written is replaced by the next
+    // unused photo, so one bad file never costs the month a piece.
+    const spares = data.onlyFileIds ? [] : candidates.slice(toProcess.length, toProcess.length + maxPhotos + 4);
 
     const tieInPlan = await loadTieInPlan(data.agentId, getAgentProfession(agent?.voice_answers));
-    const results = await Promise.all(
-      toProcess.map(async (p, tieInIndex): Promise<PhotoScanSuggestion | null> => {
+    const scanOne = async (p: LibraryRow, tieInIndex: number): Promise<PhotoScanSuggestion | null> => {
         try {
-          const imgRes = await fetch(p.url!);
+          const imgRes = await fetch(p.url);
           if (!imgRes.ok) return null;
           const arrayBuffer = await imgRes.arrayBuffer();
           const contentType = imgRes.headers.get("content-type") || "image/jpeg";
@@ -8519,21 +8540,30 @@ export const scanAgentLibraryPhotos = createServerFn({ method: "POST" })
             source: "library" as const,
             fileId: p.id,
             fileName: p.id,
-            driveUrl: p.url!,
-            thumbnailUrl: p.url!,
+            driveUrl: p.url,
+            thumbnailUrl: p.url,
             description: caption.description,
             suggestedPost: caption.suggestedPost,
             textOverlaySuggestions: caption.textOverlaySuggestions,
           };
-        } catch {
+        } catch (e) {
+          console.error("Photo scan: one photo could not be written:", e instanceof Error ? e.message : e);
           return null;
         }
-      }),
-    );
+    };
+    const results = await Promise.all(toProcess.map((p, i) => scanOne(p, i)));
+    for (const [i, photo] of toProcess.entries()) {
+      // One more try on the same photo, then the next unused ones.
+      if (!results[i]) results[i] = await scanOne(photo, i);
+      while (!results[i] && spares.length) {
+        const standIn = spares.shift();
+        if (standIn) results[i] = await scanOne(standIn, i);
+      }
+    }
 
     return {
       suggestions: results.filter((r): r is PhotoScanSuggestion => Boolean(r)),
-      totalPhotos: photos?.length ?? 0,
+      totalPhotos: freePhotos.length,
     };
   });
 
@@ -8642,56 +8672,37 @@ export const scanMediaLibraryForMonth = createServerFn({ method: "POST" })
       // a photo sitting in someone else's still-pending review queue is
       // otherwise fair game to the pool query below. Scoped to this one
       // agent, so it's one small extra query, not a full-table scan.
-      const { data: pendingMediaRows, error: pendingMediaErr } = await supabaseAdmin
+      const { data: monthRows, error: monthRowsErr } = await supabaseAdmin
         .from("generated_posts")
-        .select("metadata, archived")
-        .eq("agent_id", data.agentId);
-      if (pendingMediaErr) throw new Error(supabaseErrorMessage(pendingMediaErr, "Couldn't load the pending media."));
+        .select("archived, month:metadata->>month, source:metadata->>source, post_category:metadata->>post_category, scan_lane:metadata->>scan_lane")
+        .eq("agent_id", data.agentId)
+        .eq("month", data.month)
+        .order("id")
+        .limit(1000);
+      if (monthRowsErr) throw new Error(supabaseErrorMessage(monthRowsErr, "Couldn't load this month's content."));
       // What this month already holds, so a top-up run completes the
       // month's format instead of starting it again.
       const purposesThisMonth = emptyPurposeCounts();
-      for (const row of pendingMediaRows ?? []) {
-        const meta = row.metadata as {
-          media_id?: string | null;
-          month?: string;
-          source?: string;
-          post_category?: string;
-          scan_lane?: string;
-        } | null;
-        if (meta?.media_id) excludeIds.add(meta.media_id);
+      for (const row of (monthRows ?? []) as unknown as {
+        archived: boolean | null;
+        month: string | null;
+        source: string | null;
+        post_category: string | null;
+        scan_lane: string | null;
+      }[]) {
         // Only this month's photo posts count toward the format of 8.
-        if (!row.archived && meta?.month === data.month && meta.source === "library_photo_scan") {
-          const held = savedPostPurpose(meta);
+        if (!row.archived && row.month === data.month && row.source === "library_photo_scan") {
+          const held = savedPostPurpose(row);
           if (held) purposesThisMonth[held]++;
         }
       }
 
-      const { data: photos, error } = await supabaseAdmin
-        .from("agent_photos")
-        .select("id, url, media_type, notes, created_at")
-        .eq("agent_id", data.agentId)
-        .eq("status", "available")
-        .order("created_at", { ascending: true })
-        .limit(200);
-      if (error) throw new Error(supabaseErrorMessage(error, "Something went wrong saving this."));
-      // Added 2026-11-24 per Mike's own repro on his test account
-      // (mike@sweetassist.com): "I have 7 photos in there... scan my photos
-      // only returns one." Two very different things can produce that exact
-      // symptom — a still-HEIC photo failing captioning (see
-      // unsupportedFormatSkipped below), or the 2026-11-23 cross-month dedup
-      // above correctly excluding photos that are already attached to some
-      // OTHER generated_posts row for this agent, in any month or status —
-      // which on a repeatedly-reused test account, full of old posts from
-      // testing this exact feature across many rounds, is entirely plausible
-      // on its own with zero HEIC involved. Counted separately from the pool
-      // itself (before the poolSize slice, so it reflects every eligible
-      // photo the dedup actually ruled out, not just the ones that would've
-      // fit in this one scan) so the two causes are never conflated again.
-      const eligibleBeforeDedup = (photos ?? []).filter(
-        (p) => p.url && p.media_type !== "video" && !hasTextAlready(p.url),
-      );
-      const excludedAlreadyAttached = eligibleBeforeDedup.filter((p) => excludeIds.has(p.id)).length;
-      const pool = eligibleBeforeDedup.filter((p) => !excludeIds.has(p.id)).slice(0, poolSize);
+      // Every unused photo in the whole library, oldest first, before the
+      // pool is cut to size. Photos another piece already holds are counted
+      // so the note can say how many were ruled out.
+      const free = await loadFreeMedia(data.agentId);
+      const excludedAlreadyAttached = free.claimedPhotos;
+      const pool = free.photos.filter((p) => !excludeIds.has(p.id)).slice(0, poolSize);
 
       const profession = getAgentProfession(agent.voice_answers);
       const basePlan = await loadTieInPlan(data.agentId, profession, data.month);
@@ -8711,7 +8722,7 @@ export const scanMediaLibraryForMonth = createServerFn({ method: "POST" })
         await Promise.all(
           pool.map(async (p): Promise<Looked | null> => {
             try {
-              const imgRes = await fetch(p.url!);
+              const imgRes = await fetch(p.url);
               if (!imgRes.ok) return null;
               const bytes = await imgRes.arrayBuffer();
               const contentType = imgRes.headers.get("content-type") || "image/jpeg";
@@ -8719,10 +8730,14 @@ export const scanMediaLibraryForMonth = createServerFn({ method: "POST" })
                 unsupportedFormatSkipped++;
                 return null;
               }
-              const look = await lookAtPhotoForPlanning(bytes, contentType, p.notes);
+              // A look that errors is tried once more before the photo is passed over.
+              const look = await lookAtPhotoForPlanning(bytes, contentType, p.notes).catch(() =>
+                lookAtPhotoForPlanning(bytes, contentType, p.notes),
+              );
               if (!look) return null;
-              return { id: p.id, url: p.url!, notes: p.notes, bytes, contentType, ...look };
-            } catch {
+              return { id: p.id, url: p.url, notes: p.notes, bytes, contentType, ...look };
+            } catch (e) {
+              console.error("Monthly scan: one photo could not be looked at:", e instanceof Error ? e.message : e);
               return null;
             }
           }),
@@ -8792,7 +8807,8 @@ export const scanMediaLibraryForMonth = createServerFn({ method: "POST" })
             textOverlaySuggestions: caption.textOverlaySuggestions,
             lane: caption.category,
           };
-        } catch {
+        } catch (e) {
+          console.error("Monthly scan: one post could not be written:", e instanceof Error ? e.message : e);
           return null;
         }
       };
@@ -8802,7 +8818,8 @@ export const scanMediaLibraryForMonth = createServerFn({ method: "POST" })
       const chosen: Scanned[] = [];
       let nextOffset = plan.length;
       for (const [i, assignment] of plan.entries()) {
-        let written = firstPass[i] ?? null;
+        // One more try on the planned photo before a stand-in takes its job.
+        let written = firstPass[i] ?? (await writeFor(lookedById.get(assignment.id), assignment.purpose, i));
         while (!written && reserves.length) {
           const standIn = reserves.shift();
           if (!standIn) break;
@@ -8886,23 +8903,64 @@ export const getMonthlyMediaSupply = createServerFn({ method: "GET" })
   .handler(async ({ data, context }): Promise<{ photos: number; videos: number }> => {
     const email = (context.claims as { email?: string } | undefined)?.email;
     await requireAgentAccess(context.userId, email, data.agentId);
+    const free = await loadFreeMedia(data.agentId);
+    return { photos: free.photos.length, videos: free.videos.length };
+  });
+
+// A record of every monthly run: what the month held before and after, what
+// it aimed for and what was left unused. A run that never finishes (the page
+// was closed part-way) stays "started". Written so a short month can be
+// explained afterwards; a failure to write it never stops the run.
+const runCounts = z.object({ posts: z.number().int().min(0), reels: z.number().int().min(0), carousels: z.number().int().min(0) });
+
+export const startMonthlyRun = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((data) => z.object({ agentId: z.string().uuid(), month: z.string().min(1).max(40), before: runCounts }).parse(data))
+  .handler(async ({ data, context }): Promise<{ runId: string | null }> => {
+    const email = (context.claims as { email?: string } | undefined)?.email;
+    await requireAgentAccess(context.userId, email, data.agentId);
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
-    const [media, posts] = await Promise.all([
-      supabaseAdmin
-        .from("agent_photos")
-        .select("id, media_type, url")
-        .eq("agent_id", data.agentId)
-        .eq("status", "available")
-        .order("id")
-        .limit(1000),
-      supabaseAdmin.from("generated_posts").select("metadata").eq("agent_id", data.agentId).order("id").limit(1000),
-    ]);
-    if (media.error) throw new Error(supabaseErrorMessage(media.error, "Couldn't read the media library."));
-    if (posts.error) throw new Error(supabaseErrorMessage(posts.error, "Couldn't read this agent's content."));
-    return unusedMediaCounts(
-      (media.data ?? []).filter((m) => m.url && !hasTextAlready(m.url)),
-      (posts.data ?? []).map((row) => row.metadata as Parameters<typeof unusedMediaCounts>[1][number]),
-    );
+    const { data: row, error } = await supabaseAdmin
+      .from("monthly_run_log")
+      .insert({ agent_id: data.agentId, month: data.month, started_by: context.userId, started_by_email: email ?? null, before_counts: data.before })
+      .select("id")
+      .single();
+    if (error) console.error("Monthly run log: could not record the start:", error.message);
+    return { runId: row?.id ?? null };
+  });
+
+export const finishMonthlyRun = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((data) =>
+    z.object({
+      agentId: z.string().uuid(),
+      runId: z.string().uuid(),
+      passes: z.number().int().min(0).max(10),
+      after: runCounts,
+      targets: runCounts,
+      unused: z.object({ photos: z.number().int().min(0), videos: z.number().int().min(0) }),
+      note: z.string().max(8000),
+    }).parse(data),
+  )
+  .handler(async ({ data, context }): Promise<{ ok: boolean }> => {
+    const email = (context.claims as { email?: string } | undefined)?.email;
+    await requireAgentAccess(context.userId, email, data.agentId);
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+    const { error } = await supabaseAdmin
+      .from("monthly_run_log")
+      .update({
+        status: "finished",
+        finished_at: new Date().toISOString(),
+        passes: data.passes,
+        after_counts: data.after,
+        targets: data.targets,
+        unused_after: data.unused,
+        note: data.note,
+      })
+      .eq("id", data.runId)
+      .eq("agent_id", data.agentId);
+    if (error) console.error("Monthly run log: could not record the finish:", error.message);
+    return { ok: !error };
   });
 
 export const listAgentScannableVideos = createServerFn({ method: "GET" })
@@ -8926,27 +8984,17 @@ export const listAgentScannableVideos = createServerFn({ method: "GET" })
     }): Promise<{ videos: { id: string; url: string; fileName: string }[]; totalVideos: number }> => {
       const email = (context.claims as { email?: string } | undefined)?.email;
       await requireAgentAccess(context.userId, email, data.agentId);
-      const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
-      const { data: videos, error } = await supabaseAdmin
-        .from("agent_photos")
-        .select("id, url")
-        .eq("agent_id", data.agentId)
-        .eq("status", "available")
-        .eq("media_type", "video")
-        .order("created_at", { ascending: true })
-        .limit(50);
-      if (error) throw new Error(supabaseErrorMessage(error, "Something went wrong saving this."));
+      // Unused videos only: one a Reel already holds, in any month, is never offered again.
+      const videos = (await loadFreeMedia(data.agentId)).videos;
       const maxVideos = data.maxVideos ?? 3;
       const excludeIds = new Set(data.excludeFileIds ?? []);
-      const toReturn = (videos ?? [])
-        .filter((v) => v.url && !excludeIds.has(v.id) && !hasTextAlready(v.url))
-        .slice(0, maxVideos);
+      const toReturn = videos.filter((v) => !excludeIds.has(v.id)).slice(0, maxVideos);
       // Notes aren't fetched here — captionVideoFrames below looks them up
       // itself by mediaId at caption time (see its comment) so a note added
       // between this list call and that one isn't missed.
       return {
-        videos: toReturn.map((v) => ({ id: v.id, url: v.url!, fileName: v.id })),
-        totalVideos: videos?.length ?? 0,
+        videos: toReturn.map((v) => ({ id: v.id, url: v.url, fileName: v.id })),
+        totalVideos: videos.length,
       };
     },
   );
@@ -9817,40 +9865,10 @@ export const pickMonthlyCarouselCandidates = createServerFn({ method: "POST" })
         ? `a real estate agent named ${agentName ?? "the agent"}`
         : `${agentName ?? "the agent"}, a ${prof},`;
 
-      // Same cross-month/any-status dedup scanMediaLibraryForMonth uses,
-      // plus multi-photo carousel slide ids too (that function only ever
-      // checks a single metadata.media_id, which a multi-photo carousel
-      // never sets) — so a photo already spoken for by ANY generated post,
-      // of ANY content type, is never handed to Claude as a candidate here.
-      const { data: pendingMediaRows, error: pendingMediaErr } = await supabaseAdmin
-        .from("generated_posts")
-        .select("metadata")
-        .eq("agent_id", data.agentId);
-      if (pendingMediaErr) throw new Error(supabaseErrorMessage(pendingMediaErr, "Couldn't load the pending media."));
-      const excludeIds = new Set<string>();
-      for (const row of pendingMediaRows ?? []) {
-        const meta = row.metadata as {
-          media_id?: string | null;
-          carousel_slides?: { mediaId?: string | null }[];
-        } | null;
-        if (meta?.media_id) excludeIds.add(meta.media_id);
-        for (const s of meta?.carousel_slides ?? []) {
-          if (s?.mediaId) excludeIds.add(s.mediaId);
-        }
-      }
-
-      const { data: photos, error } = await supabaseAdmin
-        .from("agent_photos")
-        .select("id, url, notes, created_at")
-        .eq("agent_id", data.agentId)
-        .eq("media_type", "photo")
-        .eq("status", "available")
-        .order("created_at", { ascending: true })
-        .limit(60);
-      if (error) throw new Error(supabaseErrorMessage(error, "Something went wrong saving this."));
-      const candidates = (photos ?? [])
-        .filter((p) => p.url && !excludeIds.has(p.id) && !hasTextAlready(p.url))
-        .slice(0, CAROUSEL_AUTOPICK_POOL);
+      // Unused photos from the whole library, oldest first. A few more than
+      // the pool needs are opened, so files the writer cannot read do not
+      // shrink the choice.
+      const candidates = (await loadFreeMedia(data.agentId)).photos.slice(0, CAROUSEL_AUTOPICK_POOL + 6);
       // FIXED 2026-12-13 — photos the model can't read (HEIC and the like) used
       // to be dropped from what it was shown but kept in this list, so "photo 3"
       // in its answer could point at a different photo than the one it saw.
@@ -9859,7 +9877,7 @@ export const pickMonthlyCarouselCandidates = createServerFn({ method: "POST" })
         await Promise.all(
           candidates.map(async (p) => {
             try {
-              const imgRes = await fetch(p.url as string);
+              const imgRes = await fetch(p.url);
               if (!imgRes.ok) return null;
               const arrayBuffer = await imgRes.arrayBuffer();
               const contentType = imgRes.headers.get("content-type") || "image/jpeg";
@@ -9880,7 +9898,9 @@ export const pickMonthlyCarouselCandidates = createServerFn({ method: "POST" })
             }
           }),
         )
-      ).filter((p): p is NonNullable<typeof p> => p !== null);
+      )
+        .filter((p): p is NonNullable<typeof p> => p !== null)
+        .slice(0, CAROUSEL_AUTOPICK_POOL);
       if (!pool.length) return { picks: [], remaining };
 
       // Per Mike 2026-12-13: every month always gets its full set of carousels.
@@ -9948,7 +9968,7 @@ export const pickMonthlyCarouselCandidates = createServerFn({ method: "POST" })
           const photo = pool[idx];
           if (!photo || usedIdx.has(idx)) continue;
           usedIdx.add(idx);
-          found.push({ mediaId: photo.id, url: photo.url as string, caption: sel.caption, slides: sel.slides });
+          found.push({ mediaId: photo.id, url: photo.url, caption: sel.caption, slides: sel.slides });
         }
         if (found.length > picks.length) picks = found;
       }

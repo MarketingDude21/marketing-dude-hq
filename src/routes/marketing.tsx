@@ -111,6 +111,8 @@ import {
   saveCarouselPost,
   updateCarouselSlide,
   pickMonthlyCarouselCandidates,
+  startMonthlyRun,
+  finishMonthlyRun,
   type UploadPostPlatform,
   type MarketingAccess,
   type MediaRow,
@@ -148,7 +150,7 @@ import {
   type OverlayStyleId,
 } from "@/lib/overlay-styles";
 import { editorSource, hasTextAlready, needsOriginal, type RenderTarget } from "@/lib/reel-render-jobs";
-import { monthlyMediaPlan, photoPostsToScan, scaledMonthlyTargets, type MonthlyTargets } from "@/lib/monthly-media-plan";
+import { isShort, monthShortfall, monthSummary, monthlyMediaPlan, photoPostsToScan, scaledMonthlyTargets, type MonthlyTargets } from "@/lib/monthly-media-plan";
 // Connect status lives in voice-dna.ts (the "Connect Facebook & Instagram"
 // card on My Brand writes it) — read-only here, just to know whether the
 // schedule box below should show platform options or a "connect first"
@@ -11024,6 +11026,7 @@ function ContentCalendarTab({
   // two just run the same calls MonthWorkspace's own buttons do, then
   // navigate there so the result is right there waiting.
   const [generatingId, setGeneratingId] = useState<string | null>(null);
+  useLeaveWarning(generatingId !== null);
   const [actionError, setActionError] = useState<Record<string, string>>({});
 
   function loadCountsFor(list: CalendarMonth[]) {
@@ -11108,102 +11111,15 @@ function ContentCalendarTab({
     setGeneratingId(m.id);
     setActionErr(m.id, "");
     try {
-      const { current, targets } = await monthlyRunPlan(agentId, m.month);
-      // UNIFIED 2026-12-06 alongside MonthWorkspace's own scanAndGenerate —
-      // this quick action only ever runs on a month with no content yet
-      // (see this function's own doc comment above and renderMonthCard
-      // below), so there's no prior-scanned-video list to pass; Reels and
-      // Carousels start this month from zero either way.
-      // STAGED 2026-12-07 per Mike's "4 Reels a month, video first, photo
-      // fallback" request — Reels and Carousels run first and claim
-      // whichever videos/photos they pick, then the photo-reel fallback
-      // (sized to whatever shortfall Reels still has against its 4/month
-      // cap) runs next and claims its own photos, and ONLY THEN does the
-      // regular photo-post scan run. Running all of these at once would
-      // let the Reel fallback and the regular photo scan race for the same
-      // unused photos and risk picking one into two different posts.
-      const [reelsSettled, carouselsSettled] = await Promise.allSettled([
-        autoBuildMonthlyVideoReels(agentId, m.month, current.videoReelIds, current.reels, targets.reels),
-        autoBuildMonthlyCarousels(agentId, m.month, targets.carousels),
-      ]);
-      const reelsTotalAfter = reelsSettled.status === "fulfilled" ? reelsSettled.value.totalAfter : current.reels;
-      const photoReelFallbackNeeded = targets.reels - reelsTotalAfter;
-      const postsToScan = photoPostsToScan(current, targets);
-      const fallbackNote = await autoBuildMonthlyPhotoReelFallback(agentId, m.month, photoReelFallbackNeeded, current.photoReelIds, reelsTotalAfter);
-      const [scanSettled, calendarSettled] = await Promise.allSettled([
-        // targetCount: 8 — see runLibraryScan's matching comment; this
-        // quick action (per its own doc comment above) only ever runs on a
-        // month with no content yet, so it's always that first-scan case.
-        postsToScan > 0
-          ? scanMediaLibraryForMonth({ data: { agentId, month: m.month, targetCount: postsToScan, excludeFileIds: current.photoIds } })
-          : Promise.resolve(null),
-        generateMonthlyBatch({
-          data: { agentId, monthId: m.id, month: m.month, useHashtags: false, useEmojis: false },
-        }),
-      ]);
-      // Land on MonthWorkspace either way — it shows exactly what came of
-      // each half (the scan note mentions HEIC/dedup skips same as the
-      // standalone Scan button there, and generated calendar items just
-      // show up in the grid). Only surface an error here if BOTH the photo
-      // scan and the calendar-item generation failed; Reels/Carousels never
-      // block landing on the workspace, same as the other two don't either.
-      if (scanSettled.status === "rejected" && calendarSettled.status === "rejected") {
-        const reason = scanSettled.reason instanceof Error ? scanSettled.reason.message : String(scanSettled.reason);
-        setActionErr(m.id, reason);
+      // One shared run for both entry points: see runWholeMonth.
+      const run = await runWholeMonth(agentId, m.month, m.id, { useHashtags: false, useEmojis: false });
+      // Only stay here when nothing at all could be made; otherwise land on
+      // the month, where the run's summary is the first thing shown.
+      if (run.nothingWorked) {
+        setActionErr(m.id, run.nothingWorked);
         return;
       }
-      // REBUILT 2026-11-25 — this used to land on MonthWorkspace with zero
-      // narration of what the calendar half actually did: if the photo scan
-      // half succeeded but calendar generation silently produced 0 items (or
-      // failed outright), there was nothing here to say so — the exact shape
-      // of Mike's report for agent Jen Almeida, "only the 12 picture posts
-      // showed, no emails/video scripts/social posts that were in the
-      // calendar," with no error anywhere. Now builds the same two-part
-      // narration generateContent() already shows inside MonthWorkspace, and
-      // carries it through via pendingWorkspaceNote so it's the first thing
-      // visible on arrival instead of being thrown away.
-      const parts: string[] = [];
-      if (calendarSettled.status === "fulfilled") {
-        parts.push(
-          calendarSettled.value.created > 0
-            ? `Generated ${calendarSettled.value.created} piece${calendarSettled.value.created === 1 ? "" : "s"} from this month's manually-added calendar items and auto emails (The Local Letter, Holiday Greeting, Market Update, News Reaction).`
-            : "Nothing new to generate from this month's manually-added calendar items or auto emails (The Local Letter, Holiday Greeting, Market Update, News Reaction) — add calendar items on the calendar tab if this month should have any, or see below if something actually failed.",
-        );
-        // FIXED 2026-12-11 — see the failures[] comment in
-        // generateMonthlyBatch (marketing.ts): a per-item failure (a bad
-        // Claude response, an empty email body) used to just vanish into
-        // "created: 0" with no way to tell "nothing to generate" apart from
-        // "something broke." Now shown directly, every time there's at
-        // least one, regardless of whether other items in the same run
-        // succeeded.
-        if (calendarSettled.value.failures.length > 0) {
-          parts.push(
-            `${calendarSettled.value.failures.length} item${calendarSettled.value.failures.length === 1 ? "" : "s"} failed to generate: ${calendarSettled.value.failures.join(" | ")}`,
-          );
-        }
-      } else {
-        parts.push(
-          `Generating this month's calendar items failed: ${calendarSettled.reason instanceof Error ? calendarSettled.reason.message : String(calendarSettled.reason)}`,
-        );
-      }
-      if (scanSettled.status === "fulfilled") {
-        parts.push(scanSettled.value ? buildPhotoScanNote(scanSettled.value) : NO_POSTS_TO_SCAN_NOTE);
-      } else {
-        parts.push(
-          `Photo scan for social posts failed: ${scanSettled.reason instanceof Error ? scanSettled.reason.message : String(scanSettled.reason)}`,
-        );
-      }
-      parts.push(
-        reelsSettled.status === "fulfilled"
-          ? reelsSettled.value.note + fallbackNote
-          : `Reels failed: ${reelsSettled.reason instanceof Error ? reelsSettled.reason.message : String(reelsSettled.reason)}`,
-      );
-      parts.push(
-        carouselsSettled.status === "fulfilled"
-          ? carouselsSettled.value
-          : `Carousels failed: ${carouselsSettled.reason instanceof Error ? carouselsSettled.reason.message : String(carouselsSettled.reason)}`,
-      );
-      setPendingWorkspaceNote(parts.join(" "));
+      setPendingWorkspaceNote(run.note);
       setActiveMonth(m);
     } finally {
       setGeneratingId(null);
@@ -11309,6 +11225,7 @@ function ContentCalendarTab({
             <Button onClick={() => generateFromList(m)} disabled={genBusy}>
               {genBusy ? "Scanning…" : "Scan My Media Library for This Month's Content"}
             </Button>
+            {genBusy && <p className="text-[11px] text-muted-foreground">{KEEP_OPEN_HINT}</p>}
           </div>
         )}
         {actionError[m.id] && (
@@ -11693,7 +11610,7 @@ async function monthlyRunPlan(agentId: string, month: string) {
     getMonthlyMediaSupply({ data: { agentId } }),
   ]);
   const current = monthlyMediaPlan(rows);
-  return { current, targets: scaledMonthlyTargets(current, supply) };
+  return { current, supply, targets: scaledMonthlyTargets(current, supply) };
 }
 
 function buildPhotoScanNote(res: Awaited<ReturnType<typeof scanMediaLibraryForMonth>>): string {
@@ -11753,7 +11670,8 @@ async function autoBuildMonthlyVideoReels(
       };
     }
     const res = await listAgentScannableVideos({
-      data: { agentId, maxVideos: remainingSlots, excludeFileIds: alreadyScannedVideoMediaIds },
+      // A few spare videos, so one that can't be read is replaced by the next.
+      data: { agentId, maxVideos: remainingSlots + 3, excludeFileIds: alreadyScannedVideoMediaIds },
     });
     if (!res.videos.length) {
       return { note: "No unused short-form videos found for Reels this month.", totalAfter: already };
@@ -11770,6 +11688,7 @@ async function autoBuildMonthlyVideoReels(
     }[] = [];
     const failures: string[] = [];
     for (const v of res.videos) {
+      if (items.length >= remainingSlots) break;
       try {
         const frames = await extractVideoFrames(v.url, 5);
         // Each of the month's Reels gets a different job, by its slot.
@@ -11927,6 +11846,120 @@ async function autoBuildMonthlyCarousels(agentId: string, month: string, limit =
   }
 }
 
+const KEEP_OPEN_HINT = "Building the whole month takes a few minutes. Keep this page open until it finishes.";
+
+// Carousels and video Reels are put together in this browser tab, so leaving
+// part-way would stop the month half built. The browser asks before it closes.
+function useLeaveWarning(active: boolean) {
+  useEffect(() => {
+    if (!active) return;
+    const warn = (e: BeforeUnloadEvent) => e.preventDefault();
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [active]);
+}
+
+type WholeMonthRun = { note: string; batchId: string | null; nothingWorked: string | null };
+
+// The one monthly run both entry points share (the Months-list card and the
+// button inside a month). It builds Reels, carousels and posts, then reads
+// the month again and, if anything is still short while media is left, goes
+// round once more for only what is missing. A piece lost to one bad answer
+// or one unreadable file is therefore made up in the same click instead of
+// leaving the month short. Emails and scripts are written alongside; they
+// use no library media. The start and the outcome are recorded.
+async function runWholeMonth(
+  agentId: string,
+  month: string,
+  monthId: string,
+  options: { useHashtags: boolean; useEmojis: boolean },
+): Promise<WholeMonthRun> {
+  const reason = (e: unknown) => (e instanceof Error ? e.message : String(e));
+  const counts = (c: { posts: number; reels: number; carousels: number }) => ({ posts: c.posts, reels: c.reels, carousels: c.carousels });
+  let plan = await monthlyRunPlan(agentId, month);
+  const runId = await startMonthlyRun({ data: { agentId, month, before: counts(plan.current) } })
+    .then((r) => r.runId)
+    .catch(() => null);
+  const calendar = generateMonthlyBatch({ data: { agentId, monthId, month, ...options } }).then(
+    (value) => ({ ok: true as const, value }),
+    (e: unknown) => ({ ok: false as const, reason: reason(e) }),
+  );
+
+  let batchId: string | null = null;
+  let scanNote = "";
+  let scanFailed: string | null = null;
+  let reelNote = "";
+  let carouselNote = "";
+  let passes = 0;
+  while (passes < 2) {
+    passes++;
+    const { current, targets } = plan;
+    // Reels and carousels claim their media first, then photos fill any Reel
+    // slot video could not, and only then the photo posts: no two steps
+    // ever reach for the same photo.
+    const [reels, carouselText] = await Promise.all([
+      autoBuildMonthlyVideoReels(agentId, month, current.videoReelIds, current.reels, targets.reels),
+      autoBuildMonthlyCarousels(agentId, month, targets.carousels),
+    ]);
+    const fallbackNote = await autoBuildMonthlyPhotoReelFallback(
+      agentId,
+      month,
+      targets.reels - reels.totalAfter,
+      current.photoReelIds,
+      reels.totalAfter,
+    );
+    reelNote = reels.note + fallbackNote;
+    carouselNote = carouselText;
+    // The owner's "five more after eight" applies to a click, never to the
+    // second round, which only fills what is missing.
+    const postsToScan = passes === 1 ? photoPostsToScan(current, targets) : Math.max(0, targets.posts - current.posts);
+    if (postsToScan > 0) {
+      try {
+        const res = await scanMediaLibraryForMonth({
+          data: { agentId, month, targetCount: postsToScan, excludeFileIds: current.photoIds },
+        });
+        batchId = res.batchId ?? batchId;
+        scanNote = buildPhotoScanNote(res);
+        scanFailed = null;
+      } catch (e) {
+        scanFailed = reason(e);
+      }
+    } else if (passes === 1) {
+      scanNote = NO_POSTS_TO_SCAN_NOTE;
+    }
+    plan = await monthlyRunPlan(agentId, month);
+    if (!isShort(monthShortfall(plan.current, plan.targets))) break;
+  }
+
+  const calendarResult = await calendar;
+  const parts: string[] = [monthSummary(plan.current, plan.supply)];
+  if (calendarResult.ok) {
+    batchId = calendarResult.value.batchId ?? batchId;
+    const made = calendarResult.value.created;
+    parts.push(
+      made > 0
+        ? `Generated ${made} piece${made === 1 ? "" : "s"} from this month's manually-added calendar items and auto emails (The Local Letter, Holiday Greeting, Market Update, News Reaction).`
+        : "Nothing new to generate from this month's manually-added calendar items or auto emails (The Local Letter, Holiday Greeting, Market Update, News Reaction): everything already there has been generated.",
+    );
+    // A piece that failed is always named, never folded into "nothing to generate".
+    const failures = calendarResult.value.failures;
+    if (failures.length > 0) {
+      parts.push(`${failures.length} item${failures.length === 1 ? "" : "s"} failed to generate: ${failures.join(" | ")}`);
+    }
+  } else {
+    parts.push(`Generating this month's calendar items failed: ${calendarResult.reason}`);
+  }
+  parts.push(scanFailed ? `Photo scan for social posts failed: ${scanFailed}` : scanNote);
+  parts.push(reelNote, carouselNote);
+  const note = parts.filter(Boolean).join(" ");
+  if (runId) {
+    await finishMonthlyRun({
+      data: { agentId, runId, passes, after: counts(plan.current), targets: counts(plan.targets), unused: plan.supply, note: note.slice(0, 8000) },
+    }).catch(() => undefined);
+  }
+  return { note, batchId, nothingWorked: scanFailed && !calendarResult.ok ? scanFailed : null };
+}
+
 function MonthWorkspace({
   agentId,
   isAdmin,
@@ -11978,6 +12011,7 @@ function MonthWorkspace({
   // result is the first thing visible on arrival instead of being thrown
   // away.
   const [scanning, setScanning] = useState(false);
+  useLeaveWarning(scanning);
   const [scanError, setScanError] = useState<string | null>(null);
   const [scanNote, setScanNote] = useState<string | null>(initialNote ?? null);
   // Runs once per mount: hands the note off to local state above, then
@@ -12167,30 +12201,6 @@ function MonthWorkspace({
   // safe, genuine "redownload" exactly as asked.
   const allApproved = batchPosts.length > 0 && batchPosts.every((p) => p.status === "approved");
 
-  // Factored out of the old scanLibrary() 2026-11-24 so the combined
-  // scanAndGenerate() below (now the ONLY button — see its own comment)
-  // and the "All months" list card's generateFromList share the exact same
-  // scan call + note wording instead of drifting apart. Returns the raw
-  // result plus the note it builds, rather than setting state directly —
-  // the caller decides where that note goes.
-  async function runLibraryScan(current: ReturnType<typeof monthlyMediaPlan>, targetCount: number): Promise<{
-    res: Awaited<ReturnType<typeof scanMediaLibraryForMonth>>;
-    note: string;
-  }> {
-    const alreadyScanned = current.photoIds;
-    // Finish the eight-post baseline first; only a completed baseline gets
-    // the owner's deliberate "scan another five" behavior.
-    const res = await scanMediaLibraryForMonth({
-      data: { agentId, month: folder.month, excludeFileIds: alreadyScanned, targetCount },
-    });
-    // Note wording lives in buildPhotoScanNote (module scope, above) so this
-    // and generateFromList's own call to scanMediaLibraryForMonth can never
-    // drift apart again — see that function's own comment for the bug this
-    // fixed (2026-12-11): generateFromList used to throw this whole result
-    // away instead of calling this.
-    return { res, note: buildPhotoScanNote(res) };
-  }
-
   // REBUILT 2026-12-02 per Mike: "We can remove the generate content now as
   // we are no longer using that button. Everything is based on the scan of
   // the photos... It should also include any content that is generated
@@ -12227,88 +12237,9 @@ function MonthWorkspace({
     setScanError(null);
     setScanNote(null);
     try {
-      // Read a fresh snapshot rather than counts left on screen before an edit.
-      const { current, targets } = await monthlyRunPlan(agentId, folder.month);
-      const alreadyScannedVideoIds = current.videoReelIds;
-      const alreadyScannedPhotoReelIds = current.photoReelIds;
-
-      // STAGED 2026-12-07 per Mike's "4 Reels a month, video first, photo
-      // fallback" request — same staging as generateFromList (Months-list
-      // card) above: Reels and Carousels run first and claim whichever
-      // videos/photos they pick, then the photo-reel fallback (sized to
-      // whatever shortfall Reels still has against its 4/month cap) runs
-      // next and claims its own photos, and ONLY THEN does the regular
-      // photo-post scan + calendar-item generation run — so the Reel
-      // fallback and the regular photo scan never race for the same
-      // unused photos and risk picking one into two different posts.
-      const [reelsSettled, carouselsSettled] = await Promise.allSettled([
-        autoBuildMonthlyVideoReels(agentId, folder.month, alreadyScannedVideoIds, current.reels, targets.reels),
-        autoBuildMonthlyCarousels(agentId, folder.month, targets.carousels),
-      ]);
-      const reelsTotalAfter =
-        reelsSettled.status === "fulfilled" ? reelsSettled.value.totalAfter : current.reels;
-      const photoReelFallbackNeeded = targets.reels - reelsTotalAfter;
-      const postsToScan = photoPostsToScan(current, targets);
-      const fallbackNote = await autoBuildMonthlyPhotoReelFallback(
-        agentId,
-        folder.month,
-        photoReelFallbackNeeded,
-        alreadyScannedPhotoReelIds,
-        reelsTotalAfter,
-      );
-
-      const [scanSettled, calendarSettled] = await Promise.allSettled([
-        postsToScan > 0 ? runLibraryScan(current, postsToScan) : Promise.resolve(null),
-        generateMonthlyBatch({
-          data: { agentId, monthId: folder.id, month: folder.month, useHashtags, useEmojis },
-        }),
-      ]);
-
-      let newestBatchId: string | null = null;
-      const parts: string[] = [];
-
-      if (scanSettled.status === "fulfilled") {
-        newestBatchId = scanSettled.value?.res.batchId ?? newestBatchId;
-        parts.push(scanSettled.value?.note ?? NO_POSTS_TO_SCAN_NOTE);
-      } else {
-        parts.push(
-          `Photo scan for social posts failed: ${scanSettled.reason instanceof Error ? scanSettled.reason.message : String(scanSettled.reason)}`,
-        );
-      }
-
-      if (calendarSettled.status === "fulfilled") {
-        newestBatchId = calendarSettled.value.batchId ?? newestBatchId;
-        parts.push(
-          calendarSettled.value.created > 0
-            ? `Generated ${calendarSettled.value.created} piece${calendarSettled.value.created === 1 ? "" : "s"} from this month's manually-added calendar items and auto emails (The Local Letter, Holiday Greeting, Market Update, News Reaction).`
-            : "Nothing new to generate from this month's manually-added calendar items or auto emails (The Local Letter, Holiday Greeting, Market Update, News Reaction) — add some on the calendar tab, everything already there has already been generated, or see below if something actually failed.",
-        );
-        // Same fix as generateFromList above — see the failures[] comment in
-        // generateMonthlyBatch (marketing.ts).
-        if (calendarSettled.value.failures.length > 0) {
-          parts.push(
-            `${calendarSettled.value.failures.length} item${calendarSettled.value.failures.length === 1 ? "" : "s"} failed to generate: ${calendarSettled.value.failures.join(" | ")}`,
-          );
-        }
-      } else {
-        parts.push(
-          `Generating this month's calendar items failed: ${calendarSettled.reason instanceof Error ? calendarSettled.reason.message : String(calendarSettled.reason)}`,
-        );
-      }
-
-      parts.push(
-        reelsSettled.status === "fulfilled"
-          ? reelsSettled.value.note + fallbackNote
-          : `Reels failed: ${reelsSettled.reason instanceof Error ? reelsSettled.reason.message : String(reelsSettled.reason)}`,
-      );
-      parts.push(
-        carouselsSettled.status === "fulfilled"
-          ? carouselsSettled.value
-          : `Carousels failed: ${carouselsSettled.reason instanceof Error ? carouselsSettled.reason.message : String(carouselsSettled.reason)}`,
-      );
-
-      if (newestBatchId) setLastBatchId(newestBatchId);
-      setScanNote(parts.join(" "));
+      const run = await runWholeMonth(agentId, folder.month, folder.id, { useHashtags, useEmojis });
+      if (run.batchId) setLastBatchId(run.batchId);
+      setScanNote(run.note);
       loadPosts();
     } catch (e) {
       setScanError(e instanceof Error ? e.message : String(e));
@@ -12466,6 +12397,7 @@ function MonthWorkspace({
             </Button>
           </div>
         </div>
+        {scanning && <p className="mt-2 text-xs text-muted-foreground">{KEEP_OPEN_HINT}</p>}
         {scanError && <p className="mt-2 text-xs rounded bg-destructive px-1.5 py-0.5 text-white">{scanError}</p>}
         {scanNote && <p className="mt-2 text-xs text-muted-foreground">{scanNote}</p>}
       </Card>

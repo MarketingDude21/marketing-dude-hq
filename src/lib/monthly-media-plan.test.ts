@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { monthlyMediaPlan, photoPostsToScan, scaledMonthlyTargets, unusedMediaCounts } from "./monthly-media-plan";
+import { isShort, monthShortfall, monthlyMediaPlan, photoPostsToScan, scaledMonthlyTargets, unusedMedia, unusedMediaCounts } from "./monthly-media-plan";
 
 const row = (source: string, content_type = "post") => ({ content_type, metadata: { source } });
 const copies = (source: string, count: number) => Array.from({ length: count }, () => row(source));
@@ -82,5 +82,30 @@ describe("small libraries cut the month in proportion", () => {
   it("counts only media no piece has claimed", () => {
     const media = [{ id: "a", media_type: "photo" }, { id: "b", media_type: "photo" }, { id: "c", media_type: "video" }, { id: "d", media_type: "photo" }];
     expect(unusedMediaCounts(media, [{ media_id: "a" }, { carousel_slides: [{ mediaId: "d" }] }, null])).toEqual({ photos: 1, videos: 1 });
+  });
+});
+
+describe("free library media", () => {
+  it("still offers newer photos when the oldest ones are all claimed", () => {
+    const media = Array.from({ length: 75 }, (_, i) => ({ id: `p${i}`, media_type: "photo" }));
+    const claimed = Array.from({ length: 70 }, (_, i) => ({ media_id: `p${i}` }));
+    const free = unusedMedia(media, claimed);
+    expect(free.photos.map((p) => p.id)).toEqual(["p70", "p71", "p72", "p73", "p74"]);
+    expect(free.claimedPhotos).toBe(70);
+  });
+  it("keeps videos out of the photo list and counts carousel slides as claimed", () => {
+    const media = [{ id: "a", media_type: "photo" }, { id: "b", media_type: "video" }, { id: "c", media_type: "photo" }];
+    const free = unusedMedia(media, [{ carousel_slides: [{ mediaId: "c" }] }]);
+    expect(free.photos.map((p) => p.id)).toEqual(["a"]);
+    expect(free.videos.map((v) => v.id)).toEqual(["b"]);
+  });
+});
+
+describe("month shortfall", () => {
+  it("reports what a month still needs and never a negative number", () => {
+    const missing = monthShortfall({ posts: 7, reels: 4, carousels: 0 }, { posts: 8, reels: 4, carousels: 2 });
+    expect(missing).toEqual({ posts: 1, reels: 0, carousels: 2 });
+    expect(isShort(missing)).toBe(true);
+    expect(isShort(monthShortfall({ posts: 13, reels: 4, carousels: 2 }, { posts: 8, reels: 4, carousels: 2 }))).toBe(false);
   });
 });

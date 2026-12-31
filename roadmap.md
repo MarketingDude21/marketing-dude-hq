@@ -119,3 +119,12 @@
 - [x] Saved edit/approve/delete, text/Word exports and mobile anonymous review verified; 332 tests passed. No live social publishing, billing changes or Sweet Assist draft sent.
 - [x] Production upload: folder-only destination, clear Drive storage instructions; Steve Ray's unchanged folder link verified on desktop/phone. No Drive upload or permissions changes performed.
 - [x] Steve Ray production page (Dec 31): confirm no old images show, only a button to his "Videos" Drive folder; tell Mike which link to share.
+
+## Video Dude (draft: phone teleprompter)
+- [x] Teleprompter record, resumable upload, order, team Orders page and "Your videos" on the review link (checked in the browser)
+- [x] "Video Creator" menu item on desktop and phone tiles, opening "Video Dude" at /video
+- [x] Video Dude: scripts with Record, new script writer, orders with status, approved finished videos
+- [x] Video script tab moved out of Content Creator; Video Scripts list moved out of the monthly content list
+- [ ] Editor notification email: waits on an email service being chosen (hook: notifyEditorOfNewOrder)
+- [ ] Automatic deletion of raw takes after 90 days: not built, by request
+- [ ] Check the teleprompter on a real iPhone and Android phone (only desktop Chromium with a simulated camera was tested)

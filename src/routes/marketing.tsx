@@ -15,6 +15,7 @@ import { CAROUSEL_ASPECT, coverCrop } from "@/lib/carousel-frame";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { createFileRoute, Link } from "@tanstack/react-router";
+import { CONTENT_CREATOR_TABS, shownInContentCreator, shownInMonthlyList } from "@/lib/creator-tabs";
 import { AppShell, useOnboardingProgressContext } from "@/components/AppShell";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { supabase } from "@/integrations/supabase/client";
@@ -208,7 +209,7 @@ export function ApprovalDot({ status }: { status: "red" | "green" | undefined })
   );
 }
 
-type Post = {
+export type Post = {
   id: string;
   content: string;
   content_type: string;
@@ -1860,7 +1861,8 @@ export function PostsTab({ agentId }: { agentId: string; isAdmin: boolean }) {
   // Only this tab's own one-off content (see BATCH_SOURCES/comment above) —
   // a calendar batch's posts, or ones added via the other tab's photo scan,
   // never show here now, only on "Generate My Monthly Content Calendar".
-  const ownPosts = (posts ?? []).filter((p) => !BATCH_SOURCES.has(p.metadata?.source ?? ""));
+  // Saved video scripts live in Video Dude (/video), not here.
+  const ownPosts = (posts ?? []).filter((p) => !BATCH_SOURCES.has(p.metadata?.source ?? "") && shownInContentCreator(p));
   const pendingCount = ownPosts.filter((p) => p.status !== "approved").length;
 
   return (
@@ -2611,16 +2613,19 @@ function CarouselCreatorPanel({ agentId, onSaved }: { agentId: string; onSaved: 
   );
 }
 
-function ChatHub({
+export function ChatHub({
   agentId,
   driveFolderId,
   onSavedPost,
+  only,
 }: {
   agentId: string;
   driveFolderId: string | null;
   onSavedPost: () => void;
+  // Video Dude shows just the video script writer: no tab strip, one thread.
+  only?: "video_script";
 }) {
-  const [mode, setMode] = useState<ChatMode>("photo_scan");
+  const [mode, setMode] = useState<ChatMode>(only ?? "photo_scan");
   const [messages, setMessages] = useState<ChatMessageRow[] | null>(null);
   const [draft, setDraft] = useState("");
   const [sending, setSending] = useState(false);
@@ -2886,11 +2891,23 @@ function ChatHub({
     <Card>
       {/* Renamed 2026-09-23 per Mike: "instead of Your Marketing Dude should
           say What Kind Of Content Do You Want To Create?" */}
-      <h3 className="font-display text-sm font-semibold">What Kind Of Content Do You Want To Create?</h3>
-      <p className="mt-1 text-xs text-muted-foreground">
-        Make one piece at a time, written in your voice. Pick a tab, then pick the photo or video you want it built
-        from. Everything here is a draft until you save it as a post.
-      </p>
+      {only ? (
+        <>
+          <h3 className="font-display text-base font-semibold">Create a new video script</h3>
+          <p className="mt-1 text-sm text-muted-foreground">
+            Say what the video is about and get a script written in your voice. Save it and it joins your scripts above,
+            ready to record.
+          </p>
+        </>
+      ) : (
+        <>
+          <h3 className="font-display text-sm font-semibold">What Kind Of Content Do You Want To Create?</h3>
+          <p className="mt-1 text-xs text-muted-foreground">
+            Make one piece at a time, written in your voice. Pick a tab, then pick the photo or video you want it built
+            from. Everything here is a draft until you save it as a post.
+          </p>
+        </>
+      )}
 
       {/* REDESIGNED 2026-11-15 per Mike, off a screenshot of this wrapping
           into several uneven pill rows on mobile: "The buttons and options
@@ -2903,6 +2920,8 @@ function ChatHub({
           swipe instead of wrap) on every breakpoint, with "Clear thread"
           moved to its own tidy row underneath instead of competing for
           space with the tabs. */}
+      {!only && (
+      <>
       <div
         role="tablist"
         aria-label="Content type"
@@ -2911,7 +2930,8 @@ function ChatHub({
       >
         {/* Media-first tabs lead; Idea Factory sits last as the least used
             (Mike 2026-12-13). Carousel is its own panel, not a chat thread. */}
-        {(["photo_scan", "reels", "carousel", "email", "video_script", "post"] as const).map((m) => {
+        {/* Video scripts moved to Video Dude (/video); see creator-tabs.ts. */}
+        {CONTENT_CREATOR_TABS.map((m) => {
           const active = m === "carousel" ? showCarousel : !showCarousel && mode === m;
           return (
             <button
@@ -2936,6 +2956,8 @@ function ChatHub({
         })}
       </div>
       <p className="mt-3 text-sm text-muted-foreground">{CHAT_MODE_HINTS[showCarousel ? "carousel" : mode]}</p>
+      </>
+      )}
 
       {showCarousel ? (
         <CarouselCreatorPanel agentId={agentId} onSaved={onSavedPost} />
@@ -4245,7 +4267,7 @@ function ReelPhotosPanel({
   );
 }
 
-function PostCard({
+export function PostCard({
   post,
   agentId,
   driveFolderId,
@@ -5564,6 +5586,17 @@ function PostCard({
             <Button variant="secondary" onClick={() => setDeleteArmed(false)}>
               Cancel
             </Button>
+          )}
+          {/* Phone teleprompter: read this script on camera and send the
+              takes to the video editor (see routes/record.tsx). */}
+          {post.content_type === "video" && (
+            <Link
+              to="/record"
+              search={{ post: post.id }}
+              className="rounded-full border border-border bg-glass px-5 py-2 text-sm font-semibold transition-all hover:bg-secondary"
+            >
+              🎥 Record
+            </Link>
           )}
         </div>
 
@@ -12361,7 +12394,29 @@ function MonthWorkspace({
         )}
       </Card>
 
-      {CATEGORY_ORDER.map((cat) => {
+      {/* Video scripts are still written with the month and still count in
+          Approve All and the download; they are read, edited and recorded in
+          Video Dude instead of being listed here. */}
+      {(() => {
+        const scripts = batchPosts.filter((p) => categorizePost(p) === "video").length;
+        if (!scripts) return null;
+        return (
+          <Link
+            to="/video"
+            className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3 rounded-2xl border border-border bg-glass px-5 py-4 transition-colors hover:bg-secondary"
+          >
+            <span className="min-w-0 text-sm">
+              <span className="font-semibold">
+                🎬 {scripts} video script{scripts === 1 ? "" : "s"} for this month
+              </span>
+              <span className="block text-xs text-muted-foreground">Read, edit and record them in Video Creator.</span>
+            </span>
+            <span className="shrink-0 text-sm font-semibold text-primary">Open Video Creator →</span>
+          </Link>
+        );
+      })()}
+
+      {CATEGORY_ORDER.filter(shownInMonthlyList).map((cat) => {
         const group = batchPosts.filter((p) => categorizePost(p) === cat);
         if (!group.length) return null;
         return (

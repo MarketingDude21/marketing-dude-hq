@@ -37,6 +37,9 @@
 @theme {
   --font-display: "Space Grotesk", sans-serif;
   --font-sans: "Inter", sans-serif;
+  /* Teleprompter record screen: navy band, steel blue accents, white words. */
+  --color-tp-navy: #0b1f3a;
+  --color-tp-steel: #5b8fc4;
 }
 
 :root {

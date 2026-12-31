@@ -15,13 +15,17 @@ import { Route as DatabaseRouteImport } from './routes/database'
 import { Route as LoginRouteImport } from './routes/login'
 import { Route as MarketingRouteImport } from './routes/marketing'
 import { Route as MediaRouteImport } from './routes/media'
+import { Route as OrdersRouteImport } from './routes/orders'
 import { Route as PostsRouteImport } from './routes/posts'
+import { Route as RecordRouteImport } from './routes/record'
 import { Route as ResetPasswordRouteImport } from './routes/reset-password'
 import { Route as StartHereRouteImport } from './routes/start-here'
 import { Route as SweetAssistRouteImport } from './routes/sweet-assist'
+import { Route as VideoRouteImport } from './routes/video'
 import { Route as VoiceRouteImport } from './routes/voice'
 import { Route as MediaUploadTokenRouteImport } from './routes/media-upload.$token'
 import { Route as ReviewTokenRouteImport } from './routes/review.$token'
+import { Route as ReviewTokenRecordRouteImport } from './routes/review.$token_.record'
 import { Route as ApiPublicShotstackCallbackRouteImport } from './routes/api/public/shotstack/callback'
 import { Route as ApiPublicSsoExchangeRouteImport } from './routes/api/public/sso/exchange'
 
@@ -55,9 +59,19 @@ const MediaRoute = MediaRouteImport.update({
   path: '/media',
   getParentRoute: () => rootRouteImport,
 } as any)
+const OrdersRoute = OrdersRouteImport.update({
+  id: '/orders',
+  path: '/orders',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const PostsRoute = PostsRouteImport.update({
   id: '/posts',
   path: '/posts',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const RecordRoute = RecordRouteImport.update({
+  id: '/record',
+  path: '/record',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ResetPasswordRoute = ResetPasswordRouteImport.update({
@@ -75,6 +89,11 @@ const SweetAssistRoute = SweetAssistRouteImport.update({
   path: '/sweet-assist',
   getParentRoute: () => rootRouteImport,
 } as any)
+const VideoRoute = VideoRouteImport.update({
+  id: '/video',
+  path: '/video',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const VoiceRoute = VoiceRouteImport.update({
   id: '/voice',
   path: '/voice',
@@ -88,6 +107,11 @@ const MediaUploadTokenRoute = MediaUploadTokenRouteImport.update({
 const ReviewTokenRoute = ReviewTokenRouteImport.update({
   id: '/review/$token',
   path: '/review/$token',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ReviewTokenRecordRoute = ReviewTokenRecordRouteImport.update({
+  id: '/review/$token_/record',
+  path: '/review/$token/record',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ApiPublicShotstackCallbackRoute =
@@ -109,13 +133,17 @@ export interface FileRoutesByFullPath {
   '/login': typeof LoginRoute
   '/marketing': typeof MarketingRoute
   '/media': typeof MediaRoute
+  '/orders': typeof OrdersRoute
   '/posts': typeof PostsRoute
+  '/record': typeof RecordRoute
   '/reset-password': typeof ResetPasswordRoute
   '/start-here': typeof StartHereRoute
   '/sweet-assist': typeof SweetAssistRoute
+  '/video': typeof VideoRoute
   '/voice': typeof VoiceRoute
   '/media-upload/$token': typeof MediaUploadTokenRoute
   '/review/$token': typeof ReviewTokenRoute
+  '/review/$token/record': typeof ReviewTokenRecordRoute
   '/api/public/shotstack/callback': typeof ApiPublicShotstackCallbackRoute
   '/api/public/sso/exchange': typeof ApiPublicSsoExchangeRoute
 }
@@ -126,13 +154,17 @@ export interface FileRoutesByTo {
   '/login': typeof LoginRoute
   '/marketing': typeof MarketingRoute
   '/media': typeof MediaRoute
+  '/orders': typeof OrdersRoute
   '/posts': typeof PostsRoute
+  '/record': typeof RecordRoute
   '/reset-password': typeof ResetPasswordRoute
   '/start-here': typeof StartHereRoute
   '/sweet-assist': typeof SweetAssistRoute
+  '/video': typeof VideoRoute
   '/voice': typeof VoiceRoute
   '/media-upload/$token': typeof MediaUploadTokenRoute
   '/review/$token': typeof ReviewTokenRoute
+  '/review/$token/record': typeof ReviewTokenRecordRoute
   '/api/public/shotstack/callback': typeof ApiPublicShotstackCallbackRoute
   '/api/public/sso/exchange': typeof ApiPublicSsoExchangeRoute
 }
@@ -144,13 +176,17 @@ export interface FileRoutesById {
   '/login': typeof LoginRoute
   '/marketing': typeof MarketingRoute
   '/media': typeof MediaRoute
+  '/orders': typeof OrdersRoute
   '/posts': typeof PostsRoute
+  '/record': typeof RecordRoute
   '/reset-password': typeof ResetPasswordRoute
   '/start-here': typeof StartHereRoute
   '/sweet-assist': typeof SweetAssistRoute
+  '/video': typeof VideoRoute
   '/voice': typeof VoiceRoute
   '/media-upload/$token': typeof MediaUploadTokenRoute
   '/review/$token': typeof ReviewTokenRoute
+  '/review/$token_/record': typeof ReviewTokenRecordRoute
   '/api/public/shotstack/callback': typeof ApiPublicShotstackCallbackRoute
   '/api/public/sso/exchange': typeof ApiPublicSsoExchangeRoute
 }
@@ -163,13 +199,17 @@ export interface FileRouteTypes {
     | '/login'
     | '/marketing'
     | '/media'
+    | '/orders'
     | '/posts'
+    | '/record'
     | '/reset-password'
     | '/start-here'
     | '/sweet-assist'
+    | '/video'
     | '/voice'
     | '/media-upload/$token'
     | '/review/$token'
+    | '/review/$token/record'
     | '/api/public/shotstack/callback'
     | '/api/public/sso/exchange'
   fileRoutesByTo: FileRoutesByTo
@@ -180,13 +220,17 @@ export interface FileRouteTypes {
     | '/login'
     | '/marketing'
     | '/media'
+    | '/orders'
     | '/posts'
+    | '/record'
     | '/reset-password'
     | '/start-here'
     | '/sweet-assist'
+    | '/video'
     | '/voice'
     | '/media-upload/$token'
     | '/review/$token'
+    | '/review/$token/record'
     | '/api/public/shotstack/callback'
     | '/api/public/sso/exchange'
   id:
@@ -197,13 +241,17 @@ export interface FileRouteTypes {
     | '/login'
     | '/marketing'
     | '/media'
+    | '/orders'
     | '/posts'
+    | '/record'
     | '/reset-password'
     | '/start-here'
     | '/sweet-assist'
+    | '/video'
     | '/voice'
     | '/media-upload/$token'
     | '/review/$token'
+    | '/review/$token_/record'
     | '/api/public/shotstack/callback'
     | '/api/public/sso/exchange'
   fileRoutesById: FileRoutesById
@@ -215,13 +263,17 @@ export interface RootRouteChildren {
   LoginRoute: typeof LoginRoute
   MarketingRoute: typeof MarketingRoute
   MediaRoute: typeof MediaRoute
+  OrdersRoute: typeof OrdersRoute
   PostsRoute: typeof PostsRoute
+  RecordRoute: typeof RecordRoute
   ResetPasswordRoute: typeof ResetPasswordRoute
   StartHereRoute: typeof StartHereRoute
   SweetAssistRoute: typeof SweetAssistRoute
+  VideoRoute: typeof VideoRoute
   VoiceRoute: typeof VoiceRoute
   MediaUploadTokenRoute: typeof MediaUploadTokenRoute
   ReviewTokenRoute: typeof ReviewTokenRoute
+  ReviewTokenRecordRoute: typeof ReviewTokenRecordRoute
   ApiPublicShotstackCallbackRoute: typeof ApiPublicShotstackCallbackRoute
   ApiPublicSsoExchangeRoute: typeof ApiPublicSsoExchangeRoute
 }
@@ -270,11 +322,25 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof MediaRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/orders': {
+      id: '/orders'
+      path: '/orders'
+      fullPath: '/orders'
+      preLoaderRoute: typeof OrdersRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/posts': {
       id: '/posts'
       path: '/posts'
       fullPath: '/posts'
       preLoaderRoute: typeof PostsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/record': {
+      id: '/record'
+      path: '/record'
+      fullPath: '/record'
+      preLoaderRoute: typeof RecordRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/reset-password': {
@@ -298,6 +364,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof SweetAssistRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/video': {
+      id: '/video'
+      path: '/video'
+      fullPath: '/video'
+      preLoaderRoute: typeof VideoRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/voice': {
       id: '/voice'
       path: '/voice'
@@ -317,6 +390,13 @@ declare module '@tanstack/react-router' {
       path: '/review/$token'
       fullPath: '/review/$token'
       preLoaderRoute: typeof ReviewTokenRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/review/$token_/record': {
+      id: '/review/$token_/record'
+      path: '/review/$token/record'
+      fullPath: '/review/$token/record'
+      preLoaderRoute: typeof ReviewTokenRecordRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/api/public/shotstack/callback': {
@@ -343,13 +423,17 @@ const rootRouteChildren: RootRouteChildren = {
   LoginRoute: LoginRoute,
   MarketingRoute: MarketingRoute,
   MediaRoute: MediaRoute,
+  OrdersRoute: OrdersRoute,
   PostsRoute: PostsRoute,
+  RecordRoute: RecordRoute,
   ResetPasswordRoute: ResetPasswordRoute,
   StartHereRoute: StartHereRoute,
   SweetAssistRoute: SweetAssistRoute,
+  VideoRoute: VideoRoute,
   VoiceRoute: VoiceRoute,
   MediaUploadTokenRoute: MediaUploadTokenRoute,
   ReviewTokenRoute: ReviewTokenRoute,
+  ReviewTokenRecordRoute: ReviewTokenRecordRoute,
   ApiPublicShotstackCallbackRoute: ApiPublicShotstackCallbackRoute,
   ApiPublicSsoExchangeRoute: ApiPublicSsoExchangeRoute,
 }

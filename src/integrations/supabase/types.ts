@@ -7,11 +7,6 @@ export type Json =
   | Json[]
 
 export type Database = {
-  // Allows to automatically instantiate createClient with right options
-  // instead of createClient<Database, { PostgrestVersion: 'XX' }>(URL, KEY)
-  __InternalSupabase: {
-    PostgrestVersion: "14.17"
-  }
   public: {
     Tables: {
       admin_allowlist: {
@@ -19,7 +14,6 @@ export type Database = {
           created_at: string
           email: string
         }
-        ComputedFields: never
         Insert: {
           created_at?: string
           email: string
@@ -36,17 +30,16 @@ export type Database = {
           content: string
           created_at: string
           id: string
-          metadata: NonNullable<Json>
+          metadata: Json
           mode: string
           role: string
         }
-        ComputedFields: never
         Insert: {
           agent_id: string
           content: string
           created_at?: string
           id?: string
-          metadata?: NonNullable<Json>
+          metadata?: Json
           mode?: string
           role?: string
         }
@@ -55,7 +48,7 @@ export type Database = {
           content?: string
           created_at?: string
           id?: string
-          metadata?: NonNullable<Json>
+          metadata?: Json
           mode?: string
           role?: string
         }
@@ -77,7 +70,6 @@ export type Database = {
           used_at: string
           used_in_post_id: string | null
         }
-        ComputedFields: never
         Insert: {
           agent_id: string
           drive_file_id: string
@@ -127,7 +119,6 @@ export type Database = {
           used_at: string | null
           used_in_post_id: string | null
         }
-        ComputedFields: never
         Insert: {
           agent_id: string
           caption?: string | null
@@ -183,7 +174,7 @@ export type Database = {
         Row: {
           brokerage: string | null
           challenge_started_at: string | null
-          content_folders: NonNullable<Json>
+          content_folders: Json
           created_at: string
           drive_folder_id: string | null
           email: string | null
@@ -193,7 +184,7 @@ export type Database = {
           logo_url: string | null
           market_area: string | null
           media_upload_token: string | null
-          metadata: NonNullable<Json>
+          metadata: Json
           onboarding_legacy: boolean
           phone: string | null
           photo_source: string
@@ -205,15 +196,14 @@ export type Database = {
           subscription_plan: string
           subscription_status: string
           updated_at: string
-          voice_answers: NonNullable<Json>
+          voice_answers: Json
           voice_summary: string | null
           website: string | null
         }
-        ComputedFields: never
         Insert: {
           brokerage?: string | null
           challenge_started_at?: string | null
-          content_folders?: NonNullable<Json>
+          content_folders?: Json
           created_at?: string
           drive_folder_id?: string | null
           email?: string | null
@@ -223,7 +213,7 @@ export type Database = {
           logo_url?: string | null
           market_area?: string | null
           media_upload_token?: string | null
-          metadata?: NonNullable<Json>
+          metadata?: Json
           onboarding_legacy?: boolean
           phone?: string | null
           photo_source?: string
@@ -235,14 +225,14 @@ export type Database = {
           subscription_plan?: string
           subscription_status?: string
           updated_at?: string
-          voice_answers?: NonNullable<Json>
+          voice_answers?: Json
           voice_summary?: string | null
           website?: string | null
         }
         Update: {
           brokerage?: string | null
           challenge_started_at?: string | null
-          content_folders?: NonNullable<Json>
+          content_folders?: Json
           created_at?: string
           drive_folder_id?: string | null
           email?: string | null
@@ -252,7 +242,7 @@ export type Database = {
           logo_url?: string | null
           market_area?: string | null
           media_upload_token?: string | null
-          metadata?: NonNullable<Json>
+          metadata?: Json
           onboarding_legacy?: boolean
           phone?: string | null
           photo_source?: string
@@ -264,7 +254,7 @@ export type Database = {
           subscription_plan?: string
           subscription_status?: string
           updated_at?: string
-          voice_answers?: NonNullable<Json>
+          voice_answers?: Json
           voice_summary?: string | null
           website?: string | null
         }
@@ -280,7 +270,6 @@ export type Database = {
           sort_order: number
           title: string
         }
-        ComputedFields: never
         Insert: {
           created_at?: string
           doc_type: string
@@ -316,7 +305,6 @@ export type Database = {
           id: string
           month: string
         }
-        ComputedFields: never
         Insert: {
           archived?: boolean
           created_at?: string
@@ -341,7 +329,6 @@ export type Database = {
           rating: string | null
           updated_at: string
         }
-        ComputedFields: never
         Insert: {
           agent_id: string
           created_at?: string
@@ -385,7 +372,7 @@ export type Database = {
           content_type: string
           created_at: string
           id: string
-          metadata: NonNullable<Json>
+          metadata: Json
           month: string | null
           platform: string | null
           scheduled_for: string | null
@@ -393,7 +380,6 @@ export type Database = {
           title: string | null
           updated_at: string
         }
-        ComputedFields: never
         Insert: {
           agent_id: string
           archived?: boolean
@@ -401,7 +387,7 @@ export type Database = {
           content_type?: string
           created_at?: string
           id?: string
-          metadata?: NonNullable<Json>
+          metadata?: Json
           month?: string | null
           platform?: string | null
           scheduled_for?: string | null
@@ -416,7 +402,7 @@ export type Database = {
           content_type?: string
           created_at?: string
           id?: string
-          metadata?: NonNullable<Json>
+          metadata?: Json
           month?: string | null
           platform?: string | null
           scheduled_for?: string | null
@@ -451,7 +437,6 @@ export type Database = {
           targets: Json | null
           unused_after: Json | null
         }
-        ComputedFields: never
         Insert: {
           after_counts?: Json | null
           agent_id: string
@@ -494,6 +479,200 @@ export type Database = {
           },
         ]
       }
+      order_files: {
+        Row: {
+          agent_id: string
+          created_at: string
+          device_info: string | null
+          duration_seconds: number | null
+          height: number | null
+          id: string
+          kind: string
+          mime_type: string | null
+          order_id: string | null
+          orientation: string | null
+          selected: boolean
+          size_bytes: number | null
+          source_post_id: string | null
+          storage_bucket: string
+          storage_path: string
+          submission_id: string | null
+          take_number: number | null
+          upload_status: string
+          uploaded_at: string | null
+          width: number | null
+        }
+        Insert: {
+          agent_id: string
+          created_at?: string
+          device_info?: string | null
+          duration_seconds?: number | null
+          height?: number | null
+          id?: string
+          kind?: string
+          mime_type?: string | null
+          order_id?: string | null
+          orientation?: string | null
+          selected?: boolean
+          size_bytes?: number | null
+          source_post_id?: string | null
+          storage_bucket?: string
+          storage_path: string
+          submission_id?: string | null
+          take_number?: number | null
+          upload_status?: string
+          uploaded_at?: string | null
+          width?: number | null
+        }
+        Update: {
+          agent_id?: string
+          created_at?: string
+          device_info?: string | null
+          duration_seconds?: number | null
+          height?: number | null
+          id?: string
+          kind?: string
+          mime_type?: string | null
+          order_id?: string | null
+          orientation?: string | null
+          selected?: boolean
+          size_bytes?: number | null
+          source_post_id?: string | null
+          storage_bucket?: string
+          storage_path?: string
+          submission_id?: string | null
+          take_number?: number | null
+          upload_status?: string
+          uploaded_at?: string | null
+          width?: number | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "order_files_agent_id_fkey"
+            columns: ["agent_id"]
+            isOneToOne: false
+            referencedRelation: "agents"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "order_files_order_id_fkey"
+            columns: ["order_id"]
+            isOneToOne: false
+            referencedRelation: "orders"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "order_files_source_post_id_fkey"
+            columns: ["source_post_id"]
+            isOneToOne: false
+            referencedRelation: "generated_posts"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      orders: {
+        Row: {
+          agent_id: string
+          approved_at: string | null
+          client_notes: string | null
+          created_at: string
+          delivered_at: string | null
+          delivered_post_id: string | null
+          dude: string
+          due_at: string | null
+          editor_notes: string | null
+          id: string
+          job_type: string
+          notified_at: string | null
+          notify_error: string | null
+          order_number: number
+          payment_status: string
+          price_cents: number | null
+          source: string
+          source_post_id: string | null
+          started_at: string | null
+          status: string
+          stripe_payment_id: string | null
+          submission_id: string
+          tier: string
+          updated_at: string
+        }
+        Insert: {
+          agent_id: string
+          approved_at?: string | null
+          client_notes?: string | null
+          created_at?: string
+          delivered_at?: string | null
+          delivered_post_id?: string | null
+          dude?: string
+          due_at?: string | null
+          editor_notes?: string | null
+          id?: string
+          job_type?: string
+          notified_at?: string | null
+          notify_error?: string | null
+          order_number?: number
+          payment_status?: string
+          price_cents?: number | null
+          source?: string
+          source_post_id?: string | null
+          started_at?: string | null
+          status?: string
+          stripe_payment_id?: string | null
+          submission_id: string
+          tier?: string
+          updated_at?: string
+        }
+        Update: {
+          agent_id?: string
+          approved_at?: string | null
+          client_notes?: string | null
+          created_at?: string
+          delivered_at?: string | null
+          delivered_post_id?: string | null
+          dude?: string
+          due_at?: string | null
+          editor_notes?: string | null
+          id?: string
+          job_type?: string
+          notified_at?: string | null
+          notify_error?: string | null
+          order_number?: number
+          payment_status?: string
+          price_cents?: number | null
+          source?: string
+          source_post_id?: string | null
+          started_at?: string | null
+          status?: string
+          stripe_payment_id?: string | null
+          submission_id?: string
+          tier?: string
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "orders_agent_id_fkey"
+            columns: ["agent_id"]
+            isOneToOne: false
+            referencedRelation: "agents"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "orders_delivered_post_id_fkey"
+            columns: ["delivered_post_id"]
+            isOneToOne: false
+            referencedRelation: "generated_posts"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "orders_source_post_id_fkey"
+            columns: ["source_post_id"]
+            isOneToOne: false
+            referencedRelation: "generated_posts"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       real_estate_idea_bank: {
         Row: {
           agent_guide: string
@@ -513,7 +692,6 @@ export type Database = {
           source_folder: string | null
           source_title: string | null
         }
-        ComputedFields: never
         Insert: {
           agent_guide: string
           audiences: string[]
@@ -569,7 +747,6 @@ export type Database = {
           target: Json | null
           updated_at: string
         }
-        ComputedFields: never
         Insert: {
           agent_id: string
           attached?: boolean
@@ -617,7 +794,6 @@ export type Database = {
           created_at: string
           nonce: string
         }
-        ComputedFields: never
         Insert: {
           created_at?: string
           nonce: string
@@ -634,7 +810,6 @@ export type Database = {
           count: number
           window_start: string
         }
-        ComputedFields: never
         Insert: {
           bucket: string
           count?: number
@@ -654,7 +829,6 @@ export type Database = {
           role: Database["public"]["Enums"]["app_role"]
           user_id: string
         }
-        ComputedFields: never
         Insert: {
           created_at?: string
           id?: string
@@ -827,3 +1001,4 @@ export const Constants = {
     },
   },
 } as const
+

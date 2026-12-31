@@ -1,7 +1,7 @@
 import { Link, Outlet, useNavigate } from "@tanstack/react-router";
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 import { useAuth } from "@/hooks/useAuth";
-import { Sparkles, Calendar, MessagesSquare, Image, UserCircle, Lock, ListChecks } from "lucide-react";
+import { Sparkles, Calendar, MessagesSquare, Image, UserCircle, Lock, ListChecks, Video } from "lucide-react";
 import { getMarketingAccess, getOnboardingProgress, type OnboardingProgress } from "@/lib/marketing";
 import { ACCESS_PLANS, accountLockMessage, type AccountAccess } from "@/lib/account-access";
 // Real logo asset (2026-09-23) — restores Mike's actual white "Your
@@ -70,6 +70,9 @@ const NAV = [
     Icon: MessagesSquare,
     requiresStep: "step2Photos" as const,
   },
+  // Video Creator opens "Video Dude": scripts, teleprompter, orders and
+  // finished videos. Same unlock rule as Content Creator.
+  { to: "/video", label: "Video Creator", exact: false, Icon: Video, requiresStep: "step2Photos" as const },
   { to: "/media", label: "Upload Photos/Videos", exact: false, Icon: Image, requiresStep: "step1Brand" as const },
   { to: "/start-here", label: "Start Here", exact: false, Icon: ListChecks, requiresStep: null },
   { to: "/account", label: "Account", exact: false, Icon: UserCircle, requiresStep: null },
@@ -117,6 +120,8 @@ type OnboardingContextValue = {
   ready: boolean;
   account: AccountAccess | null;
   verificationError?: string;
+  // Team members get the Orders link (video edit orders).
+  isAdmin?: boolean;
 };
 const UNLOCKED_CONTEXT: OnboardingContextValue = { agentId: null, progress: UNLOCKED_PROGRESS, ready: false, account: null };
 const UNLOCKED_READY: OnboardingContextValue = { ...UNLOCKED_CONTEXT, ready: true };
@@ -135,7 +140,7 @@ function useOnboardingProgressFetch(retry: number): OnboardingContextValue {
     getMarketingAccess()
       .then(async (access) => {
         if (access.role !== "agent") {
-          if (!cancelled) setState(UNLOCKED_READY);
+          if (!cancelled) setState(access.role === "admin" ? { ...UNLOCKED_READY, isAdmin: true } : UNLOCKED_READY);
           return;
         }
         if (access.account.locked) {
@@ -304,7 +309,7 @@ export function AppShell({ children, allowLocked = false }: { children?: ReactNo
                   key={item.to}
                   title={LOCK_TITLE[item.requiresStep]}
                   aria-disabled="true"
-                  className="flex cursor-not-allowed items-center gap-1.5 rounded-full px-4 py-1.5 text-sm text-muted-foreground/40"
+                  className="flex cursor-not-allowed items-center gap-1.5 rounded-full px-3 py-1.5 text-sm xl:whitespace-nowrap text-muted-foreground/40"
                 >
                   <Lock className="size-3" />
                   {item.label}
@@ -315,22 +320,33 @@ export function AppShell({ children, allowLocked = false }: { children?: ReactNo
                   to={item.to}
                   activeOptions={{ exact: item.exact }}
                   activeProps={{
-                    className: "rounded-full bg-secondary px-4 py-1.5 text-sm font-medium text-foreground",
+                    className: "rounded-full bg-secondary px-3 py-1.5 text-sm xl:whitespace-nowrap font-medium text-foreground",
                   }}
                   inactiveProps={{
                     className:
-                      "rounded-full px-4 py-1.5 text-sm text-muted-foreground transition-colors hover:text-foreground",
+                      "rounded-full px-3 py-1.5 text-sm xl:whitespace-nowrap text-muted-foreground transition-colors hover:text-foreground",
                   }}
                 >
                   {item.label}
                 </Link>
               ),
             )}
+            {onboardingCtx.isAdmin && (
+              <Link
+                to="/orders"
+                activeProps={{ className: "rounded-full bg-secondary px-3 py-1.5 text-sm xl:whitespace-nowrap font-medium text-foreground" }}
+                inactiveProps={{
+                  className: "rounded-full px-3 py-1.5 text-sm xl:whitespace-nowrap text-muted-foreground transition-colors hover:text-foreground",
+                }}
+              >
+                Orders
+              </Link>
+            )}
           </nav>
           <div className="flex items-center gap-3">
             {user ? (
               <>
-                <span className="hidden text-sm text-muted-foreground sm:inline">{user.email}</span>
+                <span className="hidden max-w-44 truncate text-sm text-muted-foreground sm:inline" title={user.email ?? undefined}>{user.email}</span>
                 <button
                   onClick={async () => {
                     await signOut();

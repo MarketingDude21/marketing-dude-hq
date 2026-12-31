@@ -14,12 +14,12 @@ export const Route = createFileRoute("/posts")({
       { title: "Content Creator — Your Marketing Dude" },
       {
         name: "description",
-        content: "Draft and save one social post, email, video script, or photo scan at a time, in your voice.",
+        content: "Draft and save one social post, Reel, carousel, email, or photo scan at a time, in your voice.",
       },
       { property: "og:title", content: "Content Creator — Your Marketing Dude" },
       {
         property: "og:description",
-        content: "Draft and save one social post, email, video script, or photo scan at a time, in your voice.",
+        content: "Draft and save one social post, Reel, carousel, email, or photo scan at a time, in your voice.",
       },
       { property: "og:type", content: "website" },
       { name: "twitter:card", content: "summary_large_image" },
@@ -43,7 +43,7 @@ function PostsPage() {
   return (
     <AgentScopedPage
       title="Content Creator"
-      tagline="Draft and save one post, email, or script at a time, in your voice."
+      tagline="Draft and save one post, Reel, carousel, or email at a time, in your voice."
     >
       {({ agentId, isAdmin }) => (
         <OnboardingGate agentId={agentId} isAdmin={isAdmin}>

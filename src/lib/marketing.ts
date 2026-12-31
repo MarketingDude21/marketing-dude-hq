@@ -784,7 +784,7 @@ export type PostRow = {
 
 export const listMarketingPosts = createServerFn({ method: "GET" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((data: { agentId: string; month?: string; archivedOnly?: boolean }) => data)
+  .inputValidator((data: { agentId: string; month?: string; archivedOnly?: boolean; contentType?: string }) => data)
   .handler(async ({ data, context }): Promise<PostRow[]> => {
     const email = (context.claims as { email?: string } | undefined)?.email;
     await requireAgentAccess(context.userId, email, data.agentId);
@@ -834,6 +834,8 @@ export const listMarketingPosts = createServerFn({ method: "GET" })
       .order("created_at", { ascending: true })
       .order("id", { ascending: true });
     if (data.month) query = query.eq("month", data.month);
+    // Video Dude lists only the video scripts, across every month.
+    if (data.contentType) query = query.eq("content_type", data.contentType);
     const { data: posts, error } = await query;
     if (error) throw new Error(supabaseErrorMessage(error, "Something went wrong saving this."));
     return (posts ?? []) as unknown as PostRow[];
@@ -2723,7 +2725,7 @@ export const updatePublicMedia = createServerFn({ method: "POST" })
 // other agent. Full editing stays behind login.
 // ============================================================================
 
-async function resolveAgentIdFromReviewToken(token: string): Promise<{ agentId: string; agentName: string }> {
+export async function resolveAgentIdFromReviewToken(token: string): Promise<{ agentId: string; agentName: string }> {
   const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
   const { data: agent, error } = await supabaseAdmin
     .from("agents")

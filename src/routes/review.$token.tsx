@@ -5,7 +5,8 @@ import { EmailPhotoCredit } from "@/components/EmailPhotoCredit";
 import { LocalPhotoSearch } from "@/components/LocalPhotoSearch";
 import type { LocalPhoto } from "@/lib/local-letter-photos";
 import { useEffect, useRef, useState } from "react";
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, Link } from "@tanstack/react-router";
+import { ClientVideos } from "@/components/teleprompter/ClientVideos";
 import { useServerFn } from "@tanstack/react-start";
 import { useMutation } from "@tanstack/react-query";
 import { SocialPostPerformancePanel } from "@/components/SocialPostPerformance";
@@ -2150,6 +2151,17 @@ function PublicPostCard({
           >
             {editorOpen ? "Close" : "Edit / Feedback"}
           </Button>
+          {/* Phone teleprompter for this script (review.$token_.record.tsx). */}
+          {post.content_type === "video" && (
+            <Link
+              to="/review/$token/record"
+              params={{ token }}
+              search={{ post: post.id }}
+              className="rounded-full border border-border bg-glass px-5 py-2 text-sm font-semibold transition-all hover:bg-secondary"
+            >
+              🎥 Record
+            </Link>
+          )}
         </div>
 
         {editorOpen && (
@@ -2335,6 +2347,10 @@ function PublicReviewPage() {
               Hey <span className="font-semibold text-foreground">{agentName}</span> — take a look below. Approve what
               sounds like you, edit it directly, or tell us what to change. No account needed.
             </p>
+
+            {/* Finished video edits an admin approved for this client. Shows
+                nothing until there is one. */}
+            <ClientVideos token={token} />
 
             {months && months.length > 1 && (
               <div className="mt-4 flex items-center gap-2">

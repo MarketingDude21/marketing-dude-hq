@@ -51,3 +51,4 @@
 - Owner rules: writing-rules.ts via writeText; never restated in prompts.
 - Piece jobs: tieInInstruction, post-purposes.ts, social-strategy.ts.
 - Prompts carry the verbatim interview (interviewVoiceBlock); edits: editLessonNote.
+- Google Drive is a link out only: DriveTab saves/opens agents.drive_folder_id and nothing lists Drive files; pickers and scans get a null Drive folder. Why: Mike wants Drive outside the app.

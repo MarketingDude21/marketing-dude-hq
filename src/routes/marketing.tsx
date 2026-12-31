@@ -53,8 +53,6 @@ import {
   regenerateMediaUploadLink,
   listAgentDriveMedia,
   getDriveThumbnails,
-  markDriveFileUsed,
-  restoreDriveFileToActive,
   setAgentDriveFolder,
   listCalendarMonths,
   listAllCalendarMonthsForAdmin,
@@ -171,12 +169,12 @@ export const Route = createFileRoute("/marketing")({
       { title: "Create My Monthly Content — Your Marketing Dude" },
       {
         name: "description",
-        content: "Generate your monthly content calendar and pull photos/video in from Google Drive.",
+        content: "Generate your monthly content calendar from your Media Library.",
       },
       { property: "og:title", content: "Create My Monthly Content — Your Marketing Dude" },
       {
         property: "og:description",
-        content: "Generate your monthly content calendar and pull photos/video in from Google Drive.",
+        content: "Generate your monthly content calendar from your Media Library.",
       },
       { property: "og:type", content: "website" },
       { name: "twitter:card", content: "summary_large_image" },
@@ -1699,7 +1697,7 @@ function Workspace({ agentId, agentEmail, isAdmin }: { agentId: string; agentEma
           </button>
         )}
         {((tab === "drive" && hasDrive) || (isAdmin && showDriveSetup)) && (
-          <DriveTab agentId={agentId} agentEmail={agentEmail} isAdmin={isAdmin} folderOnlyView onFolderChanged={(folderId) => {
+          <DriveTab agentId={agentId} agentEmail={agentEmail} isAdmin={isAdmin} onFolderChanged={(folderId) => {
             setConnectedDrive({ agentId, folderId });
             setShowDriveSetup(false);
             setTab(folderId ? "drive" : "calendar");
@@ -1776,9 +1774,8 @@ export function PostsTab({ agentId }: { agentId: string; isAdmin: boolean }) {
     listMarketingMonths({ data: { agentId } })
       .then((m) => setMonths(m))
       .catch(() => {});
-    listAgentDriveMedia({ data: { agentId } })
-      .then((d) => setDriveFolderId(d.folderId))
-      .catch(() => setDriveFolderId(null));
+    // Drive is only a link out now; posts never browse a Drive folder.
+    setDriveFolderId(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [agentId]);
 
@@ -10144,79 +10141,31 @@ export function MediaTab({ agentId, isAdmin }: { agentId: string; isAdmin: boole
   );
 }
 
-// Live, read-only view of an agent's actual Google Drive folder — mainly for
-// agents on YMD's video services who still send long-form footage through
-// Drive. Nothing here ever writes back to Drive; their existing Drive
-// workflow (upload, the "used" subfolder move) is completely untouched.
-export function DriveTab({ agentId, agentEmail, isAdmin, onFolderChanged, folderOnlyView = false }: { agentId: string; agentEmail: string | null; isAdmin: boolean; onFolderChanged: (folderId: string | null) => void; folderOnlyView?: boolean }) {
-  const [data, setData] = useState<{ folderId: string | null; files: DriveFile[] } | null>(null);
+// A link out to the client's Google Drive production folder, nothing more.
+// The app never reads, lists or shows what is inside that folder: clients
+// upload long-form videos in Drive itself and the editing team picks them up
+// there. Team members can save, replace or remove the link.
+export function DriveTab({ agentId, agentEmail, isAdmin, onFolderChanged }: { agentId: string; agentEmail: string | null; isAdmin: boolean; onFolderChanged: (folderId: string | null) => void }) {
   const [savedFolderId, setSavedFolderId] = useState<string | null>(null);
+  const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [folderInput, setFolderInput] = useState("");
   const [saving, setSaving] = useState(false);
-  // Added 2026-09-18 per Mike's report that a folder "still does not appear
-  // for the agent" after he believed he'd already connected one — there was
-  // no confirmation at all when Save actually succeeded, so there was no way
-  // to tell "it didn't save" from "it saved, but for a different agent than
-  // I meant to." This makes success (and exactly which agent it applied to)
-  // unmissable, the same instinct as the Approve-All confirmation text.
   const [saveNote, setSaveNote] = useState<string | null>(null);
   const [removing, setRemoving] = useState(false);
-  // Added 2026-09-21 per Mike: "google drive folder Used needs to show" —
-  // mirrors MediaTab's Available/Used toggle exactly, so both photo sources
-  // work the same way. See listAgentDriveMedia in marketing.ts for what
-  // "used" means here (a real "used" subfolder's contents, plus anything
-  // this app itself has marked used — there's no real Drive write access to
-  // physically move a file, see the comment there).
-  const [status, setStatus] = useState<"available" | "used">("available");
-  const [busyId, setBusyId] = useState<string | null>(null);
-
-  function reload() {
-    setData(null);
-    setError(null);
-    listAgentDriveMedia({ data: { agentId, status, folderOnly: folderOnlyView } })
-      .then((d) => setData(d))
-      .catch((e) => setError(e instanceof Error ? e.message : String(e)));
-  }
-
-  useEffect(() => {
-    reload();
-    setSaveNote(null);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [agentId, status]);
 
   useEffect(() => {
     let cancelled = false;
     setSavedFolderId(null);
+    setLoaded(false);
+    setError(null);
+    setSaveNote(null);
+    // folderOnly returns just the saved link; Google Drive is never contacted.
     listAgentDriveMedia({ data: { agentId, folderOnly: true } })
-      .then((folder) => { if (!cancelled) setSavedFolderId(folder.folderId); })
-      .catch(() => { /* The full listing already displays any access error. */ });
+      .then((folder) => { if (!cancelled) { setSavedFolderId(folder.folderId); setLoaded(true); } })
+      .catch((e) => { if (!cancelled) { setError(e instanceof Error ? e.message : String(e)); setLoaded(true); } });
     return () => { cancelled = true; };
   }, [agentId]);
-
-  async function markUsed(fileId: string) {
-    setBusyId(fileId);
-    try {
-      await markDriveFileUsed({ data: { agentId, driveFileId: fileId } });
-      reload();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setBusyId(null);
-    }
-  }
-
-  async function restoreToActive(fileId: string) {
-    setBusyId(fileId);
-    try {
-      await restoreDriveFileToActive({ data: { agentId, driveFileId: fileId } });
-      reload();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setBusyId(null);
-    }
-  }
 
   async function saveFolder() {
     setSaving(true);
@@ -10226,10 +10175,9 @@ export function DriveTab({ agentId, agentEmail, isAdmin, onFolderChanged, folder
       const folderId = normalizeDriveFolderInput(folderInput);
       await setAgentDriveFolder({ data: { agentId, driveFolderId: folderId } });
       setSavedFolderId(folderId);
-      setSaveNote("Saved — this client's production folder is ready to open below.");
+      setSaveNote("Saved. The button above now opens this folder.");
       onFolderChanged(folderId);
       setFolderInput("");
-      reload();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -10237,10 +10185,6 @@ export function DriveTab({ agentId, agentEmail, isAdmin, onFolderChanged, folder
     }
   }
 
-  // "we need a way to remove [a connected folder]" (2026-09-18) — Save was
-  // previously the only control here and it's disabled on an empty input,
-  // so there was actually no way to clear a folder ID from this screen at
-  // all before this. Clears agents.drive_folder_id back to null.
   async function removeFolder() {
     setRemoving(true);
     setError(null);
@@ -10248,9 +10192,8 @@ export function DriveTab({ agentId, agentEmail, isAdmin, onFolderChanged, folder
     try {
       await setAgentDriveFolder({ data: { agentId, driveFolderId: "" } });
       setSavedFolderId(null);
-      setSaveNote("Removed — this agent's Drive connection is cleared.");
+      setSaveNote("Removed. This client has no Google Drive link now.");
       onFolderChanged(null);
-      reload();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -10258,170 +10201,58 @@ export function DriveTab({ agentId, agentEmail, isAdmin, onFolderChanged, folder
     }
   }
 
+  const folderUrl = savedFolderId ? driveFolderUrl(savedFolderId) : null;
+
   return (
-    <div className="space-y-4">
-      <Card>
-        <h3 className="font-display text-lg font-semibold">Long-form Production — Video Editing</h3>
-        <p className="mt-1 text-xs text-muted-foreground">
-          Video editing goes here. Open your Google Drive production folder to upload longer videos
-          for our team to edit. Production videos are stored in the connected Google Drive folder, not in this app.
-          Use the button below, then upload your files in Google Drive. Photos and short videos for social posts belong in Social Media — Photos & Short Videos.
+    <Card>
+      <h3 className="font-display text-lg font-semibold">Long-form Production — Video Editing</h3>
+      <p className="mt-1 text-sm text-muted-foreground">
+        Upload your longer videos to Google Drive. The button opens your folder in a new window.
+      </p>
+      {folderUrl && (
+        <a href={folderUrl} target="_blank" rel="noopener noreferrer"
+          className="mt-4 inline-flex rounded-full bg-primary px-5 py-3 text-sm font-semibold text-primary-foreground">
+          Open Google Drive ↗
+        </a>
+      )}
+      {loaded && !folderUrl && (
+        <p className="mt-4 text-sm text-muted-foreground">
+          {isAdmin ? "No Google Drive link saved for this client yet. Paste it below." : "Your Google Drive link has not been added yet. Your team will add it for you."}
         </p>
-        {savedFolderId && driveFolderUrl(savedFolderId) && (
-          <a href={driveFolderUrl(savedFolderId)!} target="_blank" rel="noreferrer"
-            className="mt-4 inline-flex rounded-full bg-primary px-5 py-3 text-sm font-semibold text-primary-foreground">
-            Open Google Drive — Upload Production Videos ↗
-          </a>
-        )}
-        {savedFolderId && driveFolderUrl(savedFolderId) && (
-          <p className="mt-3 break-all text-xs text-muted-foreground">
-            Saved folder link:{" "}
-            <a href={driveFolderUrl(savedFolderId)!} target="_blank" rel="noreferrer" className="font-semibold text-foreground underline">
-              {driveFolderUrl(savedFolderId)}
-            </a>
-          </p>
-        )}
-        {/* Cross-check for admin (2026-09-18) — per Mike's report that a
-            Drive folder connection "still" isn't reaching the client-facing
-            view even after being set here. The save/read code both target
-            this exact agentId (confirmed correct), so if this still happens
-            after a Save, the most likely explanation is two agent records
-            sharing the same display name — admin saving onto one while the
-            agent's real login resolves to the other. Showing the email of
-            the record actually being edited, right here, lets that be ruled
-            in or out at a glance instead of guessing. */}
-        {isAdmin && agentEmail && (
-          <p className="mt-1 text-xs text-muted-foreground">
-            Editing the Drive connection for: <span className="font-semibold">{agentEmail}</span> — double check this is
-            the account they actually log in with if the folder still isn't showing up on their side after saving.
-          </p>
-        )}
-        {isAdmin && (
-          <>
-            <label htmlFor={`production-folder-${agentId}`} className="mt-4 block text-sm font-semibold">
-              {savedFolderId ? "Change this client's Google Drive folder link" : "Set this client's Google Drive folder link"}
-            </label>
-            <div className="mt-3 flex flex-wrap items-center gap-2">
-              <input
-                id={`production-folder-${agentId}`}
-                value={folderInput}
-                onChange={(e) => setFolderInput(e.target.value)}
-                placeholder={savedFolderId ? "Paste a different Google Drive folder link to replace the saved one" : "Paste Google Drive folder link or ID"}
-                className="min-w-0 w-full sm:w-auto sm:flex-1 rounded-xl border border-border bg-glass px-3 py-2 text-sm outline-none"
-              />
-              <Button onClick={saveFolder} disabled={saving || !folderInput.trim()}>
-                {saving ? "Saving…" : "Save production folder"}
+      )}
+      {error && <p className="mt-3 text-sm rounded bg-destructive px-1.5 py-0.5 text-white">{error}</p>}
+      {isAdmin && (
+        <div className="mt-5 border-t border-border pt-4">
+          {folderUrl && (
+            <p className="break-all text-xs text-muted-foreground">
+              Saved link{agentEmail ? ` for ${agentEmail}` : ""}:{" "}
+              <a href={folderUrl} target="_blank" rel="noopener noreferrer" className="font-semibold text-foreground underline">{folderUrl}</a>
+            </p>
+          )}
+          <label htmlFor={`production-folder-${agentId}`} className="mt-3 block text-sm font-semibold">
+            {folderUrl ? "Replace the Google Drive link" : "Google Drive folder link"}
+          </label>
+          <div className="mt-2 flex flex-wrap items-center gap-2">
+            <input
+              id={`production-folder-${agentId}`}
+              value={folderInput}
+              onChange={(e) => setFolderInput(e.target.value)}
+              placeholder="Paste Google Drive folder link"
+              className="min-w-0 w-full sm:w-auto sm:flex-1 rounded-xl border border-border bg-glass px-3 py-2 text-sm outline-none"
+            />
+            <Button onClick={saveFolder} disabled={saving || !folderInput.trim()}>
+              {saving ? "Saving…" : "Save link"}
+            </Button>
+            {folderUrl && (
+              <Button variant="danger" onClick={removeFolder} disabled={removing}>
+                {removing ? "Removing…" : "Remove link"}
               </Button>
-              {savedFolderId && (
-                <Button variant="danger" onClick={removeFolder} disabled={removing}>
-                  {removing ? "Removing…" : "Remove connection"}
-                </Button>
-              )}
-            </div>
-            <p className="mt-2 text-xs text-muted-foreground">Use the client's existing production folder. Saving its link does not change Google Drive sharing permissions.</p>
-            {saveNote && <p className="mt-2 text-xs text-muted-foreground">{saveNote}</p>}
-          </>
-        )}
-      </Card>
-
-      {!folderOnlyView && data?.folderId && (
-        <div className="flex flex-wrap gap-1 rounded-full border border-border bg-glass p-1 backdrop-blur-xl w-fit">
-          {(["available", "used"] as const).map((s) => (
-            <button
-              key={s}
-              onClick={() => setStatus(s)}
-              className={`rounded-full px-4 py-1.5 text-sm font-medium transition-colors ${
-                status === s ? "bg-secondary text-foreground" : "text-muted-foreground hover:text-foreground"
-              }`}
-            >
-              {s === "available" ? "Available" : "Used"}
-            </button>
-          ))}
+            )}
+          </div>
+          {saveNote && <p className="mt-2 text-xs text-muted-foreground">{saveNote}</p>}
         </div>
       )}
-
-      {error && (
-        <Card>
-          <p className="text-sm rounded bg-destructive px-1.5 py-0.5 text-white">{error}</p>
-        </Card>
-      )}
-
-      {!error && data === null && (
-        <Card>
-          <p className="text-sm text-muted-foreground">Loading…</p>
-        </Card>
-      )}
-
-      {!error && data !== null && !data.folderId && (
-        <Card>
-          <p className="text-sm text-muted-foreground">
-            No production folder connected for this client yet
-            {isAdmin ? " — paste their Google Drive folder link above." : " — your team needs to add the Google Drive folder link before you can upload production videos."}
-          </p>
-        </Card>
-      )}
-
-      {!folderOnlyView && !error && data !== null && data.folderId && data.files.length === 0 && (
-        <Card>
-          <p className="text-sm text-muted-foreground">
-            {status === "available"
-              ? "Their Drive folder is connected but empty right now."
-              : 'Nothing marked used yet — either a real "used" subfolder in their Drive is empty, or nothing\'s been approved with a Drive photo attached yet.'}
-          </p>
-        </Card>
-      )}
-
-      {!folderOnlyView && !error && data !== null && data.files.length > 0 && (
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
-          {data.files.map((f) => (
-            <div key={f.id} className="overflow-hidden rounded-2xl border border-border bg-glass">
-              <a href={f.viewUrl} target="_blank" rel="noreferrer">
-                <img src={f.thumbnailUrl} alt={f.name} className="aspect-square w-full object-cover" />
-              </a>
-              <div className="flex items-center justify-between gap-1 px-2 pt-2">
-                <span className="truncate text-[11px] text-muted-foreground">{f.name}</span>
-                {f.isVideo && (
-                  <span className="shrink-0 rounded-full bg-muted px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
-                    Video
-                  </span>
-                )}
-              </div>
-              {status === "used" && (
-                <p className="px-2 pt-1 text-[11px] text-muted-foreground">
-                  {f.usedAt ? `Used ${new Date(f.usedAt).toLocaleDateString()}` : "Used"}
-                </p>
-              )}
-              <div className="flex flex-wrap gap-1 p-2">
-                {status === "available" ? (
-                  <button
-                    onClick={() => markUsed(f.id)}
-                    disabled={busyId === f.id}
-                    className="flex-1 rounded-full border border-border px-2 py-1 text-[11px] font-semibold transition-colors hover:bg-secondary disabled:opacity-50"
-                  >
-                    Mark used
-                  </button>
-                ) : (
-                  <button
-                    onClick={() => restoreToActive(f.id)}
-                    disabled={busyId === f.id}
-                    className="flex-1 rounded-full border border-border px-2 py-1 text-[11px] font-semibold transition-colors hover:bg-secondary disabled:opacity-50"
-                    title="If this file is inside a real 'used' folder in Drive itself, this only clears our own tracking — it can't move the actual file back in Drive."
-                  >
-                    Move to active
-                  </button>
-                )}
-                <button
-                  onClick={() => downloadRemoteFile(f.downloadUrl, f.name)}
-                  className="rounded-full border border-border px-2 py-1 text-[11px] font-semibold transition-colors hover:bg-secondary"
-                >
-                  ⬇ Download
-                </button>
-              </div>
-            </div>
-          ))}
-        </div>
-      )}
-    </div>
+    </Card>
   );
 }
 
@@ -12189,15 +12020,9 @@ function MonthWorkspace({
   useEffect(() => {
     loadDocs();
     loadPosts({ clear: true });
-    listAgentDriveMedia({ data: { agentId } })
-      .then((r) => {
-        setAgentDriveFolderId(r.folderId);
-        setDriveError(null);
-      })
-      .catch((e) => {
-        setAgentDriveFolderId(null);
-        setDriveError(e instanceof Error ? e.message : String(e));
-      });
+    // Drive is only a link out now; scans and pickers use the Media Library.
+    setAgentDriveFolderId(null);
+    setDriveError(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [agentId, folder.id, folder.month]);
 
@@ -12783,7 +12608,7 @@ function PhotoScanPanel({
       >
         <p className="font-display text-base font-semibold">{SCAN_PANEL_TITLE}</p>
         <p className="mt-1 text-xs text-muted-foreground">
-          Pulls unused photos from Drive and your Media Library, writes a caption in their voice for each, and shows you
+          Pulls unused photos from your Media Library, writes a caption in their voice for each, and shows you
           exactly what it came up with before anything is added to your calendar. Click to get started →
         </p>
       </button>
@@ -12804,18 +12629,6 @@ function PhotoScanPanel({
       </p>
 
       <div className="mt-3 flex flex-wrap gap-2 border-b border-border pb-3">
-        <button
-          onClick={() => switchSource("drive")}
-          disabled={!folderId}
-          title={folderId ? undefined : "No Google Drive folder set for this agent yet"}
-          className={`rounded-full px-3 py-1 text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
-            source === "drive"
-              ? "bg-primary text-primary-foreground"
-              : "bg-muted text-muted-foreground hover:text-foreground"
-          }`}
-        >
-          Google Drive
-        </button>
         <button
           onClick={() => switchSource("library")}
           className={`rounded-full px-3 py-1 text-xs font-semibold transition-colors ${

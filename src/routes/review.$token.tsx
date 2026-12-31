@@ -23,7 +23,6 @@ import {
   setPublicReviewPostMedia,
   listPublicReviewDriveMedia,
   setPublicReviewDrivePhoto,
-  getPublicReviewDriveFolderId,
   getPublicReviewDriveThumbnails,
   addPublicReviewEmailPhotoFromLibrary,
   addPublicReviewEmailPhotoFromDrive,
@@ -2248,9 +2247,8 @@ function PublicReviewPage() {
         if (r.months.length) setMonth(r.months[0]!);
       })
       .catch(() => setMonths([]));
-    getPublicReviewDriveFolderId({ data: { token } })
-      .then((r) => setDriveFolderId(r.folderId))
-      .catch(() => setDriveFolderId(null));
+    // Drive is only a link out now; the picker uses the Media Library.
+    setDriveFolderId(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [token]);
 

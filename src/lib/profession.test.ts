@@ -10,6 +10,13 @@ describe("account type from the My Brand profession", () => {
       expect(professionKind(p), p).toBe("realtor");
     }
   });
+  it("keeps realtors with additional roles in the realtor audience", () => {
+    for (const p of ["Real Estate Advisor", "Realtor & Marketing Coach", "Realtor / Property Manager", "Realtor and Builder", "Real Estate Investor Relations"]) {
+      expect(professionKind(p), p).toBe("realtor");
+      expect(tieInAudience(p), p).toBe("agent");
+      expect(monthlyEmailAudience(p), p).toBe("realtor");
+    }
+  });
   it("reads lenders", () => {
     for (const p of ["Lender & Mortgage Broker", "Loan Officer", "Mortgage Loan Originator", "Lender", "Home Loans"]) {
       expect(professionKind(p), p).toBe("lender");

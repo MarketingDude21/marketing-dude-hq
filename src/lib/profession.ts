@@ -5,9 +5,11 @@
 // saw the idea bank; "Real estate attorney" got realtor emails.
 export type ProfessionKind = "realtor" | "lender" | "other";
 
-// Work that sits next to real estate but is not selling homes.
+// Clearly different jobs that may mention real estate. Additional roles such
+// as marketing, coaching, property management or building can be part of a
+// realtor's work, so they do not cancel an otherwise realtor title.
 const NOT_AN_AGENT =
-  /attorney|lawyer|\blaw\b|legal|photograph|videograph|insur|apprais|inspect|\btitle\b|escrow|stag(er|ing)|market(er|ing)|coach|contractor|builder|property manage|investor relations|account(ant|ing)|\bcpa\b|financial|advis/;
+  /attorney|lawyer|\blaw\b|legal|photograph|videograph|insur|apprais|inspect|\btitle\b|escrow|stag(er|ing)|contractor|account(ant|ing)|\bcpa\b|financial/;
 
 const LENDER = /lender|lending|mortgage|loan officer|loan originator|\bmlo\b|home loans?/;
 

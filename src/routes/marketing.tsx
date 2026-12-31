@@ -1699,7 +1699,7 @@ function Workspace({ agentId, agentEmail, isAdmin }: { agentId: string; agentEma
           </button>
         )}
         {((tab === "drive" && hasDrive) || (isAdmin && showDriveSetup)) && (
-          <DriveTab agentId={agentId} agentEmail={agentEmail} isAdmin={isAdmin} onFolderChanged={(folderId) => {
+          <DriveTab agentId={agentId} agentEmail={agentEmail} isAdmin={isAdmin} folderOnlyView onFolderChanged={(folderId) => {
             setConnectedDrive({ agentId, folderId });
             setShowDriveSetup(false);
             setTab(folderId ? "drive" : "calendar");

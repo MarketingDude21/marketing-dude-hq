@@ -118,3 +118,4 @@
 - [x] Attorney and realtor full 8/4/2 runs; realtor top-up preserves earlier emails/scripts; test-only content.
 - [x] Saved edit/approve/delete, text/Word exports and mobile anonymous review verified; 332 tests passed. No live social publishing, billing changes or Sweet Assist draft sent.
 - [x] Production upload: folder-only destination, clear Drive storage instructions; Steve Ray's unchanged folder link verified on desktop/phone. No Drive upload or permissions changes performed.
+- [x] Steve Ray production page (Dec 31): confirm no old images show, only a button to his "Videos" Drive folder; tell Mike which link to share.

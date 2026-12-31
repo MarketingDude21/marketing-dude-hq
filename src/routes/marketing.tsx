@@ -10273,6 +10273,14 @@ export function DriveTab({ agentId, agentEmail, isAdmin, onFolderChanged, folder
             Open Google Drive — Upload Production Videos ↗
           </a>
         )}
+        {savedFolderId && driveFolderUrl(savedFolderId) && (
+          <p className="mt-3 break-all text-xs text-muted-foreground">
+            Saved folder link:{" "}
+            <a href={driveFolderUrl(savedFolderId)!} target="_blank" rel="noreferrer" className="font-semibold text-foreground underline">
+              {driveFolderUrl(savedFolderId)}
+            </a>
+          </p>
+        )}
         {/* Cross-check for admin (2026-09-18) — per Mike's report that a
             Drive folder connection "still" isn't reaching the client-facing
             view even after being set here. The save/read code both target
@@ -10298,7 +10306,7 @@ export function DriveTab({ agentId, agentEmail, isAdmin, onFolderChanged, folder
                 id={`production-folder-${agentId}`}
                 value={folderInput}
                 onChange={(e) => setFolderInput(e.target.value)}
-                placeholder="Paste Google Drive folder link or ID"
+                placeholder={savedFolderId ? "Paste a different Google Drive folder link to replace the saved one" : "Paste Google Drive folder link or ID"}
                 className="min-w-0 w-full sm:w-auto sm:flex-1 rounded-xl border border-border bg-glass px-3 py-2 text-sm outline-none"
               />
               <Button onClick={saveFolder} disabled={saving || !folderInput.trim()}>

@@ -4,3 +4,5 @@
 - Monthly run: every media picker and the supply count read the library through loadLibrary/loadFreeMedia (marketing.ts), excluding claimed media before any limit; runWholeMonth (routes/marketing.tsx) tops up and records each run in monthly_run_log. Why: pickers that disagreed or dropped a failed piece left months short with no trace.
 
 - Profession-specific writing uses professionKind (profession.ts) for realtor/lender/other everywhere; month-aware writers pass the target month to loadTieInPlan, including rescans. Why: account labels and named calendar months must not silently change the writing audience or seasonal idea bank.
+
+- Google Drive is a link out only: nothing lists or picks Drive files (listAgentDriveMedia returns only the saved folder id; assignSuggestedMedia uses the Media Library only). Why: owner wants Drive outside the app.

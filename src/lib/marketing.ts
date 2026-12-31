@@ -727,38 +727,7 @@ async function assignSuggestedMedia(
       pick: { source: "media", id: m.id, url: m.url as string, mediaType: m.media_type },
     }));
 
-  // Best-effort: any failure here (Drive not connected, no folder set, a
-  // folder the connected account can't see, a transient Drive API error)
-  // just means Drive contributes zero candidates for this run — it never
-  // blocks or fails the batch. A generation should always deliver its best
-  // guess with whatever photo source actually works, not error out over an
-  // optional one.
-  try {
-    const { data: agent } = await supabaseAdmin
-      .from("agents")
-      .select("drive_folder_id")
-      .eq("id", agentId)
-      .maybeSingle();
-    const folderId = agent?.drive_folder_id ?? null;
-    if (folderId) {
-      const accessToken = await getDriveAccessToken();
-      const files = await fetchDriveMediaFiles(folderId, accessToken);
-      for (const f of files) {
-        candidates.push({
-          key: `drive:${f.id}`,
-          category: f.isVideo ? "video" : "neutral",
-          pick: {
-            source: "drive",
-            driveFileId: f.id,
-            driveThumbnailUrl: f.thumbnailUrl,
-            mediaType: f.isVideo ? "video" : "image",
-          },
-        });
-      }
-    }
-  } catch {
-    // Drive is an optional extra source here — see comment above.
-  }
+  // Google Drive is a link out only (owner rule): never a photo source here.
 
   if (!candidates.length) return requests.map(() => null);
 
@@ -3728,62 +3697,8 @@ export const listAgentDriveMedia = createServerFn({ method: "GET" })
     if (agentErr) throw new Error(supabaseErrorMessage(agentErr, "Couldn't load this agent."));
     const folderId = agent?.drive_folder_id ?? null;
     if (!folderId) return { folderId: null, files: [] };
-    // Tab visibility depends on the saved link, not Google's availability.
-    if (data.folderOnly) return { folderId, files: [] };
-
-    const accessToken = await getDriveAccessToken();
-    await verifyDriveFolderAccessible(folderId, accessToken);
-
-    // agent_drive_used_files — our own DB-side "used" tracking for Drive
-    // photos, added 2026-09-21 (see markDriveFileUsed below for why this
-    // exists rather than a real Drive move).
-    const { data: trackedRows, error: trackedErr } = await supabaseAdmin
-      .from("agent_drive_used_files")
-      .select("drive_file_id, used_at")
-      .eq("agent_id", data.agentId);
-    if (trackedErr) throw new Error(supabaseErrorMessage(trackedErr, "Couldn't save the tracked status."));
-    const trackedUsed = new Map((trackedRows ?? []).map((r) => [r.drive_file_id as string, r.used_at as string]));
-
-    // Two sources, merged: (1) whatever's structurally sitting inside a
-    // real "used" subfolder in Drive right now (a legacy client's old
-    // workflow, or a manual move) — see listDriveUsedFolderIds — and
-    // (2) anything OUR app has marked used via approve/Mark used, which
-    // may or may not also be one of those structural files. De-duped by
-    // file id so something in both places only shows once.
-    async function fetchUsed(): Promise<DriveFile[]> {
-      const structural = await fetchDriveUsedFiles(folderId as string, accessToken);
-      const structuralIds = new Set(structural.map((f) => f.id));
-      const onlyTrackedIds = Array.from(trackedUsed.keys()).filter((id) => !structuralIds.has(id));
-      const trackedOnly = onlyTrackedIds.length ? await fetchDriveFilesByIds(onlyTrackedIds, accessToken) : [];
-      return [...structural, ...trackedOnly].map((f) => ({ ...f, usedAt: trackedUsed.get(f.id) ?? null }));
-    }
-
-    if (data.status === "used") {
-      return { folderId, files: await fetchUsed() };
-    }
-
-    if (data.status === "all") {
-      // Everything in one list, so the picker can show used photos GREYED
-      // OUT instead of just hiding them — added 2026-09-29 per Mike: "grey
-      // out photos that are already be used or selected so everyone
-      // knows." Costs an extra full Drive tree-walk (fetchUsed does its own
-      // structural scan) on top of the normal listing, so this is only
-      // used where that visibility is actually wanted (the per-post/email
-      // picker), not the lighter default "available" call other callers
-      // still use.
-      const usedFiles = await fetchUsed();
-      const usedIds = new Set(usedFiles.map((f) => f.id));
-      const availableFiles = (await fetchDriveMediaFiles(folderId, accessToken)).filter((f) => !usedIds.has(f.id));
-      return { folderId, files: [...availableFiles, ...usedFiles] };
-    }
-
-    // "available" (the default) — the normal active-tree listing, minus
-    // anything we've separately marked used ourselves (covers a file our
-    // app marked used that's still physically sitting in a normal,
-    // non-"used" folder, since we can't move the real file without Drive
-    // write access — see above).
-    const files = (await fetchDriveMediaFiles(folderId, accessToken)).filter((f) => !trackedUsed.has(f.id));
-    return { folderId, files };
+    // Drive is a link out only: this returns the saved link and never lists files.
+    return { folderId, files: [] };
   });
 
 // Public — Google Drive tab of the review page's photo picker, token-
@@ -3796,40 +3711,9 @@ export const listAgentDriveMedia = createServerFn({ method: "GET" })
 export const listPublicReviewDriveMedia = createServerFn({ method: "POST" })
   .inputValidator((data: { token: string; status?: "available" | "all" }) => data)
   .handler(async ({ data }): Promise<{ folderId: string | null; files: DriveFile[] }> => {
-    const { agentId } = await resolveAgentIdFromReviewToken(data.token);
-    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
-    const { data: agent, error: agentErr } = await supabaseAdmin
-      .from("agents")
-      .select("drive_folder_id")
-      .eq("id", agentId)
-      .maybeSingle();
-    if (agentErr) throw new Error(supabaseErrorMessage(agentErr, "Couldn't load this agent."));
-    const folderId = agent?.drive_folder_id ?? null;
-    if (!folderId) return { folderId: null, files: [] };
-
-    const accessToken = await getDriveAccessToken();
-    await verifyDriveFolderAccessible(folderId, accessToken);
-
-    const { data: trackedRows, error: trackedErr } = await supabaseAdmin
-      .from("agent_drive_used_files")
-      .select("drive_file_id, used_at")
-      .eq("agent_id", agentId);
-    if (trackedErr) throw new Error(supabaseErrorMessage(trackedErr, "Couldn't save the tracked status."));
-    const trackedUsed = new Map((trackedRows ?? []).map((r) => [r.drive_file_id as string, r.used_at as string]));
-
-    if (data.status === "all") {
-      const structural = await fetchDriveUsedFiles(folderId, accessToken);
-      const structuralIds = new Set(structural.map((f) => f.id));
-      const onlyTrackedIds = Array.from(trackedUsed.keys()).filter((id) => !structuralIds.has(id));
-      const trackedOnly = onlyTrackedIds.length ? await fetchDriveFilesByIds(onlyTrackedIds, accessToken) : [];
-      const usedFiles = [...structural, ...trackedOnly].map((f) => ({ ...f, usedAt: trackedUsed.get(f.id) ?? null }));
-      const usedIds = new Set(usedFiles.map((f) => f.id));
-      const availableFiles = (await fetchDriveMediaFiles(folderId, accessToken)).filter((f) => !usedIds.has(f.id));
-      return { folderId, files: [...availableFiles, ...usedFiles] };
-    }
-
-    const files = (await fetchDriveMediaFiles(folderId, accessToken)).filter((f) => !trackedUsed.has(f.id));
-    return { folderId, files };
+    // Drive is a link out only: the review page never lists Drive files.
+    await resolveAgentIdFromReviewToken(data.token);
+    return { folderId: null, files: [] };
   });
 
 // Public — swap the post's photo for one straight from Google Drive, token-

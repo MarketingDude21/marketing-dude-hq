@@ -161,15 +161,16 @@ export const CAROUSEL_SHAPE =
   "Slide 1 is the cover: a clear, specific headline that gives a reason to swipe, never a greeting. Each following slide adds one new thing, with no filler and nothing repeated. The last slide is a satisfying ending: a takeaway, a punchline, or a natural invitation when one fits; never an automatic sales pitch. Keep each slide short enough to read at a glance. The caption introduces or adds to the carousel instead of repeating the slides.";
 
 function complianceLine(profession: string | undefined): string {
-  const p = (profession ?? "").toLowerCase();
-  if (/lender|mortgage|loan/.test(p))
+  const kind = professionKind(profession);
+  if (kind === "lender")
     return "No interest rate, payment or approval claims, and nothing that reads as a lending guarantee.";
+  if (kind === "realtor")
+    return "Nothing that describes who should or should not live somewhere (fair housing), and no promised sale price or outcome.";
+  const p = (profession ?? "").toLowerCase();
   if (/attorney|lawyer|legal/.test(p))
     return "No promised legal outcomes, case results, client details or individual legal advice.";
   if (/financ|advis|wealth|account|cpa|insur/.test(p))
     return "No promised returns or savings and no individual financial advice.";
-  if (professionKind(profession) === "realtor")
-    return "Nothing that describes who should or should not live somewhere (fair housing), and no promised sale price or outcome.";
   return "No guaranteed outcomes and no advice aimed at one person's situation.";
 }
 

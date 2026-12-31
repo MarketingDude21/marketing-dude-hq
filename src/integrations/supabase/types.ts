@@ -7,6 +7,11 @@ export type Json =
   | Json[]
 
 export type Database = {
+  // Allows to automatically instantiate createClient with right options
+  // instead of createClient<Database, { PostgrestVersion: 'XX' }>(URL, KEY)
+  __InternalSupabase: {
+    PostgrestVersion: "14.17"
+  }
   public: {
     Tables: {
       admin_allowlist: {
@@ -14,6 +19,7 @@ export type Database = {
           created_at: string
           email: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           email: string
@@ -30,16 +36,17 @@ export type Database = {
           content: string
           created_at: string
           id: string
-          metadata: Json
+          metadata: NonNullable<Json>
           mode: string
           role: string
         }
+        ComputedFields: never
         Insert: {
           agent_id: string
           content: string
           created_at?: string
           id?: string
-          metadata?: Json
+          metadata?: NonNullable<Json>
           mode?: string
           role?: string
         }
@@ -48,7 +55,7 @@ export type Database = {
           content?: string
           created_at?: string
           id?: string
-          metadata?: Json
+          metadata?: NonNullable<Json>
           mode?: string
           role?: string
         }
@@ -70,6 +77,7 @@ export type Database = {
           used_at: string
           used_in_post_id: string | null
         }
+        ComputedFields: never
         Insert: {
           agent_id: string
           drive_file_id: string
@@ -119,6 +127,7 @@ export type Database = {
           used_at: string | null
           used_in_post_id: string | null
         }
+        ComputedFields: never
         Insert: {
           agent_id: string
           caption?: string | null
@@ -174,7 +183,7 @@ export type Database = {
         Row: {
           brokerage: string | null
           challenge_started_at: string | null
-          content_folders: Json
+          content_folders: NonNullable<Json>
           created_at: string
           drive_folder_id: string | null
           email: string | null
@@ -184,7 +193,7 @@ export type Database = {
           logo_url: string | null
           market_area: string | null
           media_upload_token: string | null
-          metadata: Json
+          metadata: NonNullable<Json>
           onboarding_legacy: boolean
           phone: string | null
           photo_source: string
@@ -196,14 +205,15 @@ export type Database = {
           subscription_plan: string
           subscription_status: string
           updated_at: string
-          voice_answers: Json
+          voice_answers: NonNullable<Json>
           voice_summary: string | null
           website: string | null
         }
+        ComputedFields: never
         Insert: {
           brokerage?: string | null
           challenge_started_at?: string | null
-          content_folders?: Json
+          content_folders?: NonNullable<Json>
           created_at?: string
           drive_folder_id?: string | null
           email?: string | null
@@ -213,7 +223,7 @@ export type Database = {
           logo_url?: string | null
           market_area?: string | null
           media_upload_token?: string | null
-          metadata?: Json
+          metadata?: NonNullable<Json>
           onboarding_legacy?: boolean
           phone?: string | null
           photo_source?: string
@@ -225,14 +235,14 @@ export type Database = {
           subscription_plan?: string
           subscription_status?: string
           updated_at?: string
-          voice_answers?: Json
+          voice_answers?: NonNullable<Json>
           voice_summary?: string | null
           website?: string | null
         }
         Update: {
           brokerage?: string | null
           challenge_started_at?: string | null
-          content_folders?: Json
+          content_folders?: NonNullable<Json>
           created_at?: string
           drive_folder_id?: string | null
           email?: string | null
@@ -242,7 +252,7 @@ export type Database = {
           logo_url?: string | null
           market_area?: string | null
           media_upload_token?: string | null
-          metadata?: Json
+          metadata?: NonNullable<Json>
           onboarding_legacy?: boolean
           phone?: string | null
           photo_source?: string
@@ -254,7 +264,7 @@ export type Database = {
           subscription_plan?: string
           subscription_status?: string
           updated_at?: string
-          voice_answers?: Json
+          voice_answers?: NonNullable<Json>
           voice_summary?: string | null
           website?: string | null
         }
@@ -270,6 +280,7 @@ export type Database = {
           sort_order: number
           title: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           doc_type: string
@@ -305,6 +316,7 @@ export type Database = {
           id: string
           month: string
         }
+        ComputedFields: never
         Insert: {
           archived?: boolean
           created_at?: string
@@ -329,6 +341,7 @@ export type Database = {
           rating: string | null
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           agent_id: string
           created_at?: string
@@ -372,7 +385,7 @@ export type Database = {
           content_type: string
           created_at: string
           id: string
-          metadata: Json
+          metadata: NonNullable<Json>
           month: string | null
           platform: string | null
           scheduled_for: string | null
@@ -380,6 +393,7 @@ export type Database = {
           title: string | null
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           agent_id: string
           archived?: boolean
@@ -387,7 +401,7 @@ export type Database = {
           content_type?: string
           created_at?: string
           id?: string
-          metadata?: Json
+          metadata?: NonNullable<Json>
           month?: string | null
           platform?: string | null
           scheduled_for?: string | null
@@ -402,7 +416,7 @@ export type Database = {
           content_type?: string
           created_at?: string
           id?: string
-          metadata?: Json
+          metadata?: NonNullable<Json>
           month?: string | null
           platform?: string | null
           scheduled_for?: string | null
@@ -437,6 +451,7 @@ export type Database = {
           targets: Json | null
           unused_after: Json | null
         }
+        ComputedFields: never
         Insert: {
           after_counts?: Json | null
           agent_id: string
@@ -502,6 +517,7 @@ export type Database = {
           uploaded_at: string | null
           width: number | null
         }
+        ComputedFields: never
         Insert: {
           agent_id: string
           created_at?: string
@@ -597,6 +613,7 @@ export type Database = {
           tier: string
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           agent_id: string
           approved_at?: string | null
@@ -692,6 +709,7 @@ export type Database = {
           source_folder: string | null
           source_title: string | null
         }
+        ComputedFields: never
         Insert: {
           agent_guide: string
           audiences: string[]
@@ -747,6 +765,7 @@ export type Database = {
           target: Json | null
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           agent_id: string
           attached?: boolean
@@ -794,6 +813,7 @@ export type Database = {
           created_at: string
           nonce: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           nonce: string
@@ -810,6 +830,7 @@ export type Database = {
           count: number
           window_start: string
         }
+        ComputedFields: never
         Insert: {
           bucket: string
           count?: number
@@ -829,6 +850,7 @@ export type Database = {
           role: Database["public"]["Enums"]["app_role"]
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           id?: string
@@ -1001,4 +1023,3 @@ export const Constants = {
     },
   },
 } as const
-

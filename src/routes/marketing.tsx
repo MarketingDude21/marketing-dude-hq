@@ -6,7 +6,7 @@ import { EmailPhotoCredit } from "@/components/EmailPhotoCredit";
 import { SendToSweetAssistButton } from "@/components/SendToSweetAssistButton";
 import { SocialPostPerformancePanel } from "@/components/SocialPostPerformance";
 import { socialPerformanceNeedsRefresh } from "@/lib/social-post-performance";
-import { driveFolderUrl, normalizeDriveFolderInput } from "@/lib/drive-folder-link";
+import { driveFolderUrl, hasProductionFolder, normalizeDriveFolderInput } from "@/lib/drive-folder-link";
 import { LocalPhotoSearch } from "@/components/LocalPhotoSearch";
 import { EmailInlinePhoto } from "@/components/EmailInlinePhoto";
 import { photosByLine } from "@/lib/email-photo-plan";
@@ -1628,7 +1628,7 @@ function Workspace({ agentId, agentEmail, isAdmin }: { agentId: string; agentEma
   const [tab, setTab] = useState<"calendar" | "drive">("calendar");
   const [connectedDrive, setConnectedDrive] = useState<{ agentId: string; folderId: string | null } | null>(null);
   const [showDriveSetup, setShowDriveSetup] = useState(false);
-  const hasDrive = connectedDrive?.agentId === agentId && Boolean(connectedDrive.folderId);
+  const hasDrive = connectedDrive?.agentId === agentId && hasProductionFolder(connectedDrive.folderId);
   // Which month's workspace is open on the calendar tab — LIFTED UP here
   // from ContentCalendarTab (2026-09-29) per Mike: "anytime you click off or
   // you move to another screen and you come back to the generate my monthly
@@ -9957,7 +9957,6 @@ export function MediaTab({ agentId, isAdmin }: { agentId: string; isAdmin: boole
         <h3 className="font-display text-base font-semibold">Social Media — Photos & Short Videos</h3>
         <p className="mt-1 text-xs text-muted-foreground">
           Upload photos and short videos here for social posts, Reels and carousels made in the app.
-          For longer footage our team will edit, choose Long-form Production — Video Editing above.
           Mark media used below when you no longer want it suggested for new content.
         </p>
         <div className="mt-3 flex flex-wrap items-center gap-3">

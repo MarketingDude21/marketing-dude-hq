@@ -6,6 +6,9 @@
 // comment on AgentScopedPage in marketing.tsx for why this isn't just
 // reusing MarketingPage wholesale.
 import { createFileRoute } from "@tanstack/react-router";
+import { useEffect, useState } from "react";
+import { listAgentDriveMedia } from "@/lib/marketing";
+import { driveFolderUrl, hasProductionFolder } from "@/lib/drive-folder-link";
 import { AgentScopedPage, DriveTab, MediaTab } from "@/routes/marketing";
 
 export const Route = createFileRoute("/media")({
@@ -39,19 +42,51 @@ function MediaPage() {
   const production = library === "production";
   return (
     <AgentScopedPage
-      title={production ? "Long-form Production" : "Upload Photos/Videos"}
-      tagline={production ? "Open your Google Drive folder to upload longer videos for editing." : "Upload photos and short videos to your Photo Library."}
+      title="Upload Photos/Videos"
+      tagline="Upload photos and short videos to your Photo Library."
       // Step 2 of Start Here: opens once My Brand is done. It must never wait
       // on photos, since this is the page where photos get uploaded.
       needs="brand"
     >
       {({ agentId, agentEmail, isAdmin }) => (
-        <div className="mt-5 space-y-5">
-          {production ? (
-            <DriveTab key={agentId} agentId={agentId} agentEmail={agentEmail} isAdmin={isAdmin} onFolderChanged={() => {}} />
-          ) : <MediaTab key={agentId} agentId={agentId} isAdmin={isAdmin} />}
-        </div>
+        <MediaDestinations key={agentId} agentId={agentId} agentEmail={agentEmail} isAdmin={isAdmin} production={production} />
       )}
     </AgentScopedPage>
+  );
+}
+
+function MediaDestinations({ agentId, agentEmail, isAdmin, production }: {
+  agentId: string; agentEmail: string | null; isAdmin: boolean; production: boolean;
+}) {
+  const [folderId, setFolderId] = useState<string | null>(null);
+  const [loaded, setLoaded] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    listAgentDriveMedia({ data: { agentId, folderOnly: true } })
+      .then((result) => { if (!cancelled) { setFolderId(result.folderId); setLoaded(true); } })
+      .catch(() => { if (!cancelled) { setError("Could not check your production folder. Please reload to try again."); setLoaded(true); } });
+    return () => { cancelled = true; };
+  }, [agentId]);
+
+  const hasFolder = hasProductionFolder(folderId);
+  return (
+    <div className="mt-5 space-y-5">
+      {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+      {production && !loaded ? <p className="text-sm text-muted-foreground">Loading upload options…</p> :
+        production && (hasFolder || isAdmin) ? (
+          <DriveTab agentId={agentId} agentEmail={agentEmail} isAdmin={isAdmin} onFolderChanged={setFolderId} />
+        ) : (
+          <>
+            {hasFolder && folderId && (
+              <a href={driveFolderUrl(folderId) ?? undefined} target="_blank" rel="noopener noreferrer"
+                className="inline-flex rounded-full bg-primary px-5 py-3 text-sm font-semibold text-primary-foreground">
+                Long-form Production — Open Google Drive ↗
+              </a>
+            )}
+            <MediaTab agentId={agentId} isAdmin={isAdmin} />
+          </>
+        )}
+    </div>
   );
 }

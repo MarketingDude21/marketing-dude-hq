@@ -17,3 +17,8 @@ export function driveFolderUrl(input: string): string | null {
     return `https://drive.google.com/drive/folders/${normalizeDriveFolderInput(input)}`;
   } catch { return null; }
 }
+
+/** An admin-assigned folder opts this client into long-form editing. */
+export function hasProductionFolder(folderId: string | null | undefined): boolean {
+  return Boolean(folderId?.trim() && driveFolderUrl(folderId));
+}

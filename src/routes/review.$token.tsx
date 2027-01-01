@@ -1575,6 +1575,14 @@ function PublicPostCard({
 }) {
   const [draft, setDraft] = useState(post.content);
   const [editorOpen, setEditorOpen] = useState(false);
+  const editorPanelRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!editorOpen) return;
+    const frame = requestAnimationFrame(() => {
+      editorPanelRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [editorOpen]);
   const [notes, setNotes] = useState("");
   const [busy, setBusy] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -2165,7 +2173,7 @@ function PublicPostCard({
         </div>
 
         {editorOpen && (
-          <div className="mt-4 space-y-4 rounded-2xl border border-border bg-background/40 p-4">
+          <div ref={editorPanelRef} className="mt-4 scroll-mt-4 space-y-4 rounded-2xl border border-border bg-background/40 p-4">
             {/* Direct edit — on top, same layout as admin's Edit / Feedback
                 panel. Mic dropped here 2026-09-30 per Mike: "we do not need
                 a microphone above edit directly because they're just going

@@ -4293,6 +4293,14 @@ export function PostCard({
   // direct-edit path logs via updateMarketingPost itself, server-side, see
   // marketing.ts).
   const [editorOpen, setEditorOpen] = useState(false);
+  const editorPanelRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!editorOpen) return;
+    const frame = requestAnimationFrame(() => {
+      editorPanelRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [editorOpen]);
   const [busy, setBusy] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   // Added 2026-11-04 per Mike: "we need a place where the admin or user can
@@ -4704,6 +4712,7 @@ export function PostCard({
   const [carouselMedia, setCarouselMedia] = useState<MediaRow[] | null>(null);
   const [carouselMediaError, setCarouselMediaError] = useState<string | null>(null);
   const [editingSlideIndex, setEditingSlideIndex] = useState<number | null>(null);
+  const slideEditorRef = useRef<HTMLDivElement>(null);
   const [slideTextDraft, setSlideTextDraft] = useState("");
   // Added 2026-12-07 per Mike: "Is it see-through? Is it the white box? Is
   // it black? ... should be able to be edited per slide as well." Same
@@ -4714,6 +4723,13 @@ export function PostCard({
   const [slidePhotoPickerOpen, setSlidePhotoPickerOpen] = useState(false);
   const [slideBusy, setSlideBusy] = useState(false);
   const [slideError, setSlideError] = useState<string | null>(null);
+  useEffect(() => {
+    if (editingSlideIndex === null) return;
+    const frame = requestAnimationFrame(() => {
+      slideEditorRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [editingSlideIndex]);
   // Live preview of the slide being edited: the same drawing the Save
   // button uploads, redrawn whenever the text or style changes, so a style
   // tap shows at once instead of only after saving.
@@ -4936,7 +4952,7 @@ export function PostCard({
             post as a whole, same as any other content type. */}
         {post.content_type === "carousel" && (
           <div className="mb-3">
-            <div className="flex gap-3 overflow-x-auto pb-1">
+            <div className={editingSlideIndex === null ? "flex gap-3 overflow-x-auto pb-1" : "block"}>
               {(post.metadata?.carousel_slides ?? []).map((slide, i) => {
                 const slides = post.metadata?.carousel_slides ?? [];
                 const otherSlideMediaIds = slides
@@ -4952,13 +4968,14 @@ export function PostCard({
                     (m.status !== "used" || m.id === slide.mediaId),
                 );
                 const isEditing = editingSlideIndex === i;
+                if (editingSlideIndex !== null && !isEditing) return null;
                 // WIDENED 2026-12-07 per Mike: "It's a little small to
                 // choose from... make those larger" — bumped from w-40/
                 // size-10 to w-56/size-16 for both the slide itself and its
                 // photo-picker thumbnails, so a photo is actually
                 // recognizable instead of a guess.
                 return (
-                  <div key={i} className="w-56 shrink-0">
+                  <div key={i} className={isEditing ? "w-full" : "w-56 shrink-0"}>
                     {isEditing && slidePreviewUrl ? (
                       <div className="relative w-full overflow-hidden rounded-xl border-2 border-primary bg-muted">
                         <img
@@ -4993,7 +5010,7 @@ export function PostCard({
                         ✏️ Edit this slide
                       </button>
                     ) : (
-                      <div className="mt-1.5 space-y-1.5 rounded-xl border border-border bg-background/60 p-2">
+                      <div ref={slideEditorRef} className="mt-1.5 scroll-mt-4 space-y-1.5 rounded-xl border border-border bg-background/60 p-3 sm:p-2">
                         <textarea
                           value={slideTextDraft}
                           onChange={(e) => setSlideTextDraft(e.target.value)}
@@ -5610,7 +5627,7 @@ export function PostCard({
         )}
 
         {editorOpen && (
-          <div className="mt-4 space-y-4 rounded-2xl border border-border bg-background/40 p-4">
+          <div ref={editorPanelRef} className="mt-4 scroll-mt-4 space-y-4 rounded-2xl border border-border bg-background/40 p-4">
             {/* Direct edit — on top, per Mike: "Place the edit feature just
                 above the A/I part where you can get it feedback." Typing,
                 pasting, or dictating with the mic all just change `draft`;
